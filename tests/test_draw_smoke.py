@@ -283,3 +283,39 @@ def test_draw_status_line(tmp_path, monkeypatch):
     render_utils.draw_status_line(stdscr, 200, "Saved preset 1", cfg.theme.get("accent", 0))
 
     assert stdscr.calls
+
+
+# ---------- containment: no module draws outside its own box ----------
+
+def _stray_writes(cfg, state, term_width, term_height):
+    """Every addstr() a module's draw() makes outside its own box. A
+    text run past a box's right border lands in the neighbor box, and
+    at the terminal's right edge curses wraps it onto the next row at
+    column 0."""
+    boxes = compute_boxes(cfg.layout, term_width=term_width, term_height=term_height)
+    ctx = _ctx(cfg, state=state, focus_id=state.focused_region_id, active_module="sidebar")
+    stray = []
+    for module_box in cfg.layout.boxes:
+        draw_fn = render.MODULES.get(module_box.name)
+        x, y, w, h = boxes[module_box.name]
+        if draw_fn is None or w <= 0 or h <= 0:
+            continue
+        stdscr = _FakeStdscr(term_height=term_height, term_width=term_width)
+        draw_fn(stdscr, (x, y, w, h), ctx, module_box.name)
+        for row, col, text, _attr in stdscr.calls:
+            if not text:
+                continue
+            right = col + render_utils.display_width(text)
+            if col < x or right > x + w or row < y or row >= y + h:
+                stray.append((module_box.name, row, col, text))
+    return stray
+
+
+def test_no_module_draws_outside_its_box_at_common_terminal_sizes(tmp_path, monkeypatch):
+    # 160x45 / 120x40 / 80x24 each caught a different module drawing
+    # into its neighbor (rwb's date/hint, connectivity's BT header,
+    # winrestore's action block) before they were clamped.
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    state = _sway_fixture_state()
+    for size in [(200, 55), (160, 45), (120, 40), (100, 30), (80, 24)]:
+        assert _stray_writes(cfg, state, *size) == [], size
