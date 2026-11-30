@@ -10,6 +10,7 @@ from tuicc.providers.base import Provider
 from tuicc.wm_config_parser import get_wm_config, bare_workspace_id
 from tuicc.tab_groups import tab_info_by_leaf_id
 from tuicc import tiled_tree
+from tuicc.providers import ipc_events
 
 
 # The mark mark_self() applies to tuicc's own window, so parse_tree() can
@@ -192,6 +193,12 @@ class SwayProvider(Provider):
 
     def self_focused(self) -> bool | None:
         return _self_focused(self.conn.get_tree())
+
+    def subscribe_changes(self, on_change, on_lost) -> bool:
+        socket_path = getattr(self.conn, "socket_path", None)
+        if socket_path is None:
+            return False
+        return ipc_events.subscribe(socket_path, on_change, on_lost)
 
     def dismiss_self(self) -> None:
         self.conn.command(f"[con_mark={MARK_PREFIX}{os.getpid()}] move scratchpad")

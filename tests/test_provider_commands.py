@@ -717,3 +717,10 @@ def test_i3_set_floating_geometry_accepts_an_already_resolved_region_id():
 
     assert len(conn.commands) == 1
     assert conn.commands[0].startswith("[con_id=50] floating enable")
+
+
+def test_subscribe_changes_without_a_real_socket_reports_false():
+    # FakeConnection has no socket_path, so no event thread is started
+    # and tree_refresh falls back to re-reading every frame.
+    assert SwayProvider(conn=FakeConnection()).subscribe_changes(lambda: None, lambda: None) is False
+    assert I3Provider(conn=FakeConnection()).subscribe_changes(lambda: None, lambda: None) is False

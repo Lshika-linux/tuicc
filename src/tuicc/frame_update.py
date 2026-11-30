@@ -232,12 +232,17 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         connectivity_mode.is_scan_blink_guaranteed("wifi")
         or connectivity_mode.is_scan_blink_guaranteed("bluetooth")
     )
+    # Animation cadences only while tuicc's own window has focus: hidden
+    # in the scratchpad (or behind another window) nobody sees cava or
+    # the marquee move, and redrawing 30x a second there was most of
+    # tuicc's idle CPU. None (can't tell) counts as visible.
+    animating = app.tree_refresh.self_focused is not False
     stdscr.timeout(
         50 if (moves.entries or action_ctx.restore_queue or status_worker.has_pending()
                or loop_state.resize_message is not None or agent_has_pending
                or scan_blink_guaranteed)
-        else int(media_mode.CAVA_REDRAW_SECONDS * 1000) if cava_reader.is_running()
-        else int(media_mode.MARQUEE_STEP_SECONDS * 1000) if marquee_active
+        else int(media_mode.CAVA_REDRAW_SECONDS * 1000) if animating and cava_reader.is_running()
+        else int(media_mode.MARQUEE_STEP_SECONDS * 1000) if animating and marquee_active
         # 300, not 1000: draw() reruns unconditionally every frame
         # regardless of cadence, so redrawing more often while idle is
         # free — and a 1s idle cadence would stack atop Domains already
@@ -248,7 +253,12 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
 
     term_height, term_width = stdscr.getmaxyx()
     boxes = compute_boxes(cfg.layout, term_width, term_height)
-    state = provider.get_state()
+    # Not a fresh GET_TREE every frame: app.tree_refresh re-reads the
+    # tree only after the WM reported a change (see tree_refresh.py).
+    now = time.monotonic()
+    if app.tree_refresh.due(now):
+        app.tree_refresh.refresh(provider, now)
+    state = app.tree_refresh.state
     # state.focused_region_id is always the bare workspace number
     # (providers/sway.py's parse_tree() — a provider's own truthful
     # contract, unchanged) — resolved here, once, against wm_config's
@@ -300,7 +310,7 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     # a real resummon directly instead, whether it went through
     # main.py's own do_dismiss() or (also common) an external WM
     # keybind that never touches tuicc's own code at all.
-    self_focused = provider.self_focused()
+    self_focused = app.tree_refresh.self_focused
     if self_focused and not loop_state.self_was_focused:
         reset_ui_state(loop_state, resize, spawn_picker, help_state, launcher, wifi_agent, bluez_agent)
     loop_state.self_was_focused = bool(self_focused)

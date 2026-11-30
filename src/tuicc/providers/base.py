@@ -92,6 +92,14 @@ class Provider(ABC):
         """
         return None
 
+    def subscribe_changes(self, on_change, on_lost) -> bool:
+        """Start calling on_change() (from a background thread) whenever
+        the WM tree changes, and on_lost() once if that stops. Returns
+        whether it started. Optional, default False: tree_refresh.py
+        then re-reads the tree every frame, the original behavior.
+        """
+        return False
+
     def dismiss_self(self) -> None:
         """Hide tuicc's own window without ending the process — see
         CLAUDE/NOTES/design-decisions.md#dismiss-vs-quit. Optional,
