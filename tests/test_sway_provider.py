@@ -119,34 +119,52 @@ def test_two_different_tuicc_instances_both_get_excluded():
 
 # ---------- _stale_self_marks ----------
 
+def _descends(ppid_map):
+    """Fake is_descendant over a {pid: ppid} map instead of the real /proc."""
+    def is_descendant(pid, ancestor):
+        while pid in ppid_map or pid == ancestor:
+            if pid == ancestor:
+                return True
+            pid = ppid_map[pid]
+        return False
+    return is_descendant
+
+
 def test_stale_self_marks_flags_a_mark_on_the_wrong_window():
-    # The actual live bug: a mark whose embedded pid (111) belongs to
-    # some OTHER, long-gone tuicc process — but the window it's
-    # actually sitting on has a completely different real pid (9219,
-    # an unrelated app).
+    # A mark from a long-gone tuicc process (111, no longer in the
+    # process table) sitting on an unrelated app's window (9219).
     tree = _tree_with_windows(tiled=[_leaf(50, marks=[f"{MARK_PREFIX}111"], pid=9219)])
-    assert _stale_self_marks(tree) == [("50", f"{MARK_PREFIX}111")]
+    assert _stale_self_marks(tree, _descends({9219: 1})) == [("50", f"{MARK_PREFIX}111")]
 
 
-def test_stale_self_marks_leaves_a_correctly_matched_mark_alone():
-    # A legitimate self-mark: the embedded pid IS this window's own
-    # real pid — exactly what mark_self() produces under normal
-    # operation.
-    tree = _tree_with_windows(tiled=[_leaf(51, marks=[f"{MARK_PREFIX}111"], pid=111)])
-    assert _stale_self_marks(tree) == []
+def test_stale_self_marks_keeps_a_mark_from_tuicc_running_inside_the_terminal():
+    # The normal case: the window belongs to the terminal (kitty, 3305)
+    # and the mark carries tuicc's own python pid (3342), a grandchild.
+    # Comparing the two pids for equality wrongly flagged this as stale,
+    # so a second tuicc instance's startup sweep stripped the first's mark.
+    tree = _tree_with_windows(tiled=[_leaf(51, marks=[f"{MARK_PREFIX}3342"], pid=3305)])
+    assert _stale_self_marks(tree, _descends({3342: 3320, 3320: 3305, 3305: 1})) == []
+
+
+def test_stale_self_marks_flags_a_live_tuicc_that_marked_an_unrelated_window():
+    # mark_self()'s focus-race fallback: a live tuicc (3342, inside
+    # kitty 3305) marked whatever was focused — an unrelated app (9219).
+    tree = _tree_with_windows(tiled=[_leaf(52, marks=[f"{MARK_PREFIX}3342"], pid=9219)])
+    ppids = {3342: 3320, 3320: 3305, 3305: 1, 9219: 1}
+    assert _stale_self_marks(tree, _descends(ppids)) == [("52", f"{MARK_PREFIX}3342")]
 
 
 def test_stale_self_marks_ignores_marks_that_are_not_tuiccs_own():
-    tree = _tree_with_windows(tiled=[_leaf(52, marks=["some-other-mark"], pid=9219)])
-    assert _stale_self_marks(tree) == []
+    tree = _tree_with_windows(tiled=[_leaf(53, marks=["some-other-mark"], pid=9219)])
+    assert _stale_self_marks(tree, _descends({})) == []
 
 
 def test_stale_self_marks_ignores_a_malformed_pid_suffix():
     # Shouldn't happen in practice (tuicc always suffixes with a real
     # int pid), but a non-numeric suffix must not crash this — just
     # isn't ours to touch.
-    tree = _tree_with_windows(tiled=[_leaf(53, marks=[f"{MARK_PREFIX}not-a-pid"], pid=9219)])
-    assert _stale_self_marks(tree) == []
+    tree = _tree_with_windows(tiled=[_leaf(54, marks=[f"{MARK_PREFIX}not-a-pid"], pid=9219)])
+    assert _stale_self_marks(tree, _descends({})) == []
 
 
 def test_stale_self_marks_checks_floating_windows_too():

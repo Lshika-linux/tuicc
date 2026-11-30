@@ -92,6 +92,16 @@ class Provider(ABC):
         """
         return None
 
+    def can_hide_self(self) -> bool:
+        """Whether dismiss_self() will actually hide tuicc's window. A
+        mark placed by the focus-based fallback (no self_app_id) may sit
+        on the user's own terminal or another app, so hiding it would
+        send that window to the scratchpad instead — see
+        CLAUDE/NOTES/known-limitations.md#first-run-dismiss-hides-terminal.
+        Default False: a provider without dismiss_self() can't hide.
+        """
+        return False
+
     def dismiss_self(self) -> None:
         """Hide tuicc's own window without ending the process — see
         CLAUDE/NOTES/design-decisions.md#dismiss-vs-quit. Optional,

@@ -10,7 +10,7 @@ against proc(5).
 from tuicc import procmon
 from tuicc.procmon import (
     CLK_TCK, PidFeed, ProcMonSampler, WindowInfo, WindowStat,
-    scan_all_processes, subtree_pids,
+    is_descendant_of, scan_all_processes, subtree_pids,
 )
 
 
@@ -25,6 +25,41 @@ def _write_proc(tmp_path, pid, ppid, utime=0, stime=0, comm="app", rss_kb=None):
     (d / "stat").write_text(f"{pid} ({comm}) " + " ".join(fields) + "\n")
     if rss_kb is not None:
         (d / "status").write_text(f"Name:\t{comm}\nVmRSS:\t{rss_kb} kB\n")
+
+
+# ---------- is_descendant_of ----------
+
+def test_is_descendant_of_follows_the_ppid_chain(tmp_path):
+    # kitty (3305) -> shell (3320) -> tuicc's python (3342): the real
+    # shape a terminal-hosted tuicc process has.
+    _write_proc(tmp_path, pid=3305, ppid=1)
+    _write_proc(tmp_path, pid=3320, ppid=3305)
+    _write_proc(tmp_path, pid=3342, ppid=3320)
+    assert is_descendant_of(3342, 3305, str(tmp_path))
+
+
+def test_is_descendant_of_counts_the_process_itself(tmp_path):
+    _write_proc(tmp_path, pid=3305, ppid=1)
+    assert is_descendant_of(3305, 3305, str(tmp_path))
+
+
+def test_is_descendant_of_rejects_an_unrelated_process(tmp_path):
+    _write_proc(tmp_path, pid=3305, ppid=1)
+    _write_proc(tmp_path, pid=9219, ppid=1)
+    assert not is_descendant_of(9219, 3305, str(tmp_path))
+
+
+def test_is_descendant_of_a_dead_process_is_false(tmp_path):
+    _write_proc(tmp_path, pid=3305, ppid=1)
+    assert not is_descendant_of(4242, 3305, str(tmp_path))
+
+
+def test_is_descendant_of_stops_on_a_ppid_cycle(tmp_path):
+    # Can't happen on a real kernel, but a /proc read racing a reparent
+    # must never turn into an infinite loop.
+    _write_proc(tmp_path, pid=10, ppid=11)
+    _write_proc(tmp_path, pid=11, ppid=10)
+    assert not is_descendant_of(10, 3305, str(tmp_path))
 
 
 # ---------- scan_all_processes / subtree_pids ----------

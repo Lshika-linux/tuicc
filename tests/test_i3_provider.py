@@ -176,16 +176,34 @@ def _leaf_with_window(id_, marks=(), window=None):
     }
 
 
+def _never_descends(pid, ancestor):
+    return False
+
+
+def _descends_from(parent_of):
+    """Fake is_descendant over a {pid: ppid} map instead of the real /proc."""
+    def is_descendant(pid, ancestor):
+        while True:
+            if pid == ancestor:
+                return True
+            if pid not in parent_of:
+                return False
+            pid = parent_of[pid]
+    return is_descendant
+
+
 def test_stale_self_marks_flags_a_mark_on_the_wrong_window(monkeypatch):
     monkeypatch.setattr(i3_module, "_x11_pid_for_window", lambda xid: 9219)
     tree = _tree_with_windows(tiled=[_leaf_with_window(50, marks=[f"{MARK_PREFIX}111"], window=555)])
-    assert _stale_self_marks(tree) == [("50", f"{MARK_PREFIX}111")]
+    assert _stale_self_marks(tree, _never_descends) == [("50", f"{MARK_PREFIX}111")]
 
 
-def test_stale_self_marks_leaves_a_correctly_matched_mark_alone(monkeypatch):
-    monkeypatch.setattr(i3_module, "_x11_pid_for_window", lambda xid: 111)
-    tree = _tree_with_windows(tiled=[_leaf_with_window(51, marks=[f"{MARK_PREFIX}111"], window=555)])
-    assert _stale_self_marks(tree) == []
+def test_stale_self_marks_keeps_a_mark_from_tuicc_running_inside_the_terminal(monkeypatch):
+    # The X11 window belongs to the terminal (3305); tuicc's mark
+    # carries its own python pid (3342), a grandchild of it.
+    monkeypatch.setattr(i3_module, "_x11_pid_for_window", lambda xid: 3305)
+    tree = _tree_with_windows(tiled=[_leaf_with_window(51, marks=[f"{MARK_PREFIX}3342"], window=555)])
+    assert _stale_self_marks(tree, _descends_from({3342: 3320, 3320: 3305})) == []
 
 
 def test_stale_self_marks_treats_a_failed_x11_lookup_as_inconclusive_not_stale(monkeypatch):
@@ -194,21 +212,21 @@ def test_stale_self_marks_treats_a_failed_x11_lookup_as_inconclusive_not_stale(m
     # possibly-legitimate mark just because the lookup itself failed.
     monkeypatch.setattr(i3_module, "_x11_pid_for_window", lambda xid: None)
     tree = _tree_with_windows(tiled=[_leaf_with_window(52, marks=[f"{MARK_PREFIX}111"], window=555)])
-    assert _stale_self_marks(tree) == []
+    assert _stale_self_marks(tree, _never_descends) == []
 
 
 def test_stale_self_marks_skips_a_window_with_no_x11_window_id(monkeypatch):
     calls = []
     monkeypatch.setattr(i3_module, "_x11_pid_for_window", lambda xid: calls.append(xid) or 9219)
     tree = _tree_with_windows(tiled=[_leaf_with_window(53, marks=[f"{MARK_PREFIX}111"], window=None)])
-    assert _stale_self_marks(tree) == []
+    assert _stale_self_marks(tree, _never_descends) == []
     assert calls == []  # never even attempted the lookup
 
 
 def test_stale_self_marks_ignores_marks_that_are_not_tuiccs_own(monkeypatch):
     monkeypatch.setattr(i3_module, "_x11_pid_for_window", lambda xid: 9219)
     tree = _tree_with_windows(tiled=[_leaf_with_window(54, marks=["some-other-mark"], window=555)])
-    assert _stale_self_marks(tree) == []
+    assert _stale_self_marks(tree, _never_descends) == []
 
 
 # ---------- _self_focused ----------

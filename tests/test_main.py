@@ -144,17 +144,22 @@ def test_do_spawn_picker_does_not_claim_the_stack_when_nothing_is_spawnable(tmp_
     assert loop_state.mode_stack == ["normal"]
 
 
+class _DismissProvider:
+    def __init__(self, can_hide):
+        self.dismiss_calls = 0
+        self._can_hide = can_hide
+
+    def can_hide_self(self):
+        return self._can_hide
+
+    def dismiss_self(self):
+        self.dismiss_calls += 1
+
+
 def test_do_dismiss_hides_and_resets(tmp_path, monkeypatch):
     cfg = load_packaged_default_config(tmp_path, monkeypatch)
 
-    class _DismissProvider:
-        def __init__(self):
-            self.dismiss_calls = 0
-
-        def dismiss_self(self):
-            self.dismiss_calls += 1
-
-    provider = _DismissProvider()
+    provider = _DismissProvider(can_hide=True)
     loop_state = LoopState(mode_stack=["normal", "help"], selected_id="control:0")
     wifi_agent = _FakeAgent()
 
@@ -164,6 +169,20 @@ def test_do_dismiss_hides_and_resets(tmp_path, monkeypatch):
     assert provider.dismiss_calls == 1
     assert loop_state.mode_stack == ["normal"]
     assert wifi_agent.cancel_current_calls == 1
+    assert loop_state.resize_message is None
+
+
+def test_do_dismiss_explains_why_the_window_stayed_when_it_cannot_hide(tmp_path, monkeypatch):
+    # No self_app_id: the self-mark may sit on the user's own terminal,
+    # so the provider refuses to hide it, and the user is told why.
+    load_packaged_default_config(tmp_path, monkeypatch)
+    provider = _DismissProvider(can_hide=False)
+    loop_state = LoopState(mode_stack=["normal"], selected_id="control:0")
+
+    main.do_dismiss(loop_state, ResizeState(), SpawnPickerState(), HelpState(), LauncherState(), provider, _FakeAgent(), None)
+
+    assert loop_state.resize_message == main.NOT_HIDDEN_MESSAGE
+    assert loop_state.resize_message_until > 0
 
 
 def test_any_two_level_module_expanded_reports_winrestore(tmp_path, monkeypatch):
