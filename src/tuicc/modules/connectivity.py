@@ -1654,6 +1654,7 @@ def _browsing_hint_footer(theme, cfg, section, connected, known=True, has_item=T
     network/device to act on.
 
     powered=False narrows the WHOLE hint down to just Power/[Esc] Back
+    (plus Connect on a bluetooth device row — see the branch itself)
     — found live, Rafi's own report (originally wifi-only, widened
     2026-08-16 once Bluetooth got its own adapter power toggle): with
     the radio off, Scan/Hidden/Forget (wifi) or Scan (bluetooth) all
@@ -1668,7 +1669,15 @@ def _browsing_hint_footer(theme, cfg, section, connected, known=True, has_item=T
     urgent = theme.get("urgent", 0)
     if not powered:
         power_key = cfg.keybinds["wifi_power_toggle"] if section == "wifi" else cfg.keybinds["bt_power_toggle"]
-        return [(f"[{key_label(power_key)}] Power   [Esc] Back", urgent)]
+        # Bluetooth keeps Connect: remembered devices stay listed with
+        # the radio off, and BluezBackend.connect() powers the adapter
+        # on by itself first. Wifi has no equivalent (no station, no
+        # networks listed while off).
+        connect_hint = (
+            f"[{key_label(cfg.keybinds['confirm'])}] Connect   "
+            if section != "wifi" and has_item else ""
+        )
+        return [(f"{connect_hint}[{key_label(power_key)}] Power   [Esc] Back", urgent)]
     connect_hint = f"[{key_label(cfg.keybinds['confirm'])}] {'Disconnect' if connected else 'Connect'}   " if has_item else ""
     if section != "wifi":
         # Same two-line shape wifi's own "on" hint below has — line 1
@@ -1855,7 +1864,10 @@ def _bt_row_nav_item(device, box, row, theme, status, cfg, adapter_info, discove
         focus_target=device.id,
         target_kind="bluetooth_device",
         preview_text=_bt_preview_text(device, theme, status),
-        preview_footer=_browsing_hint_footer(theme, cfg, "bluetooth", device.connected),
+        preview_footer=_browsing_hint_footer(
+            theme, cfg, "bluetooth", device.connected,
+            powered=adapter_info.powered if adapter_info is not None and adapter_info.powered is not None else True,
+        ),
         # Same reasoning _wifi_row_nav_item's own comment gives — d/n/o
         # (here: p/a) only ever usable from INSIDE browsing, so the
         # adapter's own current state belongs right where those

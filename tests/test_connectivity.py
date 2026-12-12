@@ -4,6 +4,8 @@ either), so what's tested here is the pure object-tree-parsing logic,
 separate from the D-Bus I/O itself.
 """
 
+import copy
+
 import pytest
 
 import tuicc.connectivity.bluez as bluez_module
@@ -21,6 +23,7 @@ from tuicc.connectivity.networkmanager import (
 )
 from tuicc.connectivity.bluez import (
     BluezBackend,
+    adapter_to_power_on,
     find_adapter_path_in_objects,
     find_device_path_in_objects,
     find_devices_in_objects,
@@ -486,6 +489,107 @@ def test_find_adapter_path_finds_matching_object():
 
 def test_find_adapter_path_no_adapter_returns_none():
     assert find_adapter_path_in_objects({"/org/bluez": {"org.bluez.AgentManager1": {}}}) is None
+
+
+# ---------- bluez: adapter_to_power_on / connect() powering the adapter on ----------
+
+MAJOR_IV_PATH = "/org/bluez/hci0/dev_1C_6E_4C_9C_D0_41"
+
+
+def _objects_with_adapter_powered(powered):
+    objects = copy.deepcopy(BLUEZ_MANAGED_OBJECTS)
+    objects["/org/bluez/hci0"]["org.bluez.Adapter1"]["Powered"] = ("b", powered)
+    return objects
+
+
+def test_adapter_to_power_on_none_when_adapter_already_powered():
+    assert adapter_to_power_on(_objects_with_adapter_powered(True), MAJOR_IV_PATH) is None
+
+
+def test_adapter_to_power_on_returns_owning_adapter_when_powered_off():
+    assert adapter_to_power_on(_objects_with_adapter_powered(False), MAJOR_IV_PATH) == "/org/bluez/hci0"
+
+
+def test_adapter_to_power_on_follows_device_adapter_property_not_first_adapter():
+    # With two adapters, the device's own Device1.Adapter decides which
+    # one gets powered on, not whichever adapter happens to come first.
+    objects = _objects_with_adapter_powered(True)
+    objects = {"/org/bluez/hci1": {"org.bluez.Adapter1": {"Powered": ("b", True)}}, **objects}
+    objects["/org/bluez/hci0"]["org.bluez.Adapter1"]["Powered"] = ("b", False)
+
+    assert adapter_to_power_on(objects, MAJOR_IV_PATH) == "/org/bluez/hci0"
+
+
+def test_adapter_to_power_on_falls_back_to_first_adapter_without_adapter_property():
+    objects = _objects_with_adapter_powered(False)
+    del objects[MAJOR_IV_PATH]["org.bluez.Device1"]["Adapter"]
+
+    assert adapter_to_power_on(objects, MAJOR_IV_PATH) == "/org/bluez/hci0"
+
+
+def test_adapter_to_power_on_none_when_no_adapter_object_exists():
+    # Connect() itself then fails with bluez's own, more accurate error.
+    objects = _objects_with_adapter_powered(False)
+    del objects["/org/bluez/hci0"]
+
+    assert adapter_to_power_on(objects, MAJOR_IV_PATH) is None
+
+
+class _FakeBluezConnection:
+    def close(self):
+        pass
+
+
+def _fake_bluez_dbus(monkeypatch, objects, powered_reads):
+    """Replaces bluez's D-Bus I/O for connect(): GetManagedObjects
+    returns `objects`, each Properties.Get for Powered returns the next
+    value from `powered_reads`, and every _call is recorded as
+    (interface, member, body) so tests can assert on order.
+    """
+    calls = []
+    reads = iter(powered_reads)
+
+    def fake_call(connection, path, interface, member, signature="", body=(), timeout=5):
+        calls.append((interface, member, body))
+        if member == "Get":
+            return (("b", next(reads)),)
+        return ()
+
+    monkeypatch.setattr(bluez_module, "open_dbus_connection", lambda **kwargs: _FakeBluezConnection())
+    monkeypatch.setattr(bluez_module, "_get_managed_objects", lambda connection: objects)
+    monkeypatch.setattr(bluez_module, "_call", fake_call)
+    monkeypatch.setattr(bluez_module.time, "sleep", lambda seconds: None)
+    return calls
+
+
+def test_connect_powers_adapter_on_before_connecting_when_off(monkeypatch):
+    calls = _fake_bluez_dbus(monkeypatch, _objects_with_adapter_powered(False), powered_reads=[False, True])
+
+    BluezBackend().connect("1C:6E:4C:9C:D0:41")
+
+    members = [member for _interface, member, _body in calls]
+    assert members == ["Set", "Get", "Get", "Connect"]
+    assert calls[0][2] == ("org.bluez.Adapter1", "Powered", ("b", True))
+
+
+def test_connect_skips_power_on_when_adapter_already_on(monkeypatch):
+    calls = _fake_bluez_dbus(monkeypatch, _objects_with_adapter_powered(True), powered_reads=[])
+
+    BluezBackend().connect("1C:6E:4C:9C:D0:41")
+
+    assert [member for _interface, member, _body in calls] == ["Connect"]
+
+
+def test_connect_raises_and_never_connects_when_adapter_wont_power_on(monkeypatch):
+    # No silent failure: a radio that never comes up must surface as the
+    # action's own error, not as a NotReady from a Connect() sent anyway.
+    calls = _fake_bluez_dbus(monkeypatch, _objects_with_adapter_powered(False), powered_reads=[False] * 100)
+    monkeypatch.setattr(bluez_module, "POWER_ON_TIMEOUT_SECONDS", 0)
+
+    with pytest.raises(TimeoutError):
+        BluezBackend().connect("1C:6E:4C:9C:D0:41")
+
+    assert "Connect" not in [member for _interface, member, _body in calls]
 
 
 # ---------- bluez: _adapter_interface_name / _build_bluetooth_adapter_info ----------

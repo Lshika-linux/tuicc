@@ -1099,12 +1099,21 @@ def test_browsing_hint_footer_wifi_narrows_to_just_power_when_radio_off():
     assert footer == [("[P] Power   [Esc] Back", _theme()["urgent"])]
 
 
-def test_browsing_hint_footer_bluetooth_narrows_to_power_when_off():
+def test_browsing_hint_footer_bluetooth_narrows_to_power_when_off_and_no_item():
     # Bluetooth's own adapter power toggle (2026-08-16) — same
     # narrowing wifi's own powered=False already had, its own key.
-    footer = _browsing_hint_footer(_theme(), _cfg(), "bluetooth", connected=False, powered=False)
+    footer = _browsing_hint_footer(_theme(), _cfg(), "bluetooth", connected=False, has_item=False, powered=False)
 
     assert footer == [("[P] Power   [Esc] Back", _theme()["urgent"])]
+
+
+def test_browsing_hint_footer_bluetooth_device_keeps_connect_when_off():
+    # A remembered device stays listed with the radio off, and
+    # BluezBackend.connect() powers the adapter on itself, so Enter
+    # still does something worth advertising.
+    footer = _browsing_hint_footer(_theme(), _cfg(), "bluetooth", connected=False, powered=False)
+
+    assert footer == [("[Enter] Connect   [P] Power   [Esc] Back", _theme()["urgent"])]
 
 
 def test_browsing_hint_footer_wifi_omits_forget_when_not_known():

@@ -18,6 +18,7 @@ for unknown wifi networks.
 """
 
 import threading
+import time
 
 from jeepney.io.blocking import open_dbus_connection
 
@@ -46,6 +47,14 @@ PAIR_TIMEOUT_SECONDS = 120
 # connection — more headroom than a plain property read, not the full
 # interactive PAIR_TIMEOUT_SECONDS.
 CONNECT_TIMEOUT_SECONDS = 30
+
+# How long connect() waits for a powered-off adapter to report
+# Powered=true after asking it to power on. bluez normally replies to
+# the Set only once the controller is up, but that's not part of its
+# documented contract, so connect() confirms by reading the property
+# back rather than trusting the reply alone.
+POWER_ON_TIMEOUT_SECONDS = 5
+POWER_ON_POLL_SECONDS = 0.1
 
 # How long one StartDiscovery() window stays open — see
 # start_discovery()'s own docstring for why this needs a dedicated
@@ -123,6 +132,29 @@ def find_adapter_path_in_objects(objects):
     return None
 
 
+def adapter_to_power_on(objects, device_path):
+    """Pure logic half of connect()'s power-on step: the object path of
+    the adapter that owns device_path if that adapter is currently
+    powered off, else None (already on, or no adapter found — in the
+    latter case Connect() itself fails with bluez's own error, which is
+    more accurate than anything guessed here).
+
+    The owning adapter comes from Device1.Adapter, not
+    find_adapter_path_in_objects(): with more than one adapter, the
+    first one found isn't necessarily the one this device belongs to.
+    Falls back to it only when the property is absent.
+    """
+    adapter_prop = objects[device_path]["org.bluez.Device1"].get("Adapter")
+    adapter_path = adapter_prop[1] if adapter_prop is not None else find_adapter_path_in_objects(objects)
+    adapter_props = objects.get(adapter_path, {}).get("org.bluez.Adapter1")
+    if adapter_props is None:
+        return None
+    powered_prop = adapter_props.get("Powered")
+    if powered_prop is not None and powered_prop[1]:
+        return None
+    return adapter_path
+
+
 def _adapter_interface_name(path):
     """The adapter's own interface id (e.g. "hci0") — the last segment
     of its D-Bus object path (e.g. "/org/bluez/hci0"). Deliberately NOT
@@ -153,6 +185,29 @@ def _get_managed_objects(connection):
     return _call(connection, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")[0]
 
 
+def _power_on_and_wait(connection, adapter_path):
+    """Sets Adapter1.Powered=true, then reads it back until it reports
+    true. Raises TimeoutError if it never does, so the failed connect
+    shows up as an action error instead of a confusing NotReady from
+    the Connect() that would follow.
+    """
+    _call(
+        connection, adapter_path, "org.freedesktop.DBus.Properties", "Set",
+        "ssv", ("org.bluez.Adapter1", "Powered", ("b", True)),
+    )
+    deadline = time.monotonic() + POWER_ON_TIMEOUT_SECONDS
+    while True:
+        powered = _call(
+            connection, adapter_path, "org.freedesktop.DBus.Properties", "Get",
+            "ss", ("org.bluez.Adapter1", "Powered"),
+        )[0][1]
+        if powered:
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Bluetooth adapter did not power on within {POWER_ON_TIMEOUT_SECONDS}s")
+        time.sleep(POWER_ON_POLL_SECONDS)
+
+
 class BluezBackend(BluetoothBackend):
     def __init__(self):
         # Set only while a discovery window (see start_discovery()) is
@@ -176,6 +231,13 @@ class BluezBackend(BluetoothBackend):
             device_path = find_device_path_in_objects(objects, device_id)
             if device_path is None:
                 return
+            # A remembered device stays listed while the radio is off,
+            # so Enter on it should just work instead of failing with
+            # bluez's NotReady: power the adapter on first, in this same
+            # action, so Connect() can't run before the radio is up.
+            adapter_path = adapter_to_power_on(objects, device_path)
+            if adapter_path is not None:
+                _power_on_and_wait(connection, adapter_path)
             device_props = objects[device_path]["org.bluez.Device1"]
             if not device_props["Paired"][1]:
                 # See PAIR_TIMEOUT_SECONDS' own comment — an unpaired
