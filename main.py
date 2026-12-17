@@ -54,7 +54,7 @@ from tuicc.navigation import (
     LAST_ITEM_QUERY,
 )
 from tuicc.render import draw_all, ACTION_HANDLERS, MODULES, NAV_PROVIDERS, AUTO_FH_PROVIDERS, apply_auto_fh
-from tuicc.render_utils import draw_status_line
+from tuicc.render_utils import draw_status_line, flush_wide_glyphs
 from tuicc.theme import resolve_color
 from tuicc.theme_setup import reassign_theme_pairs, apply_background, assign_control_toggle_pairs
 from tuicc.theme_presets import preset_cycle_list, next_preset
@@ -1023,6 +1023,7 @@ def main(stdscr):
                 loop_state.last_preview_line_count = current_preview_line_count
 
             stdscr.refresh()
+            flush_wide_glyphs(stdscr)
 
             key = stdscr.getch()
 

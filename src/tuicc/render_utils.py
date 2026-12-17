@@ -7,8 +7,19 @@ the module's own file in modules/, not here.
 """
 
 import curses
+import os
+import sys
 
 from wcwidth import wcswidth
+
+VARIATION_SELECTOR = "\ufe0f"
+# IDEOGRAPHIC SPACE: blank, and natively two columns wide, so curses and
+# the terminal agree on it — see draw_width_safe().
+WIDE_BLANK = "\u3000"
+
+# Emoji this frame's draw_width_safe() calls reserved cells for, as
+# (row, col) -> glyph. Emptied by flush_wide_glyphs() after each refresh.
+_wide_glyphs: dict[tuple[int, int], str] = {}
 
 
 def display_width(text: str) -> int:
@@ -57,7 +68,7 @@ def wc_truncate(text: str, max_width: int) -> str:
     used = 0
     i = 0
     while i < len(text):
-        unit = text[i:i + 2] if i + 1 < len(text) and text[i + 1] == "️" else text[i]
+        unit = text[i:i + 2] if i + 1 < len(text) and text[i + 1] == VARIATION_SELECTOR else text[i]
         unit_width = display_width(unit)
         if used + unit_width > max_width:
             break
@@ -90,6 +101,15 @@ def draw_width_safe(stdscr, row, col, text, color):
     computed independently, means no write's correctness ever depends
     on curses' own (possibly wrong) idea of how far the previous write
     advanced the cursor.
+
+    An emoji that is only wide because of its variation selector (☁️,
+    ☀️, 🌧️) is not handed to curses at all: curses counts it as ONE
+    column, so it pads the second with a space the terminal then prints
+    in a third. That shifts the rest of the row (the box border
+    included) right by one, and a later partial update lands one column
+    off, leaving an old digit behind: "3°C" drawn over "8°C" read
+    "38°C". curses gets a WIDE_BLANK instead, which it measures
+    correctly, and flush_wide_glyphs() paints the emoji over it.
     """
     x = col
     run_start = 0
@@ -105,8 +125,11 @@ def draw_width_safe(stdscr, row, col, text, color):
                 except curses.error:
                     pass
                 x += display_width(run)
+            needs_overlay = unit_len == 2 and display_width(unit[0]) == 1
             try:
-                stdscr.addstr(row, x, unit, color)
+                stdscr.addstr(row, x, WIDE_BLANK if needs_overlay else unit, color)
+                if needs_overlay:
+                    _wide_glyphs[(row, x)] = unit
             except curses.error:
                 pass
             x += display_width(unit)
@@ -118,6 +141,52 @@ def draw_width_safe(stdscr, row, col, text, color):
             stdscr.addstr(row, x, run, color)
         except curses.error:
             pass
+
+
+def _background_sequence(stdscr, row, col) -> bytes:
+    """Escape sequence selecting the background curses gave this cell,
+    so an emoji painted outside curses doesn't punch a hole in a themed
+    background. Terminal default when the cell has none.
+    """
+    _, background = curses.pair_content(curses.pair_number(stdscr.inch(row, col)))
+    set_background = curses.tigetstr("setab")
+    if background < 0 or not set_background:
+        return b""
+    return curses.tparm(set_background, background)
+
+
+def flush_wide_glyphs(stdscr, write=None) -> None:
+    """Paints the emoji draw_width_safe() reserved cells for. Must run
+    right after stdscr.refresh(): curses knows nothing about these
+    writes, so an earlier one would be overwritten by its own blanks.
+
+    Runs every frame, changed or not, because curses may re-send the
+    blank at any time. Repainting the same glyph is invisible. The
+    cursor and colors are saved and restored around it, so curses' own
+    idea of both stays true. A cell something else has since drawn over
+    (a dialog, a panel) no longer holds the blank and is skipped.
+    """
+    if not _wide_glyphs:
+        return
+    out = b""
+    blank = WIDE_BLANK.encode()
+    for (row, col), glyph in _wide_glyphs.items():
+        try:
+            if not stdscr.instr(row, col, len(blank)).startswith(blank):
+                continue
+            background = _background_sequence(stdscr, row, col)
+        except curses.error:
+            continue  # cell no longer exists after a terminal resize
+        out += b"\x1b7\x1b[0m" + background + f"\x1b[{row + 1};{col + 1}H{glyph}".encode() + b"\x1b8"
+    _wide_glyphs.clear()
+    if out:
+        (write or _write_to_terminal)(out)
+
+
+def _write_to_terminal(data: bytes) -> None:
+    # The raw descriptor curses itself writes to, not sys.stdout: its
+    # separate buffer could hold the bytes back past the next refresh.
+    os.write(sys.__stdout__.fileno(), data)
 
 
 def draw_box_outline(stdscr, y, x, h, w, color_pair=0, title=None):
