@@ -60,8 +60,7 @@ def _fake_urlopen(body: bytes):
 # ---------- wmo_code_to_icon ----------
 # Classic pre-emoji dingbats (☀/☁/❄/⛈) + VS16 forcing wide/emoji
 # presentation, one supplementary-plane pictograph (🌧️, live-confirmed
-# not to tofu on the user's real font), and a single-width Geometric
-# Shapes glyph (▥) already proven safe elsewhere in this codebase. The
+# not to tofu on the user's real font), and 🌫️ for fog. The
 # corruption these were once narrowed to avoid is fixed at its real
 # root cause now (main.py's stdscr.redrawln(), scoped to the shared
 # preview box's own rows) — not by glyph width, which was never
@@ -79,6 +78,10 @@ def test_wmo_code_partly_cloudy():
 
 def test_wmo_code_rain():
     assert wmo_code_to_icon(63) == ("🌧️", "Moderate rain")
+
+
+def test_wmo_code_fog():
+    assert wmo_code_to_icon(45) == ("🌫️", "Fog")
 
 
 def test_wmo_code_snow():

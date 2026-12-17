@@ -86,9 +86,11 @@ GEOCLUE_WAIT_SECONDS = 8.0
 # WITHOUT VS16 (an exception to the "U+2600 block = narrow by default"
 # pattern the rest of this set relies on — worth re-checking with
 # wcwidth() directly, not assumed from the block, before ever adding
-# another glyph here). ▥ (fog) stays from the Geometric Shapes block,
-# genuinely single-width — no classic dingbat covers "fog" well, and
-# nothing about the fix above requires every icon to share one width.
+# another glyph here).
+#
+# FOG uses 🌫️, a pictograph like RAIN's below. It was ▥ (a square with
+# vertical stripes) until that turned out to look exactly like a
+# missing-glyph box. ▥ is still the fallback if a font lacks 🌫️.
 #
 # RAIN uses 🌧️ (a supplementary-plane pictograph), not a classic
 # dingbat — the very first round of this whole icon saga independently
@@ -107,7 +109,7 @@ GEOCLUE_WAIT_SECONDS = 8.0
 _CLEAR = "☀️"
 _PARTLY_CLOUDY = "⛅"
 _OVERCAST = "☁️"
-_FOG = "▥"
+_FOG = "🌫️"
 _RAIN = "🌧️"
 _SNOW = "❄️"
 _THUNDERSTORM = "⛈️"

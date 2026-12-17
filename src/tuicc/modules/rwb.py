@@ -22,16 +22,11 @@ def _icon_gap(icon: str) -> str:
     """A single space when icon renders single-width, "" otherwise.
 
     The "no space between icon and temperature" decision below (both
-    _weather_line and _build_weather_preview) assumed every icon is a
-    wide/double-column emoji glyph, whose own extra terminal column
-    already reads as a visual gap — true for every icon in
-    weather.py's _WMO_ICONS except ▥ (FOG), documented there as
-    deliberately single-width (no classic dingbat covers fog well).
-    Found live: a fog day in the daily outlook rendered as "▥11-23°C",
-    visibly cramped next to the wide icons' "🌧️ 13-18°C" on the same
-    line. Adding the space back only when the icon doesn't already have
-    the extra column fixes that one case without touching the
-    deliberate no-space behavior for every wide icon.
+    _weather_line and _build_weather_preview) relies on the icon being
+    a double-column emoji, whose extra column already reads as a gap.
+    True for every icon in weather.py's _WMO_ICONS, but not for the "?"
+    an unknown weather code falls back to, which would otherwise read
+    as "?18°C".
     """
     return "" if display_width(icon) >= 2 else " "
 
@@ -93,7 +88,7 @@ def _weather_line(ctx):
         # made the gap look oversized next to it — confirmed live from
         # a screenshot of the real box (☀️ 27°C had a noticeably bigger
         # gap than the code-to-icon or date-to-city-code gaps). A
-        # single-width icon (▥ FOG) doesn't get that free column, so
+        # single-width icon ("?", unknown code) doesn't get that free column, so
         # _icon_gap() puts a real space back just for it — see its own
         # docstring.
         gap = _icon_gap(weather.icon)
@@ -126,7 +121,7 @@ def _build_weather_preview(ctx) -> list[tuple[str, int]] | None:
             (error, theme.get("urgent", 0)),
         ]
     # No space between icon and temperature for wide icons — same fix,
-    # and same _icon_gap() exception for single-width ▥ FOG, as
+    # and same _icon_gap() exception for a single-width "?", as
     # _weather_line's own compact box line above.
     outlook = "   ".join(
         f"{day.date} {day.icon}{_icon_gap(day.icon)}{day.low_c:.0f}-{day.high_c:.0f}°C" for day in weather.days
