@@ -304,6 +304,16 @@ def test_draw_status_line(tmp_path, monkeypatch):
     assert stdscr.calls
 
 
+@pytest.mark.parametrize("term_width, drawn", [(200, "Saved preset 1 "), (14, "Saved preset 1"), (5, "Saved")])
+def test_status_line_ends_with_a_space_where_there_is_room(term_width, drawn):
+    # "Saved preset 1her" otherwise, over the title of the Launcher box.
+    stdscr = _FakeStdscr()
+
+    render_utils.draw_status_line(stdscr, term_width, "Saved preset 1", 0)
+
+    assert [text for _row, _col, text, _attr in stdscr.calls] == [drawn]
+
+
 # ---------- containment: no module draws outside its own box ----------
 
 def _stray_writes(cfg, state, term_width, term_height):

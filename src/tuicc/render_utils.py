@@ -524,10 +524,12 @@ def draw_status_line(stdscr, term_width, text, color_pair):
     """A single line at the top-left of the screen — main.py's shared
     mechanism for a transient hint or toast (a resize-mode hint, a
     spawn-picker choice list, a "saved as preset N" message). Clipped
-    to term_width so it fits rather than raising curses.error.
+    to term_width so it fits rather than raising curses.error. It covers
+    the titles of the top boxes: the space at the end keeps the rest of
+    one from reading on from the text.
     """
     try:
-        stdscr.addstr(0, 0, wc_truncate(text, term_width), color_pair)
+        stdscr.addstr(0, 0, wc_truncate(text + " ", term_width), color_pair)
     except curses.error:
         pass
 
