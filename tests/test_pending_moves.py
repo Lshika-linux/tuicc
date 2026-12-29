@@ -671,6 +671,16 @@ def test_floating_window_that_comes_back_with_another_size_is_corrected(procs):
     assert len(provider.asked("float")) == 1
 
 
+@pytest.mark.parametrize("width, corrected", [(0.547, True), (0.48, False)], ids=[
+    "foot's own 700 px on a screen 1280 px wide", "a terminal that rounds down to whole columns"])
+def test_floating_window_is_only_corrected_if_it_is_visibly_off(procs, width, corrected):
+    provider, queue = _floated(procs)
+
+    _frame(queue, provider, _window("1", pid=100, floating=True, rect=(0.25, 0.25, width, 0.49)), now=1.1)
+
+    assert len(provider.asked("float")) == corrected
+
+
 def test_floating_window_that_insists_on_its_size_gets_it_centered(procs):
     provider, queue = _floated(procs)
     stubborn = _window("1", pid=100, floating=True, rect=(0.25, 0.25, 0.1, 0.2))

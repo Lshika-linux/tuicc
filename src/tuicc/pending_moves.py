@@ -63,7 +63,8 @@ FLOATING_CASCADE_STEPS = 6
 # See _keep_floating_rects().
 FLOATING_WATCH_SECONDS = 3.0
 FLOATING_CORRECTIONS = 3
-FLOATING_TOLERANCE = 0.05
+# A little is fine: a terminal may round its size down to whole lines.
+FLOATING_TOLERANCE = 0.03
 
 
 @dataclass
