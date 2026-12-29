@@ -89,6 +89,14 @@ def test_keybinds_lines_shows_the_raw_key_name_not_a_resolved_code():
     assert any("confirm_yes" in line and "Ctrl+Y" in line for line in lines)
 
 
+def test_keybinds_lines_keeps_the_keys_in_one_column():
+    raw_keys = {"up": "Up", "wifi_passphrase_visibility_toggle": "Tab", "help": "F1"}
+    lines = keybinds_lines(raw_keys)
+
+    columns = {line.rindex(key) for line, key in zip(lines, raw_keys.values())}
+    assert columns == {len("wifi_passphrase_visibility_toggle") + 2}
+
+
 def test_shortcuts_lines_shows_the_raw_shortcut_string():
     raw_power_menu_actions = [
         {"label": "Lock", "shortcut": "Ctrl+L"},

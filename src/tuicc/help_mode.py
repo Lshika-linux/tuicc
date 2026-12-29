@@ -64,13 +64,22 @@ def top_menu_lines() -> list[str]:
     return lines
 
 
+def _two_columns(rows: list[tuple[str, str]]) -> list[str]:
+    """The first column is as wide as its longest entry: an action's
+    name can be longer than any width picked in advance, and would push
+    its key out of the column.
+    """
+    width = max((len(first) for first, _ in rows), default=0)
+    return [f"{first:<{width}}  {second}" for first, second in rows]
+
+
 def keybinds_lines(raw_keys: dict) -> list[str]:
     """raw_keys is config.get_raw_navigation_keys() — the original
     strings ("F1", "Ctrl+L", "Left") as written in config.toml, not
     Config.keybinds' resolved codes (see get_raw_navigation_keys for
     why: key_label() can't reliably reverse those).
     """
-    return [f"{action:<15} {key_name}" for action, key_name in raw_keys.items()]
+    return _two_columns(list(raw_keys.items()))
 
 
 def shortcuts_lines(raw_power_menu_actions: list[dict]) -> list[str]:
@@ -80,11 +89,11 @@ def shortcuts_lines(raw_power_menu_actions: list[dict]) -> list[str]:
     same reference rather than being left out because it's a
     different mechanism under the hood.
     """
-    return [
-        f"{action['shortcut']:<15} {action['label']}"
+    return _two_columns([
+        (action["shortcut"], action["label"])
         for action in raw_power_menu_actions
         if action.get("shortcut")
-    ]
+    ])
 
 
 def help_lines(raw_keys: dict, raw_power_menu_actions: list[dict]) -> list[str]:
