@@ -460,12 +460,37 @@ def test_handle_typing_key_left_does_not_go_below_zero():
     assert (state.search_query, state.search_selected_index, state.typing_mode) == ("fire", 0, True)
 
 
-def test_handle_typing_key_right_moves_selection_up():
+_THREE_FIRES = [(name, name.lower(), name.lower()) for name in ("Fire A", "Fire B", "Fire C")]
+
+
+def test_handle_typing_key_right_moves_selection_up(monkeypatch):
+    monkeypatch.setattr(launcher, "_apps_cache", _THREE_FIRES)
     state = LauncherState(typing_mode=True, search_query="fire", search_selected_index=1)
 
     handle_typing_key(state, _cfg.keybinds["right"], _cfg)
 
     assert (state.search_query, state.search_selected_index, state.typing_mode) == ("fire", 2, True)
+
+
+def test_right_pressed_too_often_does_not_have_to_be_taken_back(monkeypatch):
+    monkeypatch.setattr(launcher, "_apps_cache", _THREE_FIRES)
+    state = LauncherState(typing_mode=True, search_query="fire")
+
+    for _ in range(10):
+        handle_typing_key(state, _cfg.keybinds["right"], _cfg)
+    assert launcher.selected_app(state)[0] == "Fire C"
+
+    handle_typing_key(state, _cfg.keybinds["left"], _cfg)
+    assert launcher.selected_app(state)[0] == "Fire B"
+
+
+def test_right_without_any_result_does_not_skip_the_first_one_found_later(monkeypatch):
+    monkeypatch.setattr(launcher, "_apps_cache", _THREE_FIRES)
+    state = LauncherState(typing_mode=True, search_query="zzz")
+
+    handle_typing_key(state, _cfg.keybinds["right"], _cfg)
+
+    assert state.search_selected_index == 0
 
 
 def test_handle_typing_key_printable_char_appends_and_resets_index():

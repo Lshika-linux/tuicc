@@ -346,6 +346,11 @@ class LauncherState:
     launches: dict = field(default_factory=dict)
 
 
+def _results(state: LauncherState) -> list:
+    """The apps the search finds, best first."""
+    return filter_apps(state.search_query, _get_apps(), _get_terms(), state.launches)
+
+
 def selected_app(state: LauncherState):
     """The (name, exec_command, app_id_hint) of the currently selected
     search result, or None if there are no results. Spawning it and
@@ -355,7 +360,7 @@ def selected_app(state: LauncherState):
     is what pending_moves.py recognizes the app's window by when its
     process doesn't say where it comes from.
     """
-    results = filter_apps(state.search_query, _get_apps(), _get_terms(), state.launches)
+    results = _results(state)
     if not results:
         return None
     return results[min(state.search_selected_index, len(results) - 1)]
@@ -611,7 +616,10 @@ def handle_typing_key(state: LauncherState, key, cfg) -> bool:
         return True
 
     if key == cfg.keybinds["right"]:
-        state.search_selected_index += 1
+        # Not past the last result, or Left would first have to take back
+        # every step too many before the selection moved again.
+        last = max(len(_results(state)) - 1, 0)
+        state.search_selected_index = min(state.search_selected_index + 1, last)
         return True
 
     if 32 <= key <= 126:
