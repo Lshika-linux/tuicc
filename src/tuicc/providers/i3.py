@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+from contextlib import contextmanager
 
 from i3ipc import Connection
 from Xlib import display, X
@@ -29,9 +30,14 @@ def _x11_pid_for_window(xid: int) -> int | None:
     """
     try:
         d = display.Display()
-        atom = d.intern_atom(_NET_WM_PID)
-        window = d.create_resource_object("window", xid)
-        prop = window.get_full_property(atom, X.AnyPropertyType)
+        try:
+            atom = d.intern_atom(_NET_WM_PID)
+            window = d.create_resource_object("window", xid)
+            prop = window.get_full_property(atom, X.AnyPropertyType)
+        finally:
+            # Otherwise it stays open until the garbage collector comes
+            # by, and the X server takes only so many connections.
+            d.close()
     except Exception:
         return None
     if prop is None or not prop.value:
@@ -240,8 +246,32 @@ class I3Provider(Provider):
     def focus_window(self, window_id: str) -> None:
         self.conn.command(f"[con_id={window_id}] focus")
 
+    @contextmanager
+    def _fullscreen_lifted(self, region_id: str | None):
+        """Takes tuicc's window out of fullscreen while windows are being
+        moved on its own workspace. As long as a fullscreen window there
+        has the focus, i3 moves nothing onto that workspace and no tiled
+        window out of its container, and still reports success. See
+        CLAUDE/NOTES/wm-quirks.md#i3-no-moves-under-fullscreen.
+        """
+        own = _own_window(self.conn.get_tree())
+        lift = (
+            own is not None and own.focused and own.fullscreen_mode
+            and region_id is not None and str(own.workspace().num) == bare_workspace_id(region_id)
+        )
+        if not lift:
+            yield
+            return
+        this_window = f"[con_mark={MARK_PREFIX}{os.getpid()}]"
+        self.conn.command(f"{this_window} fullscreen disable")
+        try:
+            yield
+        finally:
+            self.conn.command(f"{this_window} fullscreen enable")
+
     def move_window_to_region(self, window_id: str, region_id: str) -> None:
-        self.conn.command(f"[con_id={window_id}] move container to workspace number {region_id}")
+        with self._fullscreen_lifted(region_id):
+            self.conn.command(f"[con_id={window_id}] move container to workspace number {region_id}")
 
     def close_window(self, window_id: str) -> None:
         self.conn.command(f"[con_id={window_id}] kill")
@@ -289,9 +319,6 @@ class I3Provider(Provider):
             action = "focus"
         self.conn.command(f"[con_mark={MARK_PREFIX}{os.getpid()}] {action}")
 
-    def no_focus_next_window(self, pid: int) -> None:
-        self.conn.command(f"for_window [pid={pid}] no_focus")
-
     def get_state(self) -> WMState:
         return parse_tree(self.conn.get_tree())
 
@@ -302,10 +329,12 @@ class I3Provider(Provider):
         return _x11_pid_for_window(leaf.window)
 
     def set_floating_geometry(self, window_id: str, region_id: str, rect: tuple[float, float, float, float]) -> None:
-        window_placement.place_floating(self.conn, window_id, region_id, rect)
+        with self._fullscreen_lifted(region_id):
+            window_placement.place_floating(self.conn, window_id, region_id, rect)
 
     def place_tiled(self, window_id: str, region_id: str, new_group: str | None = None) -> str | None:
-        return window_placement.place_tiled(self.conn, window_id, region_id, new_group)
+        with self._fullscreen_lifted(region_id):
+            return window_placement.place_tiled(self.conn, window_id, region_id, new_group)
 
     def wm_config(self):
         return get_wm_config(self.conn)
@@ -334,7 +363,10 @@ class I3Provider(Provider):
         return tiled_tree.list_container_groups(workspace)
 
     def move_window_to_group(self, window_id: str, container_id: str) -> bool:
-        return tiled_tree.move_window_to_group(self.conn, window_id, container_id)
+        group = self.conn.get_tree().find_by_id(int(container_id))
+        workspace = group.workspace() if group is not None else None
+        with self._fullscreen_lifted(str(workspace.num) if workspace is not None else None):
+            return tiled_tree.move_window_to_group(self.conn, window_id, container_id)
 
     def copy_to_clipboard(self, text: str) -> bool:
         """xclip — the standard X11 clipboard CLI, matching this

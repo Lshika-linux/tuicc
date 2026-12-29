@@ -115,9 +115,10 @@ class Provider(ABC):
         """Ask the WM not to auto-focus the next window from pid, called
         right after spawn_detached() returns. A root-cause complement to
         focus_self(), not a replacement — see CLAUDE/NOTES/wm-quirks.md
-        #no-focus-pid-criteria for why pid (not class/app_id), and
-        CLAUDE/NOTES/known-limitations.md#fork-exec-pid-mismatch for
-        when it silently no-ops. Optional, default no-op.
+        #no-focus-pid-criteria for why pid (not class/app_id) and why i3
+        can't do it, and CLAUDE/NOTES/known-limitations.md
+        #fork-exec-pid-mismatch for when it silently no-ops. Optional,
+        default no-op.
         """
         pass
 

@@ -8,6 +8,7 @@ subprocess.run directly, same pattern control.py's own probe_state
 tests already use for the identical class of external-tool boundary.
 """
 
+import os
 import subprocess
 
 import pytest
@@ -82,7 +83,7 @@ def test_sway_focus_window():
 
 
 def test_i3_move_window_to_region():
-    conn = FakeConnection()
+    conn = FakeConnection(tree=_tree_with_workspace(3, []))
     provider = I3Provider(conn=conn)
 
     provider.move_window_to_region("42", "3")
@@ -270,13 +271,15 @@ def test_sway_no_focus_next_window():
     assert conn.commands == ["for_window [pid=4242] no_focus"]
 
 
-def test_i3_no_focus_next_window():
+def test_i3_no_focus_next_window_sends_nothing():
+    # i3 knows no_focus only as a line of its config file and rejects it
+    # as a command.
     conn = FakeConnection()
     provider = I3Provider(conn=conn)
 
     provider.no_focus_next_window(4242)
 
-    assert conn.commands == ["for_window [pid=4242] no_focus"]
+    assert conn.commands == []
 
 
 def test_sway_close_window():
@@ -653,7 +656,7 @@ def test_sway_move_window_to_group_delegates_to_tiled_tree():
 
 
 def test_i3_move_window_to_group_delegates_to_tiled_tree():
-    conn = FakeConnection()
+    conn = FakeConnection(tree=_tree_with_workspace(3, []))
     provider = I3Provider(conn=conn)
 
     result = provider.move_window_to_group("10", "20")
@@ -692,3 +695,82 @@ def test_place_tiled_defaults_to_a_plain_move():
 
     assert _PlainProvider(conn=conn).place_tiled("50", "3", "stacked") is None
     assert conn.commands == ["[con_id=50] move container to workspace number 3"]
+
+
+# ---------- i3: tuicc's fullscreen is lifted while windows move ----------
+# See CLAUDE/NOTES/wm-quirks.md#i3-no-moves-under-fullscreen.
+
+OWN_MARK = f"{I3_MARK_PREFIX}{os.getpid()}"
+LIFT, RESTORE = f"[con_mark={OWN_MARK}] fullscreen disable", f"[con_mark={OWN_MARK}] fullscreen enable"
+
+MOVES = {
+    "move_window_to_region": lambda provider: provider.move_window_to_region("50", "3:III"),
+    "set_floating_geometry": lambda provider: provider.set_floating_geometry("50", "3:III", (0.25, 0.25, 0.5, 0.5)),
+    "place_tiled": lambda provider: provider.place_tiled("50", "3:III", "stacked"),
+    "move_window_to_group": lambda provider: provider.move_window_to_group("50", "20"),
+}
+
+
+def _tree_with_tuicc(workspace=3, fullscreen=1, focused=True, mark=OWN_MARK):
+    """Workspace 3 with a stack (id 20) and the new window 50; tuicc
+    floats above the given workspace."""
+    tuicc = {
+        "id": 40, "type": "floating_con", "rect": {"x": 0, "y": 0, "width": 1000, "height": 800}, "marks": [],
+        "nodes": [_window_node(41, window_class="tuicc") | {
+            "marks": [mark], "focused": focused, "fullscreen_mode": fullscreen,
+        }],
+        "floating_nodes": [],
+    }
+    workspaces = [
+        {
+            "id": 10 + num, "type": "workspace", "num": num, "name": str(num), "layout": "splith",
+            "rect": {"x": 0, "y": 0, "width": 1000, "height": 800},
+            "nodes": [_group_node(20, "stacked", [21, 22]), _window_node(50)] if num == 3 else [],
+            "floating_nodes": [tuicc] if num == workspace else [],
+        }
+        for num in (1, 3)
+    ]
+    return Con({
+        "id": 1, "type": "root", "rect": {"x": 0, "y": 0, "width": 1000, "height": 800}, "nodes": workspaces,
+    }, None, None)
+
+
+@pytest.mark.parametrize("move", MOVES)
+def test_i3_lifts_tuiccs_fullscreen_around_moves_on_its_workspace(move):
+    conn = FakeConnection(tree=_tree_with_tuicc())
+
+    MOVES[move](I3Provider(conn=conn))
+
+    assert conn.commands[0] == LIFT
+    assert conn.commands[-1] == RESTORE
+    assert len(conn.commands) > 2
+    assert conn.commands[1].startswith(("[con_id=50] ", "[con_id=20] mark "))
+
+
+@pytest.mark.parametrize("move", MOVES)
+@pytest.mark.parametrize("tuicc", [
+    {"workspace": 1},
+    {"focused": False},
+    {"fullscreen": 0},
+    {"mark": f"{I3_MARK_PREFIX}999999999"},  # another tuicc's window
+], ids=["elsewhere", "not focused", "not fullscreen", "not ours"])
+def test_i3_leaves_fullscreen_alone_where_it_blocks_nothing(tuicc, move):
+    conn = FakeConnection(tree=_tree_with_tuicc(**tuicc))
+
+    MOVES[move](I3Provider(conn=conn))
+
+    assert conn.commands
+    assert not [command for command in conn.commands if "fullscreen" in command]
+
+
+def test_i3_puts_fullscreen_back_even_if_the_move_fails(monkeypatch):
+    def fail(*args):
+        raise ConnectionError
+
+    monkeypatch.setattr(i3_module.window_placement, "place_tiled", fail)
+    conn = FakeConnection(tree=_tree_with_tuicc())
+
+    with pytest.raises(ConnectionError):
+        I3Provider(conn=conn).place_tiled("50", "3")
+
+    assert conn.commands == [LIFT, RESTORE]
