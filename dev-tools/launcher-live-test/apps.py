@@ -54,7 +54,7 @@ APPS = {
     "updater": App("zzupdater", "{window:zz.updater:2}; setsid {window:zz.app} & sleep 1", "zz.app", 12),
     "updater-stays": App("iftntsmwtisa", f"exec {PYTHON} {REPO_MOCK}", "iftntsmwtisa_real_app", 14, spot=SECOND_SPOT),
     "splash": App("zzsplash", "{window:zz.splash:1}; sleep 1; exec {window:zzsplash}", "zzsplash", 9),
-    "with-dialog": App("zzdialog", "{x11:zzdialog.question} --dialog & sleep 0.7; exec {window:zzdialog}", "zzdialog", 8,
+    "with-dialog": App("zzdialog", "{x11:zzdialog.question} --dialog & sleep 2; exec {window:zzdialog}", "zzdialog", 8,
                        spot=SECOND_SPOT),
     "no-trace-two-windows": App(
         "zzpair", f"for i in 1 2; do env -u TUICC_LAUNCH setsid {{window:zzpair}} {SILENT} & done; exit 0", "zzpair", 11,
