@@ -925,6 +925,7 @@ def draw(stdscr, box, ctx, module_name):
             # is concerned; a genuine retry means Enter on the device
             # row again, which drives a brand new Pair() attempt (and
             # a brand new RequestConfirmation, if bluez asks again).
+            lines.append((f"⚠ {_pairing_error}", theme.get("urgent", 0)))
             lines.append(("Press any key to dismiss", theme.get("text", 0) | curses.A_DIM))
         else:
             if request.kind == "confirm":

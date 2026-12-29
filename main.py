@@ -226,10 +226,18 @@ def handle_connectivity_hidden_ssid(key, loop_state, cfg, status_worker):
 # daemon-mailbox polling (see main()'s loop body, near wifi_agent/
 # bluez_agent), not purely by keypress — only the actual per-keypress
 # handling is a MODE_HANDLERS entry.
-def handle_connectivity_passphrase(key, cfg, wifi_agent):
+def handle_connectivity_passphrase(key, cfg, wifi_agent, status_worker):
     if connectivity_mode.is_passphrase_waiting():
-        return True  # resolved by the per-frame poll, not here — just swallow keys meanwhile
+        # Resolved by the per-frame poll, not here. Escape only closes
+        # the prompt, the network's row goes on blinking until it's done.
+        if key != 27:
+            return True
+        connectivity_mode.cancel_passphrase_entry()
+        return False
     if connectivity_mode.passphrase_error() is not None:
+        if key == cfg.keybinds["confirm"]:
+            # The daemon asks again, which opens the prompt again.
+            status_worker.request_action("wifi", "connect", connectivity_mode.entering_passphrase_ssid())
         connectivity_mode.cancel_passphrase_entry()
         return False
     # has_pending() going False here (not while waiting/erroring, both
@@ -260,7 +268,10 @@ def handle_connectivity_pairing(key, cfg, bluez_agent):
     # Plain yes/no, resolved directly here (same convention as
     # handle_pending_confirm()) rather than a typed-text apply_*() pair.
     if connectivity_mode.is_pairing_waiting():
-        return True
+        if key != 27:
+            return True
+        connectivity_mode.cancel_pairing_confirm()  # as in the passphrase prompt above
+        return False
     if connectivity_mode.pairing_error() is not None:
         connectivity_mode.cancel_pairing_confirm()
         return False
@@ -888,7 +899,7 @@ def main(stdscr):
     MODE_HANDLERS = {
         "winrestore_naming": lambda key: handle_winrestore_naming(key, cfg),
         "sysmon_nice": lambda key: handle_sysmon_nice(key, loop_state, cfg),
-        "connectivity_passphrase": lambda key: handle_connectivity_passphrase(key, cfg, wifi_agent),
+        "connectivity_passphrase": lambda key: handle_connectivity_passphrase(key, cfg, wifi_agent, status_worker),
         "connectivity_pairing": lambda key: handle_connectivity_pairing(key, cfg, bluez_agent),
         "connectivity_browsing": lambda key: handle_connectivity_browsing(
             key, loop_state, cfg, status_worker, next_item_keys, prev_item_keys

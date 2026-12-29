@@ -511,8 +511,8 @@ def test_handle_connectivity_passphrase_confirm_replies_and_marks_submitted():
     main.connectivity_mode.start_passphrase_entry("MyWifi")
     try:
         for ch in "secret123":
-            main.handle_connectivity_passphrase(ord(ch), cfg, wifi_agent)
-        still_claiming = main.handle_connectivity_passphrase(cfg.keybinds["confirm"], cfg, wifi_agent)
+            main.handle_connectivity_passphrase(ord(ch), cfg, wifi_agent, None)
+        still_claiming = main.handle_connectivity_passphrase(cfg.keybinds["confirm"], cfg, wifi_agent, None)
 
         assert still_claiming is True  # waits for the daemon's own answer, doesn't release the claim yet
         assert wifi_agent.reply_passphrase_calls == ["secret123"]
@@ -526,10 +526,47 @@ def test_handle_connectivity_passphrase_mailbox_gone_cancels():
     wifi_agent = _FakeAgent(mailbox=_FakeMailbox(pending=False))  # daemon cancelled on its own
     main.connectivity_mode.start_passphrase_entry("MyWifi")
 
-    still_claiming = main.handle_connectivity_passphrase(ord("x"), cfg, wifi_agent)
+    still_claiming = main.handle_connectivity_passphrase(ord("x"), cfg, wifi_agent, None)
 
     assert still_claiming is False
     assert main.connectivity_mode.is_entering_passphrase() is False
+
+
+@pytest.mark.parametrize("key, requested", [
+    (ord("\n"), [("wifi", "connect", "MyWifi", None)]),
+    (27, []),
+])
+def test_handle_connectivity_passphrase_enter_after_an_error_tries_again(key, requested):
+    # What the prompt offers: "Enter to retry, Esc to cancel".
+    cfg = SimpleNamespace(keybinds={"confirm": ord("\n")})
+    status = _FakeStatusWorker()
+    main.connectivity_mode.start_passphrase_entry("MyWifi")
+    main.connectivity_mode.set_passphrase_error("Operation failed")
+
+    still_claiming = main.handle_connectivity_passphrase(key, cfg, _FakeAgent(mailbox=_FakeMailbox()), status)
+
+    assert still_claiming is False
+    assert main.connectivity_mode.is_entering_passphrase() is False
+    assert status.action_calls == requested
+
+
+@pytest.mark.parametrize("key, still_open", [(ord("x"), True), (ord("\n"), True), (27, False)])
+def test_only_escape_leaves_a_prompt_that_waits_for_the_daemon(key, still_open):
+    cfg = SimpleNamespace(keybinds={"confirm": ord("\n"), "confirm_yes": ord("y"), "confirm_no": ord("n")})
+    agent = _FakeAgent(mailbox=_FakeMailbox())
+    try:
+        main.connectivity_mode.start_passphrase_entry("MyWifi")
+        main.connectivity_mode.mark_passphrase_submitted()
+        assert main.handle_connectivity_passphrase(key, cfg, agent, None) is still_open
+        assert main.connectivity_mode.is_entering_passphrase() is still_open
+
+        main.connectivity_mode.start_pairing_confirm(SimpleNamespace(device_id="AA", device_name="Headphones"))
+        main.connectivity_mode.mark_pairing_submitted()
+        assert main.handle_connectivity_pairing(key, cfg, agent) is still_open
+        assert main.connectivity_mode.is_confirming_pairing() is still_open
+    finally:
+        main.connectivity_mode.cancel_passphrase_entry()
+        main.connectivity_mode.cancel_pairing_confirm()
 
 
 def test_handle_connectivity_pairing_confirm_yes_replies_true():

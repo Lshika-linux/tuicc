@@ -144,6 +144,21 @@ def test_connectivity_draw_during_pairing_confirm(tmp_path, monkeypatch):
         connectivity_mode.cancel_pairing_confirm()
 
 
+def test_connectivity_says_why_pairing_failed(tmp_path, monkeypatch):
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    request = SimpleNamespace(kind="confirm", device_id="id", device_name="Some Headphones", passkey=847291)
+    connectivity_mode.start_pairing_confirm(request)
+    connectivity_mode.set_pairing_error("Authentication Failed")
+    try:
+        stdscr = _FakeStdscr()
+        connectivity_mode.draw(stdscr, (0, 0, 60, 20), _ctx(cfg, active_module="connectivity"), "connectivity")
+        drawn = [text for _, _, text, _ in stdscr.calls]
+        assert "⚠ Authentication Failed" in drawn
+        assert "Press any key to dismiss" in drawn
+    finally:
+        connectivity_mode.cancel_pairing_confirm()
+
+
 def test_connectivity_draw_during_hidden_ssid_entry(tmp_path, monkeypatch):
     cfg = load_packaged_default_config(tmp_path, monkeypatch)
     connectivity_mode.start_hidden_ssid_entry()
