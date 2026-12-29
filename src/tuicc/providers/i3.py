@@ -10,6 +10,7 @@ from Xlib import display, X
 from tuicc.model import Window, Region, WMState
 from tuicc.providers.base import Provider
 from tuicc.wm_config_parser import get_wm_config, bare_workspace_id
+from tuicc.procmon import is_descendant_of
 from tuicc.tab_groups import tab_info_by_leaf_id, windows_in_order
 from tuicc import tiled_tree, window_placement
 
@@ -100,22 +101,12 @@ def _is_tuicc_self(leaf) -> bool:
     return any(m.startswith(MARK_PREFIX) for m in leaf.marks)
 
 
-def _stale_self_marks(tree) -> list:
-    """(window_id, mark) pairs for every _tuicc_self_<pid> mark whose
-    embedded pid does NOT match the window it's actually sitting on —
-    same concept as sway.py's own version of this function (see its
-    docstring for the full "why" — the checkable signature of
-    mark_self()'s focus-race fallback mismarking an unrelated window),
-    but i3's own GET_TREE has no pid field to cross-check against (see
-    _leaf_to_window's own comment on this), so this one falls back to
-    _x11_pid_for_window()'s on-demand X11 lookup per marked window
-    found — the same source Provider.resolve_pid() already uses for
-    this WM, not a second, separate mechanism. A lookup failure (no
-    DISPLAY, window already gone, client never set the EWMH hint) is
-    treated as INCONCLUSIVE, not "stale" — a mark is only ever removed
-    here on a real, positive pid mismatch, never on "couldn't tell",
-    since wrongly stripping a legitimate mark is worse than leaving a
-    genuinely stale one in place one cycle longer.
+def _stale_self_marks(tree, is_descendant=is_descendant_of) -> list:
+    """Same check as sway.py's version (see its docstring), but i3's
+    GET_TREE has no pid field, so the window's owning pid comes from
+    _x11_pid_for_window(). A failed lookup (no DISPLAY, window gone, no
+    EWMH hint) is inconclusive, not stale: wrongly stripping a legit
+    mark is worse than keeping a stale one a while longer.
     """
     stale = []
 
@@ -127,7 +118,7 @@ def _stale_self_marks(tree) -> list:
                 except ValueError:
                     continue  # not this format at all — not ours to touch
                 real_pid = _x11_pid_for_window(node.window) if node.window else None
-                if real_pid is not None and real_pid != mark_pid:
+                if real_pid is not None and not is_descendant(mark_pid, real_pid):
                     stale.append((str(node.id), mark))
         for child in node.nodes + node.floating_nodes:
             walk(child)
@@ -220,6 +211,9 @@ def parse_tree(tree) -> WMState:
 class I3Provider(Provider):
     def __init__(self, conn=None):
         self.conn = conn or Connection()
+        # Set by mark_self(): only a criteria-based mark is known to sit
+        # on tuicc's own window, see can_hide_self().
+        self._marked_by_app_id = False
 
     def focus_region(self, region_id: str) -> None:
         self.conn.command(f"workspace number {region_id}")
@@ -259,6 +253,7 @@ class I3Provider(Provider):
 
     def mark_self(self, app_id: str | None = None) -> None:
         mark = f"{MARK_PREFIX}{os.getpid()}"
+        self._marked_by_app_id = bool(app_id)
         if app_id:
             # Marks by WM criteria — no focus-timing assumption at all,
             # so this is immune to the race the fallback below has. i3
@@ -283,7 +278,12 @@ class I3Provider(Provider):
     def self_focused(self) -> bool | None:
         return _self_focused(self.conn.get_tree())
 
+    def can_hide_self(self) -> bool:
+        return self._marked_by_app_id
+
     def dismiss_self(self) -> None:
+        if not self.can_hide_self():
+            return
         self.conn.command(f"[con_mark={MARK_PREFIX}{os.getpid()}] move scratchpad")
 
     def focus_self(self, fullscreen: bool = False, force_relayout: bool = False) -> None:

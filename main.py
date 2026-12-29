@@ -394,6 +394,9 @@ def do_enter_help(loop_state, help_state):
     push_mode(loop_state, "help")
 
 
+NOT_HIDDEN_MESSAGE = "Not hidden: set [wm] self_app_id in config.toml (README: Summoning tuicc)"
+
+
 def do_dismiss(loop_state, resize, spawn_picker, help_state, launcher, provider, wifi_agent, bluez_agent):
     """The single mutation surface for dismissing — every should_dismiss
     call site uses this instead of a bare loop_state.dismissed = True /
@@ -414,6 +417,12 @@ def do_dismiss(loop_state, resize, spawn_picker, help_state, launcher, provider,
     frame_update.reset_ui_state(loop_state, resize, spawn_picker, help_state, launcher, wifi_agent, bluez_agent)
     loop_state.dismissed = True
     provider.dismiss_self()
+    if not provider.can_hide_self():
+        # Not a silent no-op: say why the window stayed (see
+        # Provider.can_hide_self()).
+        loop_state.resize_message = NOT_HIDDEN_MESSAGE
+        loop_state.resize_message_until = time.monotonic() + 5.0
+        loop_state.resize_message_urgent = False
 
 
 # Called from two places: F1's Colors page (cfg.keybinds["cycle_preset"],

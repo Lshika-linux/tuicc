@@ -8,6 +8,7 @@ from i3ipc import Connection
 from tuicc.model import Window, Region, WMState
 from tuicc.providers.base import Provider
 from tuicc.wm_config_parser import get_wm_config, bare_workspace_id
+from tuicc.procmon import is_descendant_of
 from tuicc.tab_groups import tab_info_by_leaf_id, windows_in_order
 from tuicc import tiled_tree, window_placement
 
@@ -62,20 +63,14 @@ def _is_tuicc_self(leaf) -> bool:
     return any(m.startswith(MARK_PREFIX) for m in leaf.marks)
 
 
-def _stale_self_marks(tree) -> list:
-    """(window_id, mark) pairs for every _tuicc_self_<pid> mark whose
-    embedded pid does NOT match the window it's actually sitting on —
-    the checkable signature of mark_self()'s own focus-race fallback
-    mismarking an unrelated window (see that method's own docstring,
-    and cleanup_stale_self_marks() below). The pid embedded in a
-    LEGITIMATE tuicc self-mark is always that tuicc process's own pid
-    — since sway reports each window's real owning pid directly
-    (unlike i3, see that provider's own comment on this), a real
-    mismatch here is unambiguous: no liveness probing needed, no
-    guessing. Pure function (walks a tree, returns data, no IPC) so
-    it's testable against a synthetic/recorded tree, same as
-    parse_tree() itself — cleanup_stale_self_marks() is the thin,
-    IPC-issuing wrapper around this.
+def _stale_self_marks(tree, is_descendant=is_descendant_of) -> list:
+    """(window_id, mark) pairs for every _tuicc_self_<pid> mark that
+    doesn't belong on its window. A legit mark's pid is the tuicc
+    process, which runs INSIDE the terminal that owns the window, so it
+    must be a live descendant of the window's own pid — not equal to
+    it. See CLAUDE/NOTES/known-limitations.md#mark-self-focus-race and
+    design-decisions.md#stale-self-mark-descendant-check. Pure apart
+    from is_descendant (injected so tests don't touch the real /proc).
     """
     stale = []
 
@@ -86,7 +81,7 @@ def _stale_self_marks(tree) -> list:
                     mark_pid = int(mark[len(MARK_PREFIX):])
                 except ValueError:
                     continue  # not this format at all — not ours to touch
-                if node.pid != mark_pid:
+                if node.pid is not None and not is_descendant(mark_pid, node.pid):
                     stale.append((str(node.id), mark))
         for child in node.nodes + node.floating_nodes:
             walk(child)
@@ -173,6 +168,9 @@ def parse_tree(tree) -> WMState:
 class SwayProvider(Provider):
     def __init__(self, conn=None):
         self.conn = conn or Connection()
+        # Set by mark_self(): only a criteria-based mark is known to sit
+        # on tuicc's own window, see can_hide_self().
+        self._marked_by_app_id = False
 
     def focus_region(self, region_id: str) -> None:
         self.conn.command(f"workspace {region_id}")
@@ -188,6 +186,7 @@ class SwayProvider(Provider):
 
     def mark_self(self, app_id: str | None = None) -> None:
         mark = f"{MARK_PREFIX}{os.getpid()}"
+        self._marked_by_app_id = bool(app_id)
         if app_id:
             # Marks by WM criteria — no focus-timing assumption at all,
             # so this is immune to the race the fallback below has.
@@ -209,7 +208,12 @@ class SwayProvider(Provider):
     def self_focused(self) -> bool | None:
         return _self_focused(self.conn.get_tree())
 
+    def can_hide_self(self) -> bool:
+        return self._marked_by_app_id
+
     def dismiss_self(self) -> None:
+        if not self.can_hide_self():
+            return
         self.conn.command(f"[con_mark={MARK_PREFIX}{os.getpid()}] move scratchpad")
 
     def focus_self(self, fullscreen: bool = False, force_relayout: bool = False) -> None:

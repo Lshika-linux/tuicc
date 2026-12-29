@@ -140,6 +140,25 @@ def _read_stat_line(pid: int, proc_path: str = PROC_PATH) -> _ProcSample | None:
     return _ProcSample(pid=pid, ppid=ppid, utime=utime, stime=stime)
 
 
+def is_descendant_of(pid: int, ancestor: int, proc_path: str = PROC_PATH) -> bool:
+    """Whether pid is ancestor itself or sits somewhere below it in the
+    process tree, walking /proc/<pid>/stat ppid links upward. False for
+    a pid that no longer exists — a dead process can't be anyone's
+    descendant. Bounded walk: a ppid chain is never deeper than a few
+    dozen levels on a real system, and a hard cap means a /proc read
+    racing a reparent can't loop forever.
+    """
+    current = pid
+    for _ in range(128):
+        if current == ancestor:
+            return True
+        sample = _read_stat_line(current, proc_path)
+        if sample is None or sample.ppid <= 0:
+            return False
+        current = sample.ppid
+    return False
+
+
 def scan_all_processes(proc_path: str = PROC_PATH) -> dict[int, _ProcSample]:
     """Every currently-running process's own /proc/<pid>/stat, in ONE
     pass — the ppid map every window's subtree walk (subtree_pids

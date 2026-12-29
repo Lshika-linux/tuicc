@@ -183,7 +183,9 @@ workspace_mode = "autodetect"
 # removed by hand. Confirmed live, not just theoretical. `install.sh`
 # sets this to match your launch command automatically — only leave
 # it "" if you're hand-rolling your own launcher and deliberately
-# accepting the risk.
+# accepting the risk. Left "", tuicc also never hides itself on
+# dismiss: the fallback mark may sit on your own terminal, and hiding
+# that would send your terminal to the scratchpad.
 # IF YOU'RE CHANGING THIS, BE SURE YOU KNOW WHAT YOU'RE DOING! 
 self_app_id = ""
 

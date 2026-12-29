@@ -158,20 +158,54 @@ def test_sway_dismiss_self():
     import os
     conn = FakeConnection()
     provider = SwayProvider(conn=conn)
+    provider.mark_self("tuicc_scratch")
+    conn.commands.clear()
 
     provider.dismiss_self()
 
     assert conn.commands == [f"[con_mark=_tuicc_self_{os.getpid()}] move scratchpad"]
+
+
+def test_sway_dismiss_self_does_nothing_after_a_focus_based_mark():
+    # Without self_app_id the mark lands on whatever was focused at
+    # startup, often the user's own terminal: hiding it would send that
+    # window to the scratchpad, so dismiss_self() leaves it alone.
+    conn = FakeConnection()
+    provider = SwayProvider(conn=conn)
+    provider.mark_self(None)
+    conn.commands.clear()
+
+    provider.dismiss_self()
+
+    assert conn.commands == []
+    assert provider.can_hide_self() is False
 
 
 def test_i3_dismiss_self():
     import os
     conn = FakeConnection()
     provider = I3Provider(conn=conn)
+    provider.mark_self("tuicc_scratch")
+    conn.commands.clear()
 
     provider.dismiss_self()
 
     assert conn.commands == [f"[con_mark=_tuicc_self_{os.getpid()}] move scratchpad"]
+
+
+def test_i3_dismiss_self_does_nothing_after_a_focus_based_mark():
+    # Without self_app_id the mark lands on whatever was focused at
+    # startup, often the user's own terminal: hiding it would send that
+    # window to the scratchpad, so dismiss_self() leaves it alone.
+    conn = FakeConnection()
+    provider = I3Provider(conn=conn)
+    provider.mark_self(None)
+    conn.commands.clear()
+
+    provider.dismiss_self()
+
+    assert conn.commands == []
+    assert provider.can_hide_self() is False
 
 
 def test_sway_focus_self():
