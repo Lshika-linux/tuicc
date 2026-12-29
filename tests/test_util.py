@@ -10,7 +10,7 @@ from jeepney import DBusAddress, DBusErrorResponse, HeaderFields, MessageFlag, M
 
 import pytest
 
-from tuicc.connectivity.util import dbus_call, decode_ssid
+from tuicc.connectivity.util import dbus_call, decode_ssid, open_dbus_connection
 
 
 class _FakeConnection:
@@ -121,3 +121,20 @@ def test_decode_ssid_invalid_utf8_does_not_raise():
 
 def test_decode_ssid_empty_bytes():
     assert decode_ssid(b"") == ""
+
+
+# ---------- open_dbus_connection ----------
+
+def test_a_missing_bus_is_said_in_words(monkeypatch, tmp_path):
+    monkeypatch.setenv("DBUS_SYSTEM_BUS_ADDRESS", f"unix:path={tmp_path}/no-bus")
+
+    with pytest.raises(ConnectionError, match="^D-Bus is not running$"):
+        open_dbus_connection(bus="SYSTEM")
+
+
+def test_a_session_without_a_bus_is_said_in_words(monkeypatch):
+    # jeepney alone: KeyError('DBUS_SESSION_BUS_ADDRESS').
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+
+    with pytest.raises(ConnectionError, match="^D-Bus is not running$"):
+        open_dbus_connection(bus="SESSION")

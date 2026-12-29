@@ -189,6 +189,13 @@ def test_nothing_the_daemon_sends_is_dropped_while_a_call_is_being_handled(monke
     assert added[0][4] == "AddMatch"
 
 
+def test_an_agent_without_a_bus_says_so_in_words(monkeypatch, tmp_path):
+    monkeypatch.setenv("DBUS_SYSTEM_BUS_ADDRESS", f"unix:path={tmp_path}/no-bus")
+
+    with pytest.raises(ConnectionError, match="^D-Bus is not running$"):
+        DBusAgentBase._connect(_Agent())
+
+
 def _from_the_bus(signal):
     signal.header.fields[HeaderFields.sender] = "org.freedesktop.DBus"
     return signal

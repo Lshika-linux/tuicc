@@ -36,7 +36,9 @@ import time
 from datetime import datetime, timezone
 
 from tuicc.navigation import NavItem
-from tuicc.render_utils import draw_box_outline, draw_centered_lines, draw_table_box, display_width, wc_truncate
+from tuicc.render_utils import (
+    draw_box_outline, draw_centered_lines, draw_table_box, display_width, wc_ljust, wc_truncate,
+)
 from tuicc.keybinds import key_label
 from tuicc.windowed_list import section_nav_indices as _section_nav_indices
 from tuicc.windowed_list import section_rows as _section_rows
@@ -1546,11 +1548,13 @@ def _wifi_scan_preview_text(networks, error, theme, status=None, adapter_info=No
         color = theme.get("accent", 0) if network.connected else theme.get("text", 0)
         signal = f"{network.signal}%" if network.signal is not None else ""
         rows.append((f"{dot} {prefix}{network.ssid}", signal, color))
-    name_width = max(len(name) for name, _signal, _color in rows)
+    name_width = max(display_width(name) for name, _signal, _color in rows)
+    signal_width = max(len(signal) for _name, signal, _color in rows)
     lines = [(f"Available networks [{len(networks)}]", theme.get("accent", 0))]
     for name, signal, color in rows:
         lines.append(("", 0))
-        lines.append((f"{name.ljust(name_width)} {signal}".rstrip(), color))
+        # As wide as the others, see _bt_discover_preview_text() for why.
+        lines.append((f"{wc_ljust(name, name_width)} {signal.rjust(signal_width)}", color))
     if trailer:
         lines.append(("", 0))
         lines.extend(trailer)
@@ -1607,8 +1611,7 @@ def _bt_discover_preview_text(devices, error, theme, discovering=False):
     different x offsets, a real bug found live (screenshots showing
     device rows staggered diagonally, one x position per row, once
     status words of visibly different lengths made the effect
-    obvious; WiFi's own equivalent likely has the identical latent
-    bug, just less visible with its own more similar-length rows).
+    obvious).
     Keeping every row's own total character count identical sidesteps
     it without touching draw_centered_lines() itself — trailing
     padding renders as plain background, not a visible cost.
@@ -1631,13 +1634,13 @@ def _bt_discover_preview_text(devices, error, theme, discovering=False):
         dot = "●" if device.connected else "○"
         color = theme.get("accent", 0) if device.connected else theme.get("text", 0)
         rows.append((f"{dot} {device.name}", status, color))
-    name_width = max(len(name) for name, _status, _color in rows)
+    name_width = max(display_width(name) for name, _status, _color in rows)
     status_width = max((len(status) for _name, status, _color in rows), default=0)
     title = f"Devices [{len(visible)}]"
     lines = [(title, theme.get("accent", 0))]
     for name, status, color in rows:
         lines.append(("", 0))
-        text = f"{name.ljust(name_width)} {status.rjust(status_width)}" if status_width > 0 else name
+        text = wc_ljust(name, name_width) + (f" {status.rjust(status_width)}" if status_width > 0 else "")
         lines.append((text, color))
     return lines
 

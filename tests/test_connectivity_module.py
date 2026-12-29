@@ -64,6 +64,7 @@ from tuicc.modules.connectivity import (
     apply_hidden_ssid,
     required_fh,
 )
+from tuicc.render_utils import display_width
 
 
 # ---------- required_fh ----------
@@ -1016,6 +1017,29 @@ def test_bt_discover_preview_rows_are_all_the_same_length():
     texts = [t for t in texts if t]  # drop blank spacer lines
 
     assert len({len(text) for text in texts}) == 1
+
+
+def test_bt_discover_preview_rows_are_as_wide_with_an_emoji_in_a_name():
+    devices = [
+        BluetoothDevice(id="AA", name="🎧 Rafi", connected=False, paired=False),
+        BluetoothDevice(id="BB", name="LongerDeviceName", connected=True, paired=True, rssi=-50),
+    ]
+
+    texts = _text_of(_bt_discover_preview_text(devices, None, _theme(), discovering=True))[1:]
+
+    assert len({display_width(text) for text in texts if text}) == 1
+
+
+def test_wifi_scan_preview_rows_are_all_as_wide():
+    networks = [
+        WifiNetwork(ssid="Café ☕ 無線", connected=True, signal=100),
+        WifiNetwork(ssid="LongerNetworkName", connected=False, signal=9),
+        WifiNetwork(ssid="Unknown strength", connected=False, signal=None),
+    ]
+
+    texts = _text_of(_wifi_scan_preview_text(networks, None, _theme()))[1:]
+
+    assert len({display_width(text) for text in texts if text}) == 1
 
 
 # ---------- _header_enter_hint_footer / _browsing_hint_footer ----------

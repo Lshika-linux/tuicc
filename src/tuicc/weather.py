@@ -34,7 +34,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
-from jeepney import DBusAddress, new_method_call
+from jeepney import DBusAddress, MessageType, new_method_call
 from jeepney.io.blocking import open_dbus_connection
 
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
@@ -212,12 +212,22 @@ def parse_forecast(data: dict, location_name: str) -> WeatherNow:
     )
 
 
-def fetch_forecast(lat: float, lon: float) -> dict:
-    """The one HTTP call this module makes. Raises
-    urllib.error.URLError/HTTPError or json.JSONDecodeError on
-    failure — let it propagate to StatusWorker's poll wrapper, same as
+def _get_json(url: str, timeout: float) -> dict:
+    """Raises OSError (ValueError if the answer isn't JSON) on failure —
+    let it propagate to StatusWorker's poll wrapper, same as
     brightness.get_percent() lets subprocess failures propagate.
     """
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError:
+        raise
+    except urllib.error.URLError as e:
+        # The reason itself, not "<urlopen error [Errno -3] ...>" around it.
+        raise ConnectionError(getattr(e.reason, "strerror", None) or str(e.reason)) from e
+
+
+def fetch_forecast(lat: float, lon: float) -> dict:
     params = urllib.parse.urlencode({
         "latitude": lat,
         "longitude": lon,
@@ -226,8 +236,7 @@ def fetch_forecast(lat: float, lon: float) -> dict:
         "timezone": "auto",
         "forecast_days": 3,
     })
-    with urllib.request.urlopen(f"{OPEN_METEO_URL}?{params}", timeout=10) as resp:
-        return json.loads(resp.read())
+    return _get_json(f"{OPEN_METEO_URL}?{params}", timeout=10)
 
 
 def resolve_from_ip() -> tuple[float, float, str | None]:
@@ -237,8 +246,7 @@ def resolve_from_ip() -> tuple[float, float, str | None]:
     on ip-api.com's own real failure shape ({"status": "fail",
     "message": "..."}).
     """
-    with urllib.request.urlopen(IP_API_URL, timeout=5) as resp:
-        data = json.loads(resp.read())
+    data = _get_json(IP_API_URL, timeout=5)
     if data.get("status") != "success":
         raise ValueError(data.get("message", "ip-api.com lookup failed"))
     return data["lat"], data["lon"], data.get("city")
@@ -253,6 +261,8 @@ def _dbus_call(connection, bus_name, path, interface, member, signature="", body
     addr = DBusAddress(path, bus_name=bus_name, interface=interface)
     msg = new_method_call(addr, member, signature, body)
     reply = connection.send_and_get_reply(msg, timeout=5)
+    if reply.header.message_type == MessageType.error:
+        raise RuntimeError(str(reply.body[0]) if reply.body else "GeoClue2 refused")
     return reply.body
 
 

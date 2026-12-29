@@ -89,6 +89,11 @@ def wc_truncate(text: str, max_width: int) -> str:
     return "".join(result)
 
 
+def wc_ljust(text: str, width: int) -> str:
+    """str.ljust(), counted in the cells the text takes on the screen."""
+    return text + " " * (width - display_width(text))
+
+
 def draw_width_safe(stdscr, row, col, text, color):
     """Draws text starting at (row, col) — but any character wider
     than 1 column (an emoji, a VS16 sequence) gets its OWN isolated

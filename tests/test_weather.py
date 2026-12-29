@@ -3,21 +3,25 @@ the parsing half of resolve_from_ip) tested against real, live-captured
 fixtures — not hand-typed guesses, same convention as every provider
 fixture in this repo. urllib.request.urlopen is monkeypatched for
 resolve_from_ip's HTTP half and resolve_location's caching behavior;
-fetch_forecast's and resolve_from_geoclue's actual I/O are not
-independently covered here (see CLAUDE/NOTES/design-decisions.md
+of fetch_forecast's and resolve_from_geoclue's actual I/O only the
+failures are covered here (see CLAUDE/NOTES/design-decisions.md
 #weather-location-sources's own note on this accepted gap — same
 untestable-without-live-I/O category as app_setup.py/frame_update.py).
 """
 
 import json
+import urllib.error
 from pathlib import Path
 
 import pytest
+from jeepney import new_error
 
 import tuicc.weather as weather_module
 from tuicc.weather import (
+    fetch_forecast,
     wmo_code_to_icon,
     parse_forecast,
+    resolve_from_geoclue,
     resolve_from_ip,
     resolve_location,
     get_conditions,
@@ -173,6 +177,48 @@ def test_resolve_from_ip_real_fail_fixture_raises(monkeypatch):
 
     with pytest.raises(ValueError, match="private range"):
         resolve_from_ip()
+
+
+@pytest.mark.parametrize("reason, words", [
+    (OSError(-3, "Temporary failure in name resolution"), "Temporary failure in name resolution"),
+    ("no host given", "no host given"),
+])
+def test_no_network_says_why_without_the_wrapping(monkeypatch, reason, words):
+    def _raise(url, timeout=None):
+        raise urllib.error.URLError(reason)
+
+    monkeypatch.setattr(weather_module.urllib.request, "urlopen", _raise)
+
+    with pytest.raises(ConnectionError) as failure:
+        fetch_forecast(50.0, 14.0)
+    assert str(failure.value) == words
+
+
+def test_an_http_error_is_passed_on_as_it_is(monkeypatch):
+    def _raise(url, timeout=None):
+        raise urllib.error.HTTPError(url, 503, "Service Unavailable", None, None)
+
+    monkeypatch.setattr(weather_module.urllib.request, "urlopen", _raise)
+
+    with pytest.raises(urllib.error.HTTPError, match="503: Service Unavailable"):
+        fetch_forecast(50.0, 14.0)
+
+
+# ---------- resolve_from_geoclue ----------
+
+def test_geoclue_refusing_says_its_own_reason(monkeypatch):
+    class _Refusing:
+        def send_and_get_reply(self, message, *, timeout=None):
+            message.header.serial = 1
+            return new_error(message, "org.freedesktop.DBus.Error.AccessDenied", "s", ("Geolocation disabled",))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(weather_module, "open_dbus_connection", lambda bus: _Refusing())
+
+    with pytest.raises(RuntimeError, match="^Geolocation disabled$"):
+        resolve_from_geoclue()
 
 
 # ---------- resolve_location: caching + precedence ----------

@@ -5,12 +5,10 @@ terminal display — the real signal strength (in centi-dBm) is only
 available this way, via Station.GetOrderedNetworks().
 """
 
-from jeepney.io.blocking import open_dbus_connection
-
 from tuicc import netinfo
 from tuicc.connectivity.base import WifiBackend
 from tuicc.connectivity.model import WifiNetwork, AdapterInfo, ConnectionDiagnostics
-from tuicc.connectivity.util import dbus_call
+from tuicc.connectivity.util import dbus_call, open_dbus_connection
 
 BUS_NAME = "net.connman.iwd"
 

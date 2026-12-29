@@ -20,11 +20,9 @@ for unknown wifi networks.
 import threading
 import time
 
-from jeepney.io.blocking import open_dbus_connection
-
 from tuicc.connectivity.base import BluetoothBackend
 from tuicc.connectivity.model import BluetoothDevice, BluetoothAdapterInfo
-from tuicc.connectivity.util import dbus_call
+from tuicc.connectivity.util import dbus_call, open_dbus_connection
 
 BUS_NAME = "org.bluez"
 

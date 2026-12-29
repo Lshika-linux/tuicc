@@ -1,6 +1,9 @@
 """Shared helpers for connectivity backends."""
 
+import contextlib
+
 from jeepney import DBusAddress, DBusErrorResponse, MessageFlag, MessageType, new_method_call
+from jeepney.io import blocking
 
 NOT_RUNNING_ERRORS = (
     "org.freedesktop.DBus.Error.ServiceUnknown",
@@ -22,6 +25,23 @@ class DBusCallError(DBusErrorResponse):
             return f"{self._service} is not running"
         text = self.data[0] if self.data and isinstance(self.data[0], str) else ""
         return text or self.name
+
+
+@contextlib.contextmanager
+def bus_errors_in_words():
+    """For opening a connection: without a D-Bus to connect to, all one
+    gets is "[Errno 2] No such file or directory", or a KeyError when
+    the environment doesn't say where the session's bus is."""
+    try:
+        yield
+    except (FileNotFoundError, ConnectionRefusedError, KeyError) as e:
+        raise ConnectionError("D-Bus is not running") from e
+
+
+def open_dbus_connection(bus):
+    """For backends that open a connection for one request."""
+    with bus_errors_in_words():
+        return blocking.open_dbus_connection(bus=bus)
 
 
 def dbus_call(connection, bus_name, path, interface, member, signature="", body=(), timeout=5):

@@ -10,6 +10,7 @@ from tuicc.render_utils import (
     split_lines_into_columns,
     _widest_line,
     display_width,
+    wc_ljust,
     wc_truncate,
     marquee_text,
     wrap_text,
@@ -365,3 +366,8 @@ def test_centered_x_wide_emoji_centers_correctly_not_by_codepoint_count():
     # caught a regression back to len().
     assert centered_x(0, 11, "⛅") == 4
 
+
+def test_wc_ljust_counts_cells_not_characters():
+    assert wc_ljust("ab", 4) == "ab  "
+    assert wc_ljust("和氣", 5) == "和氣 "
+    assert wc_ljust("too long", 3) == "too long"

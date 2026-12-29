@@ -17,8 +17,8 @@ throughout is a direct response to that, not defensive guessing.
 """
 
 from jeepney import DBusAddress, DBusErrorResponse, MessageType, new_method_call
-from jeepney.io.blocking import open_dbus_connection
 
+from tuicc.connectivity.util import open_dbus_connection
 from tuicc.media.base import MediaBackend
 from tuicc.media.model import Player
 

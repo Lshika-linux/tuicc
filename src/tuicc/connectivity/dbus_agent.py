@@ -20,7 +20,7 @@ from jeepney.bus_messages import message_bus
 from jeepney.io.threading import DBusRouter, open_dbus_connection
 
 from tuicc.connectivity.agent_mailbox import AgentMailbox
-from tuicc.connectivity.util import dbus_call
+from tuicc.connectivity.util import bus_errors_in_words, dbus_call
 
 # A failed registration is tried again after the first of these waits,
 # then after twice as long each time, up to the second.
@@ -101,7 +101,8 @@ class DBusAgentBase:
         self._thread = None
 
     def _connect(self):
-        self._connection = open_dbus_connection(bus="SYSTEM")
+        with bus_errors_in_words():
+            self._connection = open_dbus_connection(bus="SYSTEM")
         self._router = DBusRouter(self._connection)
         daemon_restarts = MatchRule(
             type="signal", sender=message_bus.bus_name, path=message_bus.object_path,

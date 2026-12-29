@@ -25,12 +25,11 @@ import time
 from datetime import datetime, timezone
 
 from jeepney import DBusErrorResponse
-from jeepney.io.blocking import open_dbus_connection
 
 from tuicc import netinfo
 from tuicc.connectivity.base import WifiBackend
 from tuicc.connectivity.model import WifiNetwork, AdapterInfo, ConnectionDiagnostics
-from tuicc.connectivity.util import dbus_call, decode_ssid
+from tuicc.connectivity.util import dbus_call, decode_ssid, open_dbus_connection
 
 BUS_NAME = "org.freedesktop.NetworkManager"
 ROOT_PATH = "/org/freedesktop/NetworkManager"
