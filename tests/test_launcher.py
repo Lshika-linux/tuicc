@@ -4,6 +4,7 @@ and LauncherState (the typing-mode session layer main.py's loop
 drives) — no curses, no I/O.
 """
 
+import os
 import tuicc.modules.launcher as launcher
 from tuicc.modules.launcher import (
     _fuzzy_score,
@@ -157,6 +158,89 @@ def test_scan_desktop_apps_falls_back_to_filename_without_wm_class(tmp_path, mon
     apps = launcher.scan_desktop_apps()
 
     assert apps == [("Obsidian", "obsidian", "obsidian")]
+
+
+# ---------- extra search terms (Exec= program, GenericName=, Keywords=) ----------
+
+def test_filter_apps_matches_extra_terms_when_name_does_not():
+    files = ("Files", "nautilus --new-window", "org.gnome.Nautilus")
+    apps = [files, ("Firefox", "firefox", "firefox")]
+    terms = {files: ("nautilus", "File Manager", "folder", "explore")}
+
+    assert filter_apps("naut", apps, terms) == [files]
+
+
+def test_filter_apps_ranks_term_matches_below_name_matches():
+    files = ("Files", "nautilus", "org.gnome.Nautilus")
+    folderize = ("Folderize", "folderize", "folderize")
+    apps = [files, folderize]
+    terms = {files: ("folder",)}
+
+    # "Files" only matches "fold" through its Keywords= term, so the app
+    # actually named Folderize comes first even though its match is looser.
+    assert filter_apps("fold", apps, terms) == [folderize, files]
+
+
+def test_filter_apps_without_terms_matches_name_only():
+    files = ("Files", "nautilus", "org.gnome.Nautilus")
+
+    assert filter_apps("naut", [files]) == []
+
+
+def test_scan_collects_exec_program_generic_name_and_keywords(tmp_path, monkeypatch):
+    (tmp_path / "org.gnome.Nautilus.desktop").write_text(
+        "Name=Files\n"
+        "GenericName=File Manager\n"
+        "Keywords=folder;manager;explore;\n"
+        "Exec=env GTK_DEBUG=0 nautilus --new-window %U\n"
+    )
+    monkeypatch.setattr(launcher, "DESKTOP_DIRS", [str(tmp_path)])
+
+    apps, terms = launcher._scan_desktop_entries()
+
+    app = ("Files", "env GTK_DEBUG=0 nautilus --new-window", "org.gnome.Nautilus")
+    assert apps == [app]
+    assert terms[app] == ("nautilus", "File Manager", "folder", "manager", "explore")
+
+
+# ---------- _get_apps: rescan when DESKTOP_DIRS change ----------
+
+def test_get_apps_picks_up_apps_installed_after_first_scan(tmp_path, monkeypatch):
+    _write_desktop_file(tmp_path, "firefox.desktop", name="Firefox", exec_cmd="firefox")
+    monkeypatch.setattr(launcher, "DESKTOP_DIRS", [str(tmp_path)])
+    monkeypatch.setattr(launcher, "_apps_cache", None)
+    monkeypatch.setattr(launcher, "_apps_stamp", None)
+    assert [a[0] for a in launcher._get_apps()] == ["Firefox"]
+
+    _write_desktop_file(tmp_path, "nautilus.desktop", name="Files", exec_cmd="nautilus")
+    # mtime granularity can be coarse; make sure the dir visibly changed
+    os.utime(tmp_path, ns=(1, os.stat(tmp_path).st_mtime_ns + 10**9))
+
+    assert [a[0] for a in launcher._get_apps()] == ["Files", "Firefox"]
+
+
+def test_get_apps_does_not_rescan_when_dirs_unchanged(tmp_path, monkeypatch):
+    _write_desktop_file(tmp_path, "firefox.desktop", name="Firefox", exec_cmd="firefox")
+    monkeypatch.setattr(launcher, "DESKTOP_DIRS", [str(tmp_path)])
+    monkeypatch.setattr(launcher, "_apps_cache", None)
+    monkeypatch.setattr(launcher, "_apps_stamp", None)
+    calls = []
+    real_scan = launcher._scan_desktop_entries
+    monkeypatch.setattr(launcher, "_scan_desktop_entries", lambda: calls.append(1) or real_scan())
+
+    launcher._get_apps()
+    launcher._get_apps()
+
+    assert len(calls) == 1
+
+
+def test_get_apps_keeps_a_hand_set_cache(monkeypatch):
+    # Tests (and anything else) that set _apps_cache directly never scanned,
+    # so there is no stamp to compare against: the list must be left alone.
+    monkeypatch.setattr(launcher, "_apps_cache", [("kitty", "kitty", "kitty")])
+    monkeypatch.setattr(launcher, "_apps_stamp", None)
+
+    assert launcher._get_apps() == [("kitty", "kitty", "kitty")]
 
 
 # ---------- handle_typing_key ----------

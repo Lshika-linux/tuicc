@@ -37,20 +37,55 @@ DESKTOP_DIRS = [
 ]
 
 _apps_cache = None
+# Extra search terms per app (Exec= program, GenericName=, Keywords=),
+# keyed by the same (name, exec_command, app_id_hint) tuple _apps_cache
+# holds. Kept beside the list rather than inside it so every consumer
+# of get_apps()'s 3-tuple shape stays untouched.
+_apps_terms = {}
+# desktop_dirs_stamp() as of the last scan: _get_apps() rescans when it
+# changes, so apps installed while tuicc keeps running show up without
+# a restart. None = nothing scanned yet (or the cache was set by hand).
+_apps_stamp = None
+# A match on one of _apps_terms instead of the Name= itself still counts,
+# but always ranks below every direct name match.
+TERM_MATCH_PENALTY = 1000
 
 
-def scan_desktop_apps():
-    """Scan DESKTOP_DIRS for .desktop files, return a sorted list of
-    (name, exec_command, app_id_hint) tuples. %-prefixed Exec= tokens
-    are dropped (tuicc launches with no file/URL argument to pass
-    them). Entries with NoDisplay=true, or missing Name/Exec, are
-    skipped. app_id_hint is StartupWMClass= when set, else the file's
-    basename — used by pending_moves.py's app_id tier as a fallback
-    match signal for apps whose spawned pid never matches any window's
-    (a single-instance app asking an already-running instance to open
-    a window, then exiting itself).
+def desktop_dirs_stamp():
+    """Cheap change detector for DESKTOP_DIRS: one stat per directory.
+    Resolved path + inode + mtime, not mtime alone: on NixOS these dirs
+    are symlinks into /nix/store, where every mtime is the epoch, so a
+    new generation only shows up as a different resolved path.
+    """
+    stamp = []
+    for d in DESKTOP_DIRS:
+        try:
+            st = os.stat(d)
+        except OSError:
+            continue
+        stamp.append((os.path.realpath(d), st.st_ino, st.st_mtime_ns))
+    return tuple(stamp)
+
+
+def _exec_program(exec_cmd):
+    """Basename of the program an Exec= line actually runs, skipping an
+    `env VAR=value ...` prefix — "nautilus" for "nautilus --new-window",
+    which is what people type even though Name= says "Files".
+    """
+    for token in exec_cmd.split():
+        if token == "env" or "=" in token:
+            continue
+        return os.path.basename(token)
+    return ""
+
+
+def _scan_desktop_entries():
+    """scan_desktop_apps()'s list plus each app's extra search terms, as
+    (apps, terms) — terms maps an app tuple to its Exec= program,
+    GenericName= and Keywords= entries.
     """
     apps = []
+    terms = {}
     seen = set()
     for d in DESKTOP_DIRS:
         if not os.path.isdir(d):
@@ -67,6 +102,8 @@ def scan_desktop_apps():
             exec_cmd = None
             no_display = False
             wm_class = None
+            generic_name = None
+            keywords = []
             try:
                 with open(os.path.join(d, fname), errors="ignore") as f:
                     for line in f:
@@ -79,21 +116,48 @@ def scan_desktop_apps():
                             no_display = True
                         elif line.startswith("StartupWMClass=") and wm_class is None:
                             wm_class = line[len("StartupWMClass="):]
+                        elif line.startswith("GenericName=") and generic_name is None:
+                            generic_name = line[len("GenericName="):]
+                        elif line.startswith("Keywords=") and not keywords:
+                            keywords = [k for k in line[len("Keywords="):].split(";") if k]
             except OSError:
                 continue
             if name and exec_cmd and not no_display:
                 clean = " ".join(p for p in exec_cmd.split() if not p.startswith("%"))
                 app_id_hint = wm_class or fname[:-len(".desktop")]
-                apps.append((name, clean, app_id_hint))
+                app = (name, clean, app_id_hint)
+                apps.append(app)
+                extra = [_exec_program(clean)] + ([generic_name] if generic_name else []) + keywords
+                terms[app] = tuple(t for t in extra if t)
     apps.sort(key=lambda a: a[0].lower())
-    return apps
+    return apps, terms
+
+
+def scan_desktop_apps():
+    """Scan DESKTOP_DIRS for .desktop files, return a sorted list of
+    (name, exec_command, app_id_hint) tuples. %-prefixed Exec= tokens
+    are dropped (tuicc launches with no file/URL argument to pass
+    them). Entries with NoDisplay=true, or missing Name/Exec, are
+    skipped. app_id_hint is StartupWMClass= when set, else the file's
+    basename — used by pending_moves.py's app_id tier as a fallback
+    match signal for apps whose spawned pid never matches any window's
+    (a single-instance app asking an already-running instance to open
+    a window, then exiting itself).
+    """
+    return _scan_desktop_entries()[0]
 
 
 def _get_apps():
-    global _apps_cache
-    if _apps_cache is None:
-        _apps_cache = scan_desktop_apps()
+    global _apps_cache, _apps_terms, _apps_stamp
+    stamp = desktop_dirs_stamp()
+    if _apps_cache is None or (_apps_stamp is not None and stamp != _apps_stamp):
+        _apps_cache, _apps_terms = _scan_desktop_entries()
+        _apps_stamp = stamp
     return _apps_cache
+
+
+def _get_terms():
+    return _apps_terms
 
 
 def get_apps():
@@ -132,12 +196,21 @@ def _fuzzy_score(query, target):
     return span + positions[0]
 
 
-def filter_apps(query, apps):
+def filter_apps(query, apps, terms=None):
+    """Fuzzy-filter apps by Name=, falling back to their extra search
+    terms (see _apps_terms) — a term match ranks below any name match.
+    """
     if not query:
         return apps
+    terms = terms or {}
     scored = []
-    for name, cmd, app_id in apps:
+    for app in apps:
+        name, cmd, app_id = app
         score = _fuzzy_score(query, name)
+        if score is None:
+            term_scores = [t for t in (_fuzzy_score(query, term) for term in terms.get(app, ())) if t is not None]
+            if term_scores:
+                score = TERM_MATCH_PENALTY + min(term_scores)
         if score is not None:
             scored.append((score, name, cmd, app_id))
     scored.sort(key=lambda t: (t[0], t[1].lower()))
@@ -212,7 +285,7 @@ def resolve_selected(state: LauncherState):
     main.py's pending_moves matching fall back to an app_id match if
     the spawned process's own pid never shows up on any window.
     """
-    results = filter_apps(state.search_query, _get_apps())
+    results = filter_apps(state.search_query, _get_apps(), _get_terms())
     if not results:
         return None
     index = min(state.search_selected_index, len(results) - 1)
@@ -519,7 +592,7 @@ def draw(stdscr, box, ctx, module_name):
     except curses.error:
         pass
 
-    results = filter_apps(ctx.search_query, _get_apps())
+    results = filter_apps(ctx.search_query, _get_apps(), _get_terms())
     sel = min(ctx.search_selected_index, len(results) - 1) if results else None
     sel_app_id = results[sel][2] if sel is not None else None
 
