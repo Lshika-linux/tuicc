@@ -6,8 +6,12 @@ VISION.md) — a real single-muted-sink system, extended with a second
 sink to exercise the multi-sink/non-default cases too.
 """
 
-from tuicc.audio.wpctl import parse_status_sinks
-from tuicc.audio.pactl import parse_list_sinks
+import pytest
+
+from tuicc.audio import pactl as pactl_module
+from tuicc.audio import wpctl as wpctl_module
+from tuicc.audio.wpctl import WpctlBackend, parse_status_sinks
+from tuicc.audio.pactl import PactlBackend, parse_list_sinks
 
 
 # ---------- wpctl: parse_status_sinks ----------
@@ -148,3 +152,32 @@ def test_pactl_no_default_name_marks_nothing_default():
 
 def test_pactl_empty_output_returns_empty_list():
     assert parse_list_sinks("", default_sink_name=None) == []
+
+
+# ---------- a failing tool is an error, not an empty list ----------
+
+def _failing(*command):
+    raise RuntimeError("could not connect")
+
+
+def test_a_failing_tool_is_not_reported_as_no_outputs(monkeypatch):
+    monkeypatch.setattr(wpctl_module, "command_output", _failing)
+    monkeypatch.setattr(pactl_module, "command_output", _failing)
+
+    for backend in (WpctlBackend(), PactlBackend()):
+        with pytest.raises(RuntimeError):
+            backend.get_sinks()
+        with pytest.raises(RuntimeError):
+            backend.set_default_sink("64")
+
+
+def test_pactl_without_the_default_command_still_lists_the_sinks(monkeypatch):
+    def old_pactl(*command):
+        if command[1] == "get-default-sink":
+            raise RuntimeError("No valid command specified.")
+        return "Sink #7\n\tName: speakers\n\tDescription: Speakers\n\tMute: no\n\tVolume: front-left: 1 / 40% / x\n"
+
+    monkeypatch.setattr(pactl_module, "command_output", old_pactl)
+
+    [sink] = PactlBackend().get_sinks()
+    assert (sink.name, sink.volume, sink.is_default) == ("Speakers", 40, False)

@@ -498,6 +498,14 @@ class NetworkManagerBackend(WifiBackend):
             device_types.append((path, device_type))
         return find_wifi_device_path(device_types)
 
+    def _wifi_device_for_action(self, connection):
+        """For something the user asked for: says why it can't be done
+        instead of returning None."""
+        device_path = self._find_wifi_device(connection)
+        if device_path is None:
+            raise RuntimeError("no WiFi adapter found")
+        return device_path
+
     def _list_access_point_entries(self, connection, device_path):
         ap_paths = _call(connection, device_path, IFACE_WIRELESS, "GetAllAccessPoints")[0]
         active_ap_path = _call(
@@ -558,14 +566,12 @@ class NetworkManagerBackend(WifiBackend):
         """
         connection = open_dbus_connection(bus="SYSTEM")
         try:
-            device_path = self._find_wifi_device(connection)
-            if device_path is None:
-                return
+            device_path = self._wifi_device_for_action(connection)
 
             entries = self._list_access_point_entries(connection, device_path)
             target = next((e for e in entries if e["ssid"] == ssid), None)
             if target is None:
-                return
+                raise RuntimeError(f"{ssid} is no longer in range")
 
             connections = self._list_connections_with_settings(connection)
             profile_path = find_known_profile_for_ssid(connections, ssid)
@@ -642,9 +648,7 @@ class NetworkManagerBackend(WifiBackend):
         """
         connection = open_dbus_connection(bus="SYSTEM")
         try:
-            device_path = self._find_wifi_device(connection)
-            if device_path is None:
-                return
+            device_path = self._wifi_device_for_action(connection)
             self._scan_baseline = self._get_last_scan(connection, device_path)
             self._scan_started = time.monotonic()
             _call(connection, device_path, IFACE_WIRELESS, "RequestScan", "a{sv}", ({},))
@@ -718,9 +722,7 @@ class NetworkManagerBackend(WifiBackend):
         """
         connection = open_dbus_connection(bus="SYSTEM")
         try:
-            device_path = self._find_wifi_device(connection)
-            if device_path is None:
-                return
+            device_path = self._wifi_device_for_action(connection)
             entries = self._list_access_point_entries(connection, device_path)
             target = next((e for e in entries if not e["ssid"]), None)
             target_path = target["path"] if target is not None else "/"

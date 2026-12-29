@@ -9,6 +9,7 @@ brevity).
 """
 
 import pytest
+from jeepney import DBusErrorResponse, HeaderFields, new_error, new_method_return
 
 import tuicc.media.mpris as mpris_module
 from tuicc.media.mpris import MprisBackend, filter_mpris_names, parse_metadata
@@ -83,3 +84,66 @@ def test_get_players_propagates_dbus_connection_failure(monkeypatch):
 
     with pytest.raises(ConnectionError):
         MprisBackend().get_players()
+
+
+# ---------- several players, one of them broken ----------
+
+class _FakeSessionBus:
+    """Answers ListNames, GetAll and the transport calls; a player's
+    entry is either its properties or the exception reading it raises."""
+
+    def __init__(self, players, refuse=None):
+        self.players = players
+        self.refuse = refuse
+
+    def send_and_get_reply(self, msg, *, timeout=None):
+        fields = msg.header.fields
+        member = fields[HeaderFields.member]
+        if member == "ListNames":
+            return _reply(msg, "as", (["org.freedesktop.DBus", ":1.5", *self.players],))
+        if member != "GetAll":
+            return new_error(msg, "org.mpris.Error", "s", (self.refuse,)) if self.refuse is not None else _reply(msg)
+        props = self.players[fields[HeaderFields.destination]]
+        if isinstance(props, TimeoutError):
+            raise props
+        if isinstance(props, str):
+            return new_error(msg, "org.freedesktop.DBus.Error.UnknownObject", "s", (props,))
+        return _reply(msg, "a{sv}", (props,))
+
+    def close(self):
+        pass
+
+
+def _reply(msg, signature=None, body=()):
+    msg.header.serial = 1
+    return new_method_return(msg, signature, body)
+
+
+def _on_the_bus(monkeypatch, players, refuse=None):
+    monkeypatch.setattr(mpris_module, "open_dbus_connection", lambda **kwargs: _FakeSessionBus(players, refuse))
+
+
+FIREFOX = {"Identity": ("s", "Firefox"), "PlaybackStatus": ("s", "Playing")}
+
+
+@pytest.mark.parametrize("broken", [TimeoutError(), "No such object"])
+def test_one_broken_player_does_not_hide_the_others(monkeypatch, broken):
+    _on_the_bus(monkeypatch, {"org.mpris.MediaPlayer2.a_broken": broken, "org.mpris.MediaPlayer2.firefox": FIREFOX})
+
+    assert [p.identity for p in MprisBackend().get_players()] == ["Firefox"]
+
+
+@pytest.mark.parametrize("broken", [TimeoutError(), "No such object"])
+def test_only_broken_players_is_an_error_not_an_empty_list(monkeypatch, broken):
+    _on_the_bus(monkeypatch, {"org.mpris.MediaPlayer2.a_broken": broken})
+
+    with pytest.raises((TimeoutError, DBusErrorResponse)):
+        MprisBackend().get_players()
+
+
+def test_a_player_that_refuses_is_an_error_in_its_own_words(monkeypatch):
+    _on_the_bus(monkeypatch, {}, refuse="Nothing to play")
+
+    for action in (MprisBackend().play_pause, MprisBackend().next, MprisBackend().previous):
+        with pytest.raises(RuntimeError, match="^Nothing to play$"):
+            action("org.mpris.MediaPlayer2.firefox")

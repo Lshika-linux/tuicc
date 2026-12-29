@@ -155,6 +155,12 @@ def build_app(preset_override: int | None = None) -> AppContext:
                 "connect_hidden": wifi_backend.connect_hidden,
                 "set_powered": lambda powered: wifi_backend.set_powered(powered),
             },
+            announce={
+                "scan": "WiFi scan",
+                "forget": "Forgetting the network",
+                "connect_hidden": "Connecting to the hidden network",
+                "set_powered": "WiFi power",
+            },
         ),
         # Single-object poll (not a list) — same precedent "battery"/
         # "wifi_scanning" below already set for a Domain that isn't a
@@ -188,6 +194,11 @@ def build_app(preset_override: int | None = None) -> AppContext:
                 "discover": lambda _arg: bluetooth_backend.start_discovery(),
                 "set_powered": lambda powered: bluetooth_backend.set_powered(powered),
                 "set_pairable": lambda pairable: bluetooth_backend.set_pairable(pairable),
+            },
+            announce={
+                "discover": "Bluetooth scan",
+                "set_powered": "Bluetooth power",
+                "set_pairable": "Pairable",
             },
         ),
         # Single-object poll (not a list), same shape as "wifi_adapter"
@@ -223,6 +234,7 @@ def build_app(preset_override: int | None = None) -> AppContext:
                 "set_volume": lambda arg: audio_backend.set_volume(arg[0], arg[1]),
                 "set_mute": lambda arg: audio_backend.set_mute(arg[0], arg[1]),
             },
+            announce={"set_default_sink": "Output switch"},
             # Shorter than the 5s default: the default sink can change
             # outside tuicc's own control flow (WirePlumber auto-
             # switching) — polling is the only way to notice.
@@ -236,6 +248,7 @@ def build_app(preset_override: int | None = None) -> AppContext:
                 "next": media_backend.next,
                 "previous": media_backend.previous,
             },
+            announce={"play_pause": "Play/pause", "next": "Next track", "previous": "Previous track"},
             poll_interval=1,  # same reasoning as "audio" above
         ),
         Domain(

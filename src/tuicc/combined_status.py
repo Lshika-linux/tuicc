@@ -92,6 +92,9 @@ class CombinedStatus:
     def get_action_error_for(self, domain_name, key):
         return self._worker_for(domain_name).get_action_error_for(domain_name, key)
 
+    def take_failures(self) -> list[str]:
+        return self._pull.take_failures()  # no push domain has actions to announce
+
     def is_pending(self, domain_name, key):
         return self._worker_for(domain_name).is_pending(domain_name, key)
 

@@ -186,6 +186,9 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
                 connectivity_mode.cancel_pairing_confirm()
                 pop_mode(loop_state)
 
+    for failure in status_worker.take_failures():
+        show_toast(loop_state, failure, 5.0, urgent=True)
+
     connectivity_wants_input = (
         loop_state.pending_confirm is None
         and not resize.active and not spawn_picker.active and not help_state.active

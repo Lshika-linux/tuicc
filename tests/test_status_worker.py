@@ -536,3 +536,35 @@ def test_action_with_pending_key_receives_the_full_arg_and_clears_correctly():
         assert worker.is_pending("audio", "sink1") is False
     finally:
         worker.stop()
+
+
+# ---------- announced failures ----------
+
+def _fail(arg):
+    raise RuntimeError("Bluetooth is off")
+
+
+def test_an_announced_action_that_fails_is_handed_over_once_with_its_name():
+    worker = StatusWorker([Domain("bluetooth", poll=list, actions={"discover": _fail}, announce={"discover": "Bluetooth scan"})])
+    worker.request_action("bluetooth", "discover")
+    worker.start()
+    _wait_until(lambda: worker.get_action_error("bluetooth"))
+    worker.stop()
+
+    assert worker.take_failures() == ["Bluetooth scan failed: Bluetooth is off"]
+    assert worker.take_failures() == []
+
+
+def test_an_action_that_shows_its_own_error_is_not_announced():
+    worker = StatusWorker([Domain("bluetooth", poll=list, actions={"connect": _fail})])
+    worker.request_action("bluetooth", "connect", "AA:BB")
+    worker.start()
+    _wait_until(lambda: worker.get_action_error("bluetooth"))
+    worker.stop()
+
+    assert worker.take_failures() == []
+
+
+def test_announcing_an_action_that_does_not_exist_is_a_wiring_bug():
+    with pytest.raises(ValueError, match="discvoer"):
+        Domain("bluetooth", poll=list, actions={"discover": _fail}, announce={"discvoer": "Bluetooth scan"})

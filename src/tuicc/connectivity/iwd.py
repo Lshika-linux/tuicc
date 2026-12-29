@@ -31,6 +31,8 @@ BUS_NAME = "net.connman.iwd"
 # error long before this deadline matters.
 CONNECT_TIMEOUT_SECONDS = 120
 
+NO_ADAPTER = "no WiFi adapter found"
+
 
 def _call(connection, path, interface, member, signature="", body=(), timeout=5):
     return dbus_call(connection, BUS_NAME, path, interface, member, signature, body, timeout)
@@ -57,6 +59,19 @@ def _find_station_path(connection):
         connection, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"
     )[0]
     return find_station_path_in_objects(objects)
+
+
+def _station_path_for_action(connection):
+    """_find_station_path() for something the user asked for: without a
+    station it says why instead of returning None. iwd takes the
+    station away while the radio is off, the device itself stays."""
+    objects = _call(
+        connection, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"
+    )[0]
+    station_path = find_station_path_in_objects(objects)
+    if station_path is None:
+        raise RuntimeError("WiFi is off" if find_device_path_in_objects(objects) else NO_ADAPTER)
+    return station_path
 
 
 def find_device_path_in_objects(objects):
@@ -301,9 +316,7 @@ class IwdBackend(WifiBackend):
         """
         connection = open_dbus_connection(bus="SYSTEM")
         try:
-            station_path = _find_station_path(connection)
-            if station_path is None:
-                return
+            station_path = _station_path_for_action(connection)
             ordered = _call(
                 connection, station_path, "net.connman.iwd.Station", "GetOrderedNetworks"
             )[0]
@@ -327,6 +340,8 @@ class IwdBackend(WifiBackend):
                     if not _connect_succeeded(station_props, network_path):
                         raise RuntimeError(f"Failed to connect to {ssid} — check the passphrase and try again")
                     break
+            else:
+                raise RuntimeError(f"{ssid} is no longer in range")
         finally:
             connection.close()
 
@@ -351,9 +366,7 @@ class IwdBackend(WifiBackend):
         """
         connection = open_dbus_connection(bus="SYSTEM")
         try:
-            station_path = _find_station_path(connection)
-            if station_path:
-                _call(connection, station_path, "net.connman.iwd.Station", "Scan")
+            _call(connection, _station_path_for_action(connection), "net.connman.iwd.Station", "Scan")
         finally:
             connection.close()
 
@@ -427,11 +440,8 @@ class IwdBackend(WifiBackend):
         """
         connection = open_dbus_connection(bus="SYSTEM")
         try:
-            station_path = _find_station_path(connection)
-            if station_path is None:
-                return
             _call(
-                connection, station_path, "net.connman.iwd.Station", "ConnectHiddenNetwork",
+                connection, _station_path_for_action(connection), "net.connman.iwd.Station", "ConnectHiddenNetwork",
                 "s", (ssid,), timeout=CONNECT_TIMEOUT_SECONDS,
             )
         finally:
@@ -535,7 +545,7 @@ class IwdBackend(WifiBackend):
         try:
             device_path = _find_device_path(connection)
             if device_path is None:
-                return
+                raise RuntimeError(NO_ADAPTER)
             _call(
                 connection, device_path, "org.freedesktop.DBus.Properties", "Set",
                 "ssv", ("net.connman.iwd.Device", "Powered", ("b", powered)),

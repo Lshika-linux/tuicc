@@ -275,6 +275,7 @@ class _FakeStatusWorker:
         self._errors = errors or {}
         self._pending = pending or set()  # {(domain, key), ...}
         self._action_errors = action_errors or {}
+        self.failures = []
 
     def set(self, name, value):
         self._snapshots[name] = value
@@ -296,6 +297,10 @@ class _FakeStatusWorker:
 
     def has_pending(self):
         return bool(self._pending)
+
+    def take_failures(self):
+        failures, self.failures = self.failures, []
+        return failures
 
     def domain_names(self):
         # Everything except "weather" — same "registered by default,
@@ -566,6 +571,21 @@ def test_only_a_recent_launch_makes_the_loop_poll_fast(tmp_path, monkeypatch):
 
     assert recent.timeout_calls == [50]
     assert slow.timeout_calls[0] > 50
+
+
+def test_an_action_that_failed_in_the_background_is_said_out_loud(tmp_path, monkeypatch):
+    status = _FakeStatusWorker()
+    app = _app(tmp_path, monkeypatch, status=status)
+    loop_state = LoopState()
+
+    _frame(app, loop_state)
+    assert loop_state.resize_message is None
+
+    status.failures = ["Bluetooth scan failed: Bluetooth is off"]
+    _frame(app, loop_state)
+
+    assert loop_state.resize_message == "Bluetooth scan failed: Bluetooth is off"
+    assert loop_state.resize_message_urgent is True
 
 
 def test_timed_out_pending_move_sets_a_failure_toast(tmp_path, monkeypatch):

@@ -62,6 +62,9 @@ POWER_ON_POLL_SECONDS = 0.1
 DISCOVERY_WINDOW_SECONDS = 15
 
 
+NO_ADAPTER = "no Bluetooth adapter found"
+
+
 def _call(connection, path, interface, member, signature="", body=(), timeout=5):
     return dbus_call(connection, BUS_NAME, path, interface, member, signature, body, timeout)
 
@@ -230,7 +233,7 @@ class BluezBackend(BluetoothBackend):
             objects = _get_managed_objects(connection)
             device_path = find_device_path_in_objects(objects, device_id)
             if device_path is None:
-                return
+                raise RuntimeError("the device is no longer in range")
             # A remembered device stays listed while the radio is off,
             # so Enter on it should just work instead of failing with
             # bluez's NotReady: power the adapter on first, in this same
@@ -258,30 +261,39 @@ class BluezBackend(BluetoothBackend):
             connection.close()
 
     def start_discovery(self) -> None:
-        """Runs StartDiscovery -> wait -> StopDiscovery on its own
-        background thread with a held-open connection, unlike every
-        other method here — see
+        """Starts the discovery right here, so a refusal is this
+        action's own error; only the waiting and the StopDiscovery
+        happen on a thread. It keeps the connection open meanwhile, see
         CLAUDE/NOTES/design-decisions.md#bluez-discovery-connection for
         why that's required, not a style choice. No-op if a discovery
         window is already running.
         """
         if self._discovery_stop is not None:
             return
-        stop_event = threading.Event()
-        self._discovery_stop = stop_event
-        threading.Thread(target=self._run_discovery_window, args=(stop_event,), daemon=True).start()
-
-    def _run_discovery_window(self, stop_event):
         connection = open_dbus_connection(bus="SYSTEM")
         try:
-            adapter_path = find_adapter_path_in_objects(_get_managed_objects(connection))
-            if adapter_path is not None:
-                _call(connection, adapter_path, "org.bluez.Adapter1", "StartDiscovery")
-                # Ends early if stop_discovery() sets the event, else
-                # once the window elapses — either way StopDiscovery
-                # still runs right after, same as the timeout path.
-                stop_event.wait(timeout=DISCOVERY_WINDOW_SECONDS)
-                _call(connection, adapter_path, "org.bluez.Adapter1", "StopDiscovery")
+            objects = _get_managed_objects(connection)
+            adapter_path = find_adapter_path_in_objects(objects)
+            if adapter_path is None:
+                raise RuntimeError(NO_ADAPTER)
+            if not objects[adapter_path]["org.bluez.Adapter1"].get("Powered", ("b", True))[1]:
+                raise RuntimeError("Bluetooth is off")
+            _call(connection, adapter_path, "org.bluez.Adapter1", "StartDiscovery")
+        except BaseException:
+            connection.close()
+            raise
+        self._discovery_stop = threading.Event()
+        threading.Thread(
+            target=self._end_discovery_later, args=(connection, adapter_path, self._discovery_stop), daemon=True,
+        ).start()
+
+    def _end_discovery_later(self, connection, adapter_path, stop_event):
+        try:
+            # Ends early if stop_discovery() sets the event.
+            stop_event.wait(timeout=DISCOVERY_WINDOW_SECONDS)
+            _call(connection, adapter_path, "org.bluez.Adapter1", "StopDiscovery")
+        except Exception:
+            pass  # the radio went off or bluetoothd exited, and the discovery ended with it
         finally:
             connection.close()
             self._discovery_stop = None
@@ -328,7 +340,7 @@ class BluezBackend(BluetoothBackend):
         try:
             adapter_path = find_adapter_path_in_objects(_get_managed_objects(connection))
             if adapter_path is None:
-                return
+                raise RuntimeError(NO_ADAPTER)
             _call(
                 connection, adapter_path, "org.freedesktop.DBus.Properties", "Set",
                 "ssv", ("org.bluez.Adapter1", "Powered", ("b", powered)),
@@ -341,7 +353,7 @@ class BluezBackend(BluetoothBackend):
         try:
             adapter_path = find_adapter_path_in_objects(_get_managed_objects(connection))
             if adapter_path is None:
-                return
+                raise RuntimeError(NO_ADAPTER)
             _call(
                 connection, adapter_path, "org.freedesktop.DBus.Properties", "Set",
                 "ssv", ("org.bluez.Adapter1", "Pairable", ("b", pairable)),

@@ -14,7 +14,7 @@ default-device behavior, not an oversight — revisit only if a real
 machine turns up where that default picks the wrong device.
 """
 
-import subprocess
+from tuicc.command_output import command_output
 
 
 def parse_get_output(text: str) -> int | None:
@@ -47,14 +47,14 @@ def get_percent() -> int:
     brightnessctl failure must propagate to
     status_worker.StatusWorker's poll wrapper, not vanish into a
     silent fallback value. Raises RuntimeError if brightnessctl ran
-    but its output didn't parse as expected — distinct from a
-    subprocess-level failure (missing binary, timeout), which already
-    propagates on its own via subprocess.run itself.
+    but its output didn't parse as expected — distinct from a missing
+    binary, a timeout or an exit code, which command_output() raises
+    for on its own.
     """
-    result = subprocess.run(["brightnessctl", "-m"], capture_output=True, text=True, timeout=5)
-    percent = parse_get_output(result.stdout)
+    output = command_output("brightnessctl", "-m")
+    percent = parse_get_output(output)
     if percent is None:
-        raise RuntimeError(f"brightnessctl -m produced unexpected output: {result.stdout!r}")
+        raise RuntimeError(f"brightnessctl -m produced unexpected output: {output!r}")
     return percent
 
 
@@ -65,4 +65,4 @@ def set_percent(percent: int) -> None:
     actually owns the valid range, not upstream in modules/control.py).
     """
     percent = max(0, min(100, percent))
-    subprocess.run(["brightnessctl", "set", f"{percent}%"], capture_output=True, text=True, timeout=5)
+    command_output("brightnessctl", "set", f"{percent}%")

@@ -7,10 +7,10 @@ alone has the full picture.
 """
 
 import re
-import subprocess
 
 from tuicc.audio.base import AudioBackend
 from tuicc.audio.model import AudioSink
+from tuicc.command_output import command_output
 
 _NAME_RE = re.compile(r"^\tName:\s*(.+)$", re.MULTILINE)
 _DESCRIPTION_RE = re.compile(r"^\tDescription:\s*(.+)$", re.MULTILINE)
@@ -57,19 +57,18 @@ class PactlBackend(AudioBackend):
         own docstring: a pactl failure must propagate to
         status_worker.StatusWorker's poll wrapper, not vanish.
         """
-        sinks_result = subprocess.run(["pactl", "list", "sinks"], capture_output=True, text=True, timeout=5)
-        default_result = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True, timeout=5)
-        default_name = default_result.stdout.strip() or None
-        return parse_list_sinks(sinks_result.stdout, default_name)
+        sinks = command_output("pactl", "list", "sinks")
+        try:
+            default_name = command_output("pactl", "get-default-sink").strip() or None
+        except RuntimeError:
+            default_name = None  # older pactl has no such command; the list itself is fine
+        return parse_list_sinks(sinks, default_name)
 
     def set_default_sink(self, sink_id: str) -> None:
-        subprocess.run(["pactl", "set-default-sink", sink_id], capture_output=True, text=True, timeout=5)
+        command_output("pactl", "set-default-sink", sink_id)
 
     def set_volume(self, sink_id: str, percent: int) -> None:
-        subprocess.run(["pactl", "set-sink-volume", sink_id, f"{percent}%"], capture_output=True, text=True, timeout=5)
+        command_output("pactl", "set-sink-volume", sink_id, f"{percent}%")
 
     def set_mute(self, sink_id: str, muted: bool) -> None:
-        subprocess.run(
-            ["pactl", "set-sink-mute", sink_id, "1" if muted else "0"],
-            capture_output=True, text=True, timeout=5,
-        )
+        command_output("pactl", "set-sink-mute", sink_id, "1" if muted else "0")

@@ -48,6 +48,15 @@ class Domain:
     # polls (audio's default sink, media's now-playing) — see
     # CLAUDE/VISION.md's R3 section for the concrete story.
     poll_interval: float | None = None
+    # {action name: what to call it when it fails}, for actions that
+    # have no row of their own to show an error on: take_failures()
+    # hands "WiFi scan failed: <reason>" to whoever shows messages.
+    announce: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        unknown = self.announce.keys() - self.actions.keys()
+        if unknown:
+            raise ValueError(f"{self.name}: no such action to announce: {sorted(unknown)}")
 
 
 class StatusWorker:
@@ -81,6 +90,7 @@ class StatusWorker:
         # many networks/devices, one "wifi"/"bluetooth" domain each).
         self._action_error_keys = {name: None for name in self._domains}
 
+        self._failures = []  # announced failures nobody has taken yet
         self._action_queue = []
         self._pending = set()  # {(domain_name, key)}
         self._stop = threading.Event()
@@ -163,6 +173,13 @@ class StatusWorker:
                 return None
             return self._action_errors[domain_name]
 
+    def take_failures(self) -> list[str]:
+        """What went wrong since the last call, ready to be shown, for
+        the actions a domain lists in Domain.announce."""
+        with self._lock:
+            failures, self._failures = self._failures, []
+            return failures
+
     def is_pending(self, domain_name, key):
         with self._lock:
             return (domain_name, key) in self._pending
@@ -210,8 +227,11 @@ class StatusWorker:
                         if action is not None:
                             action(arg)
                 except Exception as e:
+                    error = str(e) or type(e).__name__
                     with self._lock:
-                        self._action_errors[domain_name] = str(e) or type(e).__name__
+                        self._action_errors[domain_name] = error
+                        if action_name in domain.announce:
+                            self._failures.append(f"{domain.announce[action_name]} failed: {error}")
                 finally:
                     with self._lock:
                         self._pending.discard((domain_name, pending_key))

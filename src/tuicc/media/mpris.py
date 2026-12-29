@@ -16,7 +16,7 @@ present at all here) — parse_metadata()'s .get()-with-default handling
 throughout is a direct response to that, not defensive guessing.
 """
 
-from jeepney import DBusAddress, new_method_call
+from jeepney import DBusAddress, DBusErrorResponse, MessageType, new_method_call
 from jeepney.io.blocking import open_dbus_connection
 
 from tuicc.media.base import MediaBackend
@@ -27,6 +27,11 @@ MPRIS_PREFIX = "org.mpris.MediaPlayer2."
 OBJECT_PATH = "/org/mpris/MediaPlayer2"
 IFACE_ROOT = "org.mpris.MediaPlayer2"
 IFACE_PLAYER = "org.mpris.MediaPlayer2.Player"
+
+# Players answer from their main thread, so a busy browser can be slow.
+# Reading is repeated every second and must not hold the others up.
+READ_TIMEOUT_SECONDS = 1
+ACTION_TIMEOUT_SECONDS = 5
 
 
 def filter_mpris_names(names: list[str]) -> list[str]:
@@ -57,14 +62,22 @@ def parse_metadata(metadata: dict) -> dict:
 def _get_all(connection, bus_name, interface):
     addr = DBusAddress(OBJECT_PATH, bus_name=bus_name, interface="org.freedesktop.DBus.Properties")
     msg = new_method_call(addr, "GetAll", "s", (interface,))
-    reply = connection.send_and_get_reply(msg, timeout=5)
-    return reply.body[0]
+    return _reply_body(connection.send_and_get_reply(msg, timeout=READ_TIMEOUT_SECONDS))[0]
+
+
+def _reply_body(reply):
+    if reply.header.message_type == MessageType.error:
+        raise DBusErrorResponse(reply)
+    return reply.body
 
 
 def _call_player_method(connection, bus_name, member):
     addr = DBusAddress(OBJECT_PATH, bus_name=bus_name, interface=IFACE_PLAYER)
     msg = new_method_call(addr, member)
-    connection.send_and_get_reply(msg, timeout=5)
+    reply = connection.send_and_get_reply(msg, timeout=ACTION_TIMEOUT_SECONDS)
+    if reply.header.message_type == MessageType.error:
+        words = reply.body[0] if reply.body and isinstance(reply.body[0], str) else ""
+        raise RuntimeError(words or "the player refused")
 
 
 def _build_player(connection, bus_name: str) -> Player:
@@ -93,25 +106,28 @@ class MprisBackend(MediaBackend):
         backend (audio/, the fixed connectivity/iwd.py and bluez.py): a
         real failure (session bus unreachable, ...) must propagate to
         status_worker.StatusWorker's poll wrapper, not vanish into a
-        silent []. A single misbehaving player mid-enumeration (drops
-        off the bus between ListNames and its own GetAll, say) DOES
-        currently take the whole call down with it rather than just
-        being skipped — acceptable for now, same "known, not this
-        pass's scope" tier as StatusWorker's own action-error gap; the
-        next poll (5s later) recovers cleanly either way.
+        silent []. A single player that can't be read (gone since
+        ListNames, or hanging) is left out as long as another one can.
         """
         connection = open_dbus_connection(bus="SESSION")
         try:
             dbus_addr = DBusAddress("/org/freedesktop/DBus", bus_name=BUS_NAME_DBUS, interface=BUS_NAME_DBUS)
             msg = new_method_call(dbus_addr, "ListNames")
-            reply = connection.send_and_get_reply(msg, timeout=5)
-            names = reply.body[0]
+            names = _reply_body(connection.send_and_get_reply(msg, timeout=5))[0]
             # sorted(): ListNames' own order isn't guaranteed stable
             # between calls — modules/media.py keys its expanded-row
             # state by bus_name specifically to be resilient to
             # reordering, but a deterministic order still avoids rows
             # visibly shuffling position between polls for no reason.
-            return [_build_player(connection, name) for name in sorted(filter_mpris_names(names))]
+            players, failure = [], None
+            for name in sorted(filter_mpris_names(names)):
+                try:
+                    players.append(_build_player(connection, name))
+                except (DBusErrorResponse, TimeoutError) as e:
+                    failure = e
+            if failure is not None and not players:
+                raise failure
+            return players
         finally:
             connection.close()
 

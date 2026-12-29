@@ -9,10 +9,10 @@ an inconsistency with iwd.py's D-Bus approach.
 """
 
 import re
-import subprocess
 
 from tuicc.audio.base import AudioBackend
 from tuicc.audio.model import AudioSink
+from tuicc.command_output import command_output
 
 # Matches a sink row anywhere in the line, on purpose — wpctl's own
 # box-drawing/indentation prefix (`│`, ` ├─`, spacing) isn't parsed
@@ -62,17 +62,13 @@ class WpctlBackend(AudioBackend):
         propagate so status_worker.StatusWorker's poll wrapper can
         record it as a real last_error, not vanish into a silent [].
         """
-        result = subprocess.run(["wpctl", "status"], capture_output=True, text=True, timeout=5)
-        return parse_status_sinks(result.stdout)
+        return parse_status_sinks(command_output("wpctl", "status"))
 
     def set_default_sink(self, sink_id: str) -> None:
-        subprocess.run(["wpctl", "set-default", sink_id], capture_output=True, text=True, timeout=5)
+        command_output("wpctl", "set-default", sink_id)
 
     def set_volume(self, sink_id: str, percent: int) -> None:
-        subprocess.run(["wpctl", "set-volume", sink_id, f"{percent}%"], capture_output=True, text=True, timeout=5)
+        command_output("wpctl", "set-volume", sink_id, f"{percent}%")
 
     def set_mute(self, sink_id: str, muted: bool) -> None:
-        subprocess.run(
-            ["wpctl", "set-mute", sink_id, "1" if muted else "0"],
-            capture_output=True, text=True, timeout=5,
-        )
+        command_output("wpctl", "set-mute", sink_id, "1" if muted else "0")

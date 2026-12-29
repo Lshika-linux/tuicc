@@ -5,6 +5,8 @@ separate from the D-Bus I/O itself.
 """
 
 import copy
+import threading
+import time
 
 import pytest
 
@@ -590,6 +592,115 @@ def test_connect_raises_and_never_connects_when_adapter_wont_power_on(monkeypatc
         BluezBackend().connect("1C:6E:4C:9C:D0:41")
 
     assert "Connect" not in [member for _interface, member, _body in calls]
+
+
+# ---------- an action that can't be done says why ----------
+
+def _discovery(monkeypatch, powered=True, objects=None, refuse=None):
+    """BluezBackend with its D-Bus calls recorded; the discovery window
+    ends as soon as it is told to."""
+    calls = []
+
+    def fake_call(connection, path, interface, member, signature="", body=(), timeout=5):
+        calls.append(member)
+        if member == refuse:
+            raise RuntimeError("Operation already in progress")
+        return ()
+
+    monkeypatch.setattr(bluez_module, "open_dbus_connection", lambda **kwargs: _FakeBluezConnection())
+    objects = _objects_with_adapter_powered(powered) if objects is None else objects
+    monkeypatch.setattr(bluez_module, "_get_managed_objects", lambda connection: objects)
+    monkeypatch.setattr(bluez_module, "_call", fake_call)
+    return BluezBackend(), calls
+
+
+def _wait_for(condition):
+    deadline = time.monotonic() + 2
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.002)
+
+
+@pytest.mark.parametrize("setup, reason", [
+    ({"powered": False}, "Bluetooth is off"),
+    ({"objects": {}}, "no Bluetooth adapter found"),
+    ({"refuse": "StartDiscovery"}, "Operation already in progress"),
+])
+def test_a_scan_that_cannot_start_raises_and_can_be_tried_again(monkeypatch, setup, reason):
+    backend, calls = _discovery(monkeypatch, **setup)
+
+    for _attempt in range(2):
+        with pytest.raises(RuntimeError, match=reason):
+            backend.start_discovery()
+
+    assert "StopDiscovery" not in calls
+
+
+def test_a_scan_ends_quietly_even_when_the_radio_went_off_meanwhile(monkeypatch):
+    raised = []
+    monkeypatch.setattr(threading, "excepthook", raised.append)
+    backend, calls = _discovery(monkeypatch, refuse="StopDiscovery")
+
+    backend.start_discovery()
+    backend.start_discovery()  # already running
+    backend.stop_discovery()
+    _wait_for(lambda: backend._discovery_stop is None)
+
+    assert calls == ["StartDiscovery", "StopDiscovery"]
+    assert raised == []
+
+
+def test_bluez_actions_without_an_adapter_or_the_device_say_so(monkeypatch):
+    backend, _calls = _discovery(monkeypatch, objects={})
+
+    with pytest.raises(RuntimeError, match="no longer in range"):
+        backend.connect("1C:6E:4C:9C:D0:41")
+    with pytest.raises(RuntimeError, match="no Bluetooth adapter"):
+        backend.set_powered(True)
+    with pytest.raises(RuntimeError, match="no Bluetooth adapter"):
+        backend.set_pairable(True)
+
+
+def _iwd(monkeypatch, objects, networks=()):
+    def fake_call(connection, path, interface, member, signature="", body=(), timeout=5):
+        return {"GetManagedObjects": (objects,), "GetOrderedNetworks": (list(networks),)}[member]
+
+    monkeypatch.setattr(iwd_module, "open_dbus_connection", lambda **kwargs: _FakeBluezConnection())
+    monkeypatch.setattr(iwd_module, "_call", fake_call)
+    return IwdBackend()
+
+
+def test_iwd_actions_with_the_radio_off_or_no_adapter_say_so(monkeypatch):
+    # iwd takes the Station interface away while the radio is off.
+    for objects, reason in (({"/net/connman/iwd/0/4": {"net.connman.iwd.Device": {}}}, "WiFi is off"), ({}, "no WiFi adapter")):
+        backend = _iwd(monkeypatch, objects)
+        for action in (backend.scan, lambda: backend.connect("Home"), lambda: backend.connect_hidden("Home")):
+            with pytest.raises(RuntimeError, match=reason):
+                action()
+    with pytest.raises(RuntimeError, match="no WiFi adapter"):
+        _iwd(monkeypatch, {}).set_powered(True)
+
+
+def test_networkmanager_actions_that_cannot_be_done_say_so(monkeypatch):
+    monkeypatch.setattr(nm_module, "open_dbus_connection", lambda **kwargs: _FakeBluezConnection())
+    backend = NetworkManagerBackend()
+
+    monkeypatch.setattr(backend, "_find_wifi_device", lambda connection: None)
+    for action in (backend.scan, lambda: backend.connect("Home"), lambda: backend.connect_hidden("Home")):
+        with pytest.raises(RuntimeError, match="no WiFi adapter"):
+            action()
+
+    monkeypatch.setattr(backend, "_find_wifi_device", lambda connection: "/device")
+    monkeypatch.setattr(backend, "_list_access_point_entries", lambda connection, device_path: [])
+    with pytest.raises(RuntimeError, match="Home is no longer in range"):
+        backend.connect("Home")
+
+
+def test_iwd_connect_to_a_network_that_left_says_so(monkeypatch):
+    backend = _iwd(monkeypatch, {"/net/connman/iwd/0/4": {"net.connman.iwd.Station": {}}})
+
+    with pytest.raises(RuntimeError, match="Home is no longer in range"):
+        backend.connect("Home")
 
 
 # ---------- bluez: _adapter_interface_name / _build_bluetooth_adapter_info ----------
