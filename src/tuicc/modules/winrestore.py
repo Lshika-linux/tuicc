@@ -40,8 +40,7 @@ import shlex
 from tuicc.navigation import NavItem
 from tuicc.render_utils import draw_box_outline, draw_centered_lines, wc_truncate
 from tuicc.keybinds import key_label
-from tuicc.winrestore import capture_session, save_session, load_session, WINRESTORE_DIR
-from tuicc.tiled_tree import flatten_leaves
+from tuicc.winrestore import capture_session, save_session, load_session, saved_apps, WINRESTORE_DIR
 
 SLOT_COUNT = 3
 ACTIONS = ["load", "save", "del", "name"]
@@ -134,20 +133,11 @@ def expanded_preview() -> dict | None:
     """
     if _expanded_slot is None:
         return None
-    path = _session_path(_expanded_slot)
-    if not path.exists():
-        return None
-    preview: dict = {}
-    for entry in load_session(path):
-        app_ids = []
-        tree = entry.get("tiled")
-        if tree is not None:
-            app_ids.extend(flatten_leaves(tree))
-        app_ids.extend(w["app_id"] for w in entry.get("tiled_flat", []))
-        app_ids.extend(w["app_id"] for w in entry.get("floating", []))
-        if app_ids:
-            preview[entry["target_region"]] = app_ids
-    return preview
+    try:
+        entries = load_session(_session_path(_expanded_slot))
+    except (OSError, ValueError):
+        return None  # nothing saved, or handle_row() has said what is wrong
+    return {entry["target_region"]: apps for entry in entries if (apps := saved_apps(entry))}
 
 
 def is_naming() -> bool:
@@ -318,7 +308,20 @@ def handle_row(ctx, item, cfg):
     # valid, recover somehow" fallback into jumping to the sidebar
     # instead of landing on the newly-revealed actions.
     ctx.reselect_item_id = f"winrestore:action:{_expanded_slot}:{ACTIONS[0]}"
+    _load_or_say_why_not(ctx, _session_path(_expanded_slot))
     return False, None
+
+
+def _load_or_say_why_not(ctx, path):
+    """load_session(), None with a toast if the file can't be used."""
+    try:
+        return load_session(path)
+    except FileNotFoundError:
+        return None  # an empty slot, its dot says so
+    except (OSError, ValueError) as e:
+        ctx.toast_message = f"Can't read {path.name}: {e}"
+        ctx.toast_urgent = True
+        return None
 
 
 def handle_action(ctx, item, cfg):
@@ -330,7 +333,11 @@ def handle_action(ctx, item, cfg):
     if action == "save":
         state = ctx.provider.get_state()
         entries = capture_session(state, ctx.provider)
-        save_session(entries, path)
+        try:
+            save_session(entries, path)
+        except OSError as e:
+            ctx.toast_message = f"Layout not saved: {e.strerror}"
+            ctx.toast_urgent = True
         _expanded_slot = None
         # Same reasoning as handle_row/collapse() — nav_items() drops
         # this action id the instant _expanded_slot resets, which would
@@ -348,9 +355,9 @@ def handle_action(ctx, item, cfg):
             _expanded_slot = None
             ctx.reselect_item_id = f"winrestore:{slot}:row"
             return False, None
-        if not path.exists():
+        entries = _load_or_say_why_not(ctx, path)
+        if entries is None:
             return False, None
-        entries = load_session(path)
 
         # Warn instead of silently piling new windows onto whatever's
         # already on a target region — but only when there's actually

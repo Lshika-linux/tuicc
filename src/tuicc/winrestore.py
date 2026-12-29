@@ -152,12 +152,30 @@ def save_session(entries: list[dict], path: Path) -> None:
     tmp_path.replace(path)
 
 
+def saved_apps(entry: dict) -> list[str]:
+    """The app_ids in one region entry, the tiled ones first."""
+    tree = entry.get("tiled")
+    windows = [*entry.get("tiled_flat", []), *entry.get("floating", [])]
+    return [*(flatten_leaves(tree) if tree is not None else []), *(w["app_id"] for w in windows)]
+
+
 def load_session(path: Path) -> list[dict]:
     """Read a previously saved layout back into the same shape
-    capture_session() produces."""
+    capture_session() produces. Raises OSError, or ValueError if the
+    file isn't such a layout: it is meant to be edited by hand, and
+    everything that uses the entries relies on their shape."""
     with open(path, "rb") as f:
-        data = tomllib.load(f)
-    return data.get("region", [])
+        entries = tomllib.load(f).get("region", [])
+    try:
+        for entry in entries:
+            _flatten_region(entry)
+            if not all(isinstance(text, str) for text in (entry["target_region"], *saved_apps(entry))):
+                raise ValueError("target_region and app_id have to be text")
+    except KeyError as e:
+        raise ValueError(f"{e.args[0]} is missing") from e
+    except (TypeError, AttributeError) as e:
+        raise ValueError("not a saved layout") from e
+    return entries
 
 
 def resolve_launch_argv(app_id: str, desktop_apps) -> list[str] | None:

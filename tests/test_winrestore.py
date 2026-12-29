@@ -8,6 +8,8 @@ app_id/region/floating/rect + an optional tiled tree is all it
 captures now, not a raw cmdline/environ snapshot).
 """
 
+import pytest
+
 from tuicc.model import Window, Region, WMState
 from tuicc.winrestore import (
     capture_window,
@@ -200,6 +202,29 @@ def test_load_session_missing_region_key_returns_empty_list(tmp_path):
     path.write_text("")
 
     assert load_session(path) == []
+
+
+FLOATING_WITHOUT_ITS_PLACE = '[[region]]\ntarget_region = "1"\n[[region.floating]]\napp_id = "kitty"\nx = 0.1\n'
+
+
+@pytest.mark.parametrize("content, reason", [
+    (b'[[region]]\ntarget_region = "1', "Unterminated string"),
+    (b'[[region]]\ntarget_region = "\xff"\n', "can't decode"),
+    (b'[[region]]\n[[region.tiled_flat]]\napp_id = "kitty"\n', "target_region is missing"),
+    (b'[[region]]\ntarget_region = "1"\n[[region.tiled_flat]]\nname = "kitty"\n', "app_id is missing"),
+    (FLOATING_WITHOUT_ITS_PLACE.encode(), "y is missing"),
+    (b'[[region]]\ntarget_region = "1"\n[region.tiled]\ntype = "split"\nlayout = "splith"\n', "children is missing"),
+    (b"[[region]]\ntarget_region = 1\n", "have to be text"),
+    (b'[[region]]\ntarget_region = "1"\n[[region.tiled_flat]]\napp_id = 5\n', "have to be text"),
+    (b'region = "1"\n', "not a saved layout"),
+    (b"region = 1\n", "not a saved layout"),
+])
+def test_load_session_says_what_is_wrong_with_the_file(tmp_path, content, reason):
+    path = tmp_path / "1.toml"
+    path.write_bytes(content)
+
+    with pytest.raises(ValueError, match=reason):
+        load_session(path)
 
 
 # ---------- resolve_launch_argv ----------

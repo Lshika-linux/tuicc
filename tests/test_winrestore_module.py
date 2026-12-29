@@ -10,6 +10,8 @@ target_kind dispatch.
 
 from types import SimpleNamespace
 
+import pytest
+
 import tuicc.modules.winrestore as winrestore_module
 from tuicc.modules.winrestore import handle_row, handle_action, expanded_preview, required_fh, SLOT_COUNT
 from tuicc.model import WMState, Region, Window
@@ -522,3 +524,58 @@ def test_expanded_preview_covers_tiled_tree_and_floating_too(tmp_path, monkeypat
     winrestore_module._expanded_slot = 1
 
     assert expanded_preview() == {"3": ["firefox", "kitty", "obsidian"]}
+
+
+# ---------- a file that can't be used ----------
+
+def _expand_slot_1(tmp_path, monkeypatch):
+    monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path)
+    _reset_module_state()
+    ctx = _FakeCtx()
+    handle_row(ctx, SimpleNamespace(focus_target="1"), _FakeConfig())
+    return ctx
+
+
+def test_expanding_a_slot_with_a_broken_file_says_so(tmp_path, monkeypatch):
+    # It used to take tuicc down: the preview reads the file every frame.
+    (tmp_path / "1.toml").write_text('[[region]]\ntarget_region = "1')
+
+    ctx = _expand_slot_1(tmp_path, monkeypatch)
+
+    assert expanded_preview() is None
+    assert ctx.toast_message.startswith("Can't read 1.toml: Unterminated string")
+    assert ctx.toast_urgent is True
+
+
+@pytest.mark.parametrize("content", [None, "", '[[region]]\ntarget_region = "3"\n[[region.tiled_flat]]\napp_id = "kitty"\n'])
+def test_expanding_any_other_slot_says_nothing(tmp_path, monkeypatch, content):
+    if content is not None:
+        (tmp_path / "1.toml").write_text(content)
+
+    assert _expand_slot_1(tmp_path, monkeypatch).toast_message is None
+
+
+def test_loading_a_broken_file_says_so_and_loads_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(winrestore_module, "RESTORE_DISABLED", False)
+    monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path)
+    (tmp_path / "1.toml").write_text("region = 1\n")
+    ctx = _FakeCtx()
+
+    result = handle_action(ctx, SimpleNamespace(focus_target="1:load"), _FakeConfig())
+
+    assert result == (False, None)
+    assert ctx.toast_message == "Can't read 1.toml: not a saved layout"
+    assert ctx.pending_layout_regions == []
+
+
+def test_layout_that_cannot_be_saved_says_so(tmp_path, monkeypatch):
+    # A file where the folder should be.
+    (tmp_path / "winrestore").write_text("")
+    monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path / "winrestore")
+    ctx = _FakeCtx()
+
+    result = handle_action(ctx, SimpleNamespace(focus_target="1:save"), _FakeConfig())
+
+    assert result == (False, None)
+    assert ctx.toast_message.startswith("Layout not saved: ")
+    assert ctx.toast_urgent is True
