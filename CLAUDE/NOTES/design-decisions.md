@@ -722,5 +722,7 @@ This one check covers all three real cases: a dead tuicc's leftover mark (P no l
 
 **Measured in a headless sway (full tuicc, isolated HOME and system D-Bus):** GET_TREE ~50/s visible and hidden → ~1/s (the safety refresh). Event-to-refresh latency 4–69 ms (new window, kill, scratchpad hide/show). tuicc CPU while hidden 13.2% → 3.4%; visible unchanged (~13%, cava redraw while audio plays).
 
-**Open:** a resummon's first redraw can wait up to the 300 ms idle timeout (the tree itself is re-read within ~70 ms, but the loop is asleep in `getch`). `StatusWorker.pause()`/`resume()` (VISION.md R3 hibernation) are still not wired: pausing also stalls queued actions and leaves data stale until the next poll after resume, a design call, not a mechanical change. Not yet verified on i3.
+**Open:** a resummon's first redraw can wait up to the 300 ms idle timeout (the tree itself is re-read within ~70 ms, but the loop is asleep in `getch`). `StatusWorker.pause()`/`resume()` (VISION.md R3 hibernation) are still not wired: pausing also stalls queued actions and leaves data stale until the next poll after resume, a design call, not a mechanical change.
+
+**Checked on i3 4.25 and swayfx 0.6.1:** all 180 cases of `dev-tools/launcher-live-test` pass with it (2026-12-29).
 
