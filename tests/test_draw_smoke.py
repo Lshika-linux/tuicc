@@ -24,6 +24,8 @@ from i3ipc import Con
 import json
 from pathlib import Path
 
+import pytest
+
 from tuicc import config as config_module
 from tuicc import render
 from tuicc import render_utils
@@ -38,6 +40,8 @@ from tuicc.modules import winrestore as winrestore_mode
 from tuicc.modules import sysmon as sysmon_mode
 from tuicc.modules import media as media_mode
 from tuicc.modules import control as control_mode
+from tuicc.modules import launcher as launcher_mode
+from tuicc.wm_config_parser import WmConfigInfo
 
 from _fresh_install_helpers import FreshInstallStatus, load_packaged_default_config
 from _curses_stub import FakeStdscr as _FakeStdscr
@@ -334,3 +338,25 @@ def test_no_module_draws_outside_its_box_at_common_terminal_sizes(tmp_path, monk
     state = _sway_fixture_state()
     for size in [(200, 55), (160, 45), (120, 40), (100, 30), (80, 24)]:
         assert _stray_writes(cfg, state, *size) == [], size
+
+
+# ---------- launcher: the routing hint ----------
+
+@pytest.mark.parametrize("focus_id, hint", [
+    ("3:mail", 'Routing rule — ws "3:mail"'),
+    ("3", 'Routing rule — ws "3"'),
+    ("5", None),  # picked with Up/Down, so not the rule's doing
+])
+def test_launcher_names_the_rule_only_while_it_decides(tmp_path, monkeypatch, focus_id, hint):
+    monkeypatch.setattr(launcher_mode, "_get_apps", lambda: [("Thunderbird", "thunderbird", "thunderbird")])
+    monkeypatch.setattr(launcher_mode, "_get_terms", lambda: {})
+    ctx = _ctx(load_packaged_default_config(tmp_path, monkeypatch), focus_id=focus_id, active_module="launcher")
+    ctx.typing_mode, ctx.search_query = True, "thun"
+    ctx.wm_config = WmConfigInfo(routing_rules={"thunderbird": "3:mail"})
+    stdscr = _FakeStdscr()
+
+    launcher_mode.draw(stdscr, (0, 0, 100, 8), ctx, "launcher")
+
+    drawn = " ".join(text for _row, _col, text, *_ in stdscr.calls)
+    assert "Thunderbird" in drawn
+    assert (hint in drawn) if hint else ("Routing rule" not in drawn)
