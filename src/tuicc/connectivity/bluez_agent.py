@@ -15,13 +15,11 @@ bluez might call stays reachable regardless of which one the pairing
 negotiation on the remote device's side picks.
 """
 
-import threading
 from dataclasses import dataclass
 
-from jeepney import HeaderFields, MatchRule, MessageFlag, MessageType, new_method_return
-from jeepney.io.threading import DBusRouter, open_dbus_connection
+from jeepney import HeaderFields, MessageFlag, new_method_return
 
-from tuicc.connectivity.dbus_agent import DBusAgentBase
+from tuicc.connectivity.dbus_agent import DBusAgentBase, UNREGISTER_TIMEOUT_SECONDS
 from tuicc.connectivity.util import dbus_call
 
 BUS_NAME = "org.bluez"
@@ -71,56 +69,24 @@ def build_reply_for(member, request, answer):
 
 
 class BluezAgent(DBusAgentBase):
-    def start(self) -> None:
-        """No-op if already running. See IwdAgent.start()'s docstring
-        for the registration-failure-handling rationale this mirrors.
-        """
-        if self._thread is not None:
-            return
-        self._error = None
-        try:
-            self._connection = open_dbus_connection(bus="SYSTEM")
-            self._router = DBusRouter(self._connection)
-            rule = MatchRule(type="method_call", path=AGENT_PATH)
-            self._filter = self._router.filter(rule)
-            dbus_call(
-                self._router, BUS_NAME, AGENT_MANAGER_PATH, AGENT_MANAGER_INTERFACE,
-                "RegisterAgent", "os", (AGENT_PATH, AGENT_CAPABILITY),
-            )
-            dbus_call(
-                self._router, BUS_NAME, AGENT_MANAGER_PATH, AGENT_MANAGER_INTERFACE,
-                "RequestDefaultAgent", "o", (AGENT_PATH,),
-            )
-        except Exception as e:
-            self._error = str(e) or type(e).__name__
-            self._cleanup()
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._dispatch_loop, daemon=True)
-        self._thread.start()
+    BUS_NAME = BUS_NAME
+    AGENT_PATH = AGENT_PATH
 
-    def stop(self) -> None:
-        """No-op if not running. Replies to any still-pending request
-        (Rejected, via cancel_current()) before tearing the connection
-        down, then best-effort UnregisterAgent — same
-        abrupt-disconnect-while-pending risk as IwdAgent.stop(), see
-        CLAUDE/NOTES/known-limitations.md#agent-shutdown-cancels-pending
-        (only iwd was confirmed to actually crash from it, but the same
-        risk applies here for bluez).
-        """
-        if self._thread is None:
-            return
-        self._stop.set()
-        self._thread.join(timeout=2)
-        self.cancel_current()
-        try:
-            dbus_call(
-                self._router, BUS_NAME, AGENT_MANAGER_PATH, AGENT_MANAGER_INTERFACE,
-                "UnregisterAgent", "o", (AGENT_PATH,),
-            )
-        except Exception:
-            pass
-        self._cleanup()
+    def _register(self):
+        dbus_call(
+            self._router, BUS_NAME, AGENT_MANAGER_PATH, AGENT_MANAGER_INTERFACE,
+            "RegisterAgent", "os", (AGENT_PATH, AGENT_CAPABILITY),
+        )
+        dbus_call(
+            self._router, BUS_NAME, AGENT_MANAGER_PATH, AGENT_MANAGER_INTERFACE,
+            "RequestDefaultAgent", "o", (AGENT_PATH,),
+        )
+
+    def _unregister(self):
+        dbus_call(
+            self._router, BUS_NAME, AGENT_MANAGER_PATH, AGENT_MANAGER_INTERFACE,
+            "UnregisterAgent", "o", (AGENT_PATH,), timeout=UNREGISTER_TIMEOUT_SECONDS,
+        )
 
     def reply_pairing(self, accept: bool) -> None:
         """Called from the render thread once the UI has a yes/no
@@ -142,8 +108,6 @@ class BluezAgent(DBusAgentBase):
         self.reply_pairing(False)
 
     def _handle_message(self, msg):
-        if msg.header.message_type != MessageType.method_call:
-            return
         member = msg.header.fields.get(HeaderFields.member)
         # Unlike iwd's Cancel(reason)/Release(), bluez's Cancel()/
         # Release() aren't necessarily [noreply] in every bluez
@@ -154,7 +118,7 @@ class BluezAgent(DBusAgentBase):
         if member in ("Cancel", "Release"):
             self.mailbox.pop_request()
             if not no_reply:
-                self._router.send(new_method_return(msg))
+                self._send(new_method_return(msg))
             return
 
         if member in ("RequestConfirmation", "RequestAuthorization"):

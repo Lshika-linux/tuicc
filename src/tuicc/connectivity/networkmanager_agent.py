@@ -20,13 +20,11 @@ dispatch loop and RegisterWithCapabilities/GetSecrets round trip
 against a real NetworkManager have NOT been confirmed.
 """
 
-import threading
 from dataclasses import dataclass
 
-from jeepney import HeaderFields, MatchRule, MessageFlag, MessageType, new_error
-from jeepney.io.threading import DBusRouter, open_dbus_connection
+from jeepney import HeaderFields, MessageFlag, new_error, new_method_return
 
-from tuicc.connectivity.dbus_agent import DBusAgentBase
+from tuicc.connectivity.dbus_agent import DBusAgentBase, UNREGISTER_TIMEOUT_SECONDS
 from tuicc.connectivity.base import WifiAgent
 from tuicc.connectivity.util import dbus_call, decode_ssid
 
@@ -68,52 +66,20 @@ def build_reply_for(member, request, answer):
 
 
 class NetworkManagerAgent(DBusAgentBase, WifiAgent):
-    def start(self) -> None:
-        """No-op if already running. Registration failure (NetworkManager
-        not running, SYSTEM bus unreachable) is caught and stored via
-        get_error() rather than raised — same carve-out as IwdAgent.start().
-        """
-        if self._thread is not None:
-            return
-        self._error = None
-        try:
-            self._connection = open_dbus_connection(bus="SYSTEM")
-            self._router = DBusRouter(self._connection)
-            rule = MatchRule(type="method_call", path=AGENT_PATH)
-            self._filter = self._router.filter(rule)
-            dbus_call(
-                self._router, BUS_NAME, AGENT_MANAGER_PATH, AGENT_MANAGER_INTERFACE,
-                "RegisterWithCapabilities", "su", (REGISTER_IDENTIFIER, 0),
-            )
-        except Exception as e:
-            self._error = str(e) or type(e).__name__
-            self._cleanup()
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._dispatch_loop, daemon=True)
-        self._thread.start()
+    BUS_NAME = BUS_NAME
+    AGENT_PATH = AGENT_PATH
 
-    def stop(self) -> None:
-        """No-op if not running. Replies to any still-pending request
-        with a UserCanceled error BEFORE tearing the connection down —
-        same reasoning as IwdAgent.stop()'s own docstring: no reason to
-        rely on NetworkManager handling a dropped peer mid-GetSecrets
-        any more gracefully than iwd turned out to. Best-effort
-        Unregister afterward.
-        """
-        if self._thread is None:
-            return
-        self._stop.set()
-        self._thread.join(timeout=2)
-        self.cancel_current()
-        try:
-            dbus_call(
-                self._router, BUS_NAME, AGENT_MANAGER_PATH, AGENT_MANAGER_INTERFACE,
-                "Unregister", "", (),
-            )
-        except Exception:
-            pass
-        self._cleanup()
+    def _register(self):
+        dbus_call(
+            self._router, BUS_NAME, AGENT_MANAGER_PATH, AGENT_MANAGER_INTERFACE,
+            "RegisterWithCapabilities", "su", (REGISTER_IDENTIFIER, 0),
+        )
+
+    def _unregister(self):
+        dbus_call(
+            self._router, BUS_NAME, AGENT_MANAGER_PATH, AGENT_MANAGER_INTERFACE,
+            "Unregister", "", (), timeout=UNREGISTER_TIMEOUT_SECONDS,
+        )
 
     def reply_passphrase(self, passphrase: str) -> None:
         """Called from the render thread once the UI has a typed
@@ -134,11 +100,9 @@ class NetworkManagerAgent(DBusAgentBase, WifiAgent):
         request = self.mailbox.pop_request()
         if request is None:
             return
-        self._router.send(new_error(request._msg, CANCELED_ERROR))
+        self._send(new_error(request._msg, CANCELED_ERROR))
 
     def _handle_message(self, msg):
-        if msg.header.message_type != MessageType.method_call:
-            return
         member = msg.header.fields.get(HeaderFields.member)
         no_reply = bool(msg.header.flags & MessageFlag.no_reply_expected)
 
@@ -148,6 +112,8 @@ class NetworkManagerAgent(DBusAgentBase, WifiAgent):
             # original GetSecrets; nothing is waiting for that reply
             # anymore. Same as iwd's Cancel/Release handling.
             self.mailbox.pop_request()
+            if not no_reply:
+                self._send(new_method_return(msg))
             return
 
         if member == "GetSecrets":
