@@ -57,11 +57,16 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, signal.default_int_handler)  # like Ctrl+C: leave nothing running
     directory = Path(tempfile.mkdtemp(prefix="tuicc-live-"))
+    # A socket's path has at most 107 characters, up to 38 of them within a case.
+    if len(str(directory)) > 69:
+        directory.rmdir()
+        print(f"the path to {directory.parent} is too long, set TMPDIR to a shorter one")
+        return 2
     started = time.monotonic()
     results = collections.Counter()
     pool = concurrent.futures.ThreadPoolExecutor(args.jobs)
     try:
-        # Numbers for names: a socket's path must not be longer than 107 characters.
+        # Numbers for names: they are part of the sockets' paths.
         running = {
             pool.submit(run_case, name, args.wm, args.code.resolve(), directory / str(number), not args.no_autotiling): directory / str(number)
             for number, name in enumerate(names)

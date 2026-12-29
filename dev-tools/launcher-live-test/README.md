@@ -22,8 +22,9 @@ packaged config.
 
 **Needed:** tuicc's own Python environment, kitty, `unshare`,
 `setpriv` and `prlimit` (util-linux), `ip`, `dbus-run-session`. For
-sway: sway with Xwayland, foot. For i3: i3, Xvfb. autotiling-rs runs
-along if it is installed.
+sway: sway with Xwayland, foot. For i3: i3, Xvfb (on NixOS
+`nix-shell -p xvfb xkbcomp`). autotiling-rs runs along if it is
+installed.
 
 ## What a failure looks like
 
