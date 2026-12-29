@@ -6,7 +6,7 @@ return data — see dbus_call()'s own docstring for the full story and
 networkmanager.py's _find_wifi_device() repro).
 """
 
-from jeepney import DBusAddress, DBusErrorResponse, HeaderFields, MessageType, new_error, new_method_call
+from jeepney import DBusAddress, DBusErrorResponse, HeaderFields, MessageFlag, MessageType, new_error, new_method_call
 
 import pytest
 
@@ -30,7 +30,7 @@ class _FakeConnection:
 def test_dbus_call_returns_body_on_a_real_method_return():
     addr = DBusAddress("/org/freedesktop/NetworkManager", bus_name="org.freedesktop.NetworkManager")
     msg = new_method_call(addr, "GetAllDevices")
-    from jeepney.low_level import Header, Message, MessageFlag
+    from jeepney.low_level import Header, Message
     header = Header(
         endianness=msg.header.endianness, message_type=MessageType.method_return,
         flags=MessageFlag.no_reply_expected, protocol_version=1, body_length=0,
@@ -65,6 +65,42 @@ def test_dbus_call_raises_on_a_real_error_reply_instead_of_returning_its_body():
     assert excinfo.value.data == (
         "The name org.freedesktop.NetworkManager was not provided by any .service files",
     )
+
+
+def _error_text(name, *body):
+    msg = new_method_call(DBusAddress("/org/bluez", bus_name="org.bluez"), "Pair")
+    reply = new_error(msg, name, "s" if body else None, body)
+    with pytest.raises(DBusErrorResponse) as excinfo:
+        dbus_call(_FakeConnection(reply), "org.bluez", "/org/bluez", "org.bluez.Device1", "Pair")
+    return str(excinfo.value)
+
+
+def test_an_error_is_shown_in_the_daemons_own_words():
+    assert _error_text("org.bluez.Error.AuthenticationFailed", "Authentication Failed") == "Authentication Failed"
+    # Nothing but a name to go by is still better than an empty line.
+    assert _error_text("org.bluez.Error.Failed") == "org.bluez.Error.Failed"
+    assert _error_text("org.bluez.Error.Failed", "") == "org.bluez.Error.Failed"
+
+
+def test_a_service_that_is_not_running_is_named():
+    for name in ("org.freedesktop.DBus.Error.ServiceUnknown", "org.freedesktop.DBus.Error.NameHasNoOwner"):
+        assert _error_text(name, "some words about .service files") == "bluez is not running"
+
+
+def test_a_call_never_makes_the_bus_start_the_service():
+    # A poll every few seconds would otherwise bring back a daemon the
+    # user has just stopped.
+    sent = []
+
+    class _Connection(_FakeConnection):
+        def send_and_get_reply(self, message, *, timeout=None):
+            sent.append(message)
+            return new_error(message, "org.freedesktop.DBus.Error.ServiceUnknown")
+
+    with pytest.raises(DBusErrorResponse):
+        dbus_call(_Connection(None), "net.connman.iwd", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
+
+    assert sent[0].header.flags & MessageFlag.no_auto_start
 
 
 def test_decode_ssid_plain_ascii():

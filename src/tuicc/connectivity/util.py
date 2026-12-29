@@ -1,6 +1,27 @@
 """Shared helpers for connectivity backends."""
 
-from jeepney import DBusAddress, DBusErrorResponse, MessageType, new_method_call
+from jeepney import DBusAddress, DBusErrorResponse, MessageFlag, MessageType, new_method_call
+
+NOT_RUNNING_ERRORS = (
+    "org.freedesktop.DBus.Error.ServiceUnknown",
+    "org.freedesktop.DBus.Error.NameHasNoOwner",
+)
+
+
+class DBusCallError(DBusErrorResponse):
+    """An error reply said in words. jeepney's own text starts with the
+    error's long name in brackets, which is all of it that fits in a
+    box."""
+
+    def __init__(self, reply, bus_name):
+        super().__init__(reply)
+        self._service = bus_name.rpartition(".")[2]
+
+    def __str__(self):
+        if self.name in NOT_RUNNING_ERRORS:
+            return f"{self._service} is not running"
+        text = self.data[0] if self.data and isinstance(self.data[0], str) else ""
+        return text or self.name
 
 
 def dbus_call(connection, bus_name, path, interface, member, signature="", body=(), timeout=5):
@@ -13,37 +34,19 @@ def dbus_call(connection, bus_name, path, interface, member, signature="", body=
     waiting on a full agent passphrase round-trip) must pass its own,
     longer value explicitly.
 
-    Raises `jeepney.DBusErrorResponse` when the daemon replies with a
-    real D-Bus ERROR message (e.g. `org.freedesktop.DBus.Error.
-    ServiceUnknown` when the target service isn't running) instead of
-    returning its body as if it were valid data — found live: this
-    used to return `reply.body` unconditionally regardless of
-    `reply.header.message_type`, so an ERROR reply's body (always a
-    single string, e.g. "The name org.freedesktop.NetworkManager was
-    not provided by any .service files") got silently handed to
-    callers as real return data. In networkmanager.py's
-    `_find_wifi_device()` that meant a ServiceUnknown error string got
-    assigned to `device_paths`, and `for path in device_paths` iterated
-    it char-by-char, feeding single characters as bogus object paths
-    into the next call — the real cause (NetworkManager not running)
-    was completely masked by an unrelated `ValueError` several calls
-    later. Same blind-return risk existed for every other caller
-    (iwd.py/bluez.py's own `_call()`, the three agents' `RegisterAgent`
-    calls in `start()` — a failed registration would have looked like
-    a success, `self._error` never set). `DBusErrorResponse` is
-    jeepney's own exception (it already builds `.name`/`.data` off a
-    raw reply message), reused here rather than inventing a duplicate
-    — VISION.md's no-silent-failure discipline: a D-Bus failure must
-    propagate as a real exception so callers up the stack (StatusWorker's
-    poll wrapper, each agent's own `except Exception` in `start()`) can
-    record the real `last_error`/`self._error`, not something else
-    entirely.
+    Raises DBusCallError when the daemon answers with an error. Its body
+    is a plain string, which must never be handed to a caller as data.
+
+    Never makes the bus start the service: with the usual activation
+    files a mere poll would bring back a daemon the user has stopped,
+    or run iwd next to another program that manages the wifi.
     """
     addr = DBusAddress(path, bus_name=bus_name, interface=interface)
     msg = new_method_call(addr, member, signature, body)
+    msg.header.flags |= MessageFlag.no_auto_start
     reply = connection.send_and_get_reply(msg, timeout=timeout)
     if reply.header.message_type == MessageType.error:
-        raise DBusErrorResponse(reply)
+        raise DBusCallError(reply, bus_name)
     return reply.body
 
 
