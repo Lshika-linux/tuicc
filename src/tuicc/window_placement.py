@@ -1,8 +1,9 @@
 """Puts a freshly launched window where the launcher's placement picker
 said: a tile of its own, a new stack/tabs of its own, or floating at a
-given spot. Shared by providers/sway.py and providers/i3.py, which speak
-the same commands and hand out the same tree. (Joining an existing group
-is tiled_tree.move_window_to_group().)
+given spot, and in line for the focus behind tuicc. Shared by
+providers/sway.py and providers/i3.py, which speak the same commands and
+hand out the same tree. (Joining an existing group is
+tiled_tree.move_window_to_group().)
 """
 
 from tuicc.tiled_tree import set_container_layout
@@ -98,6 +99,30 @@ def _way_out(group) -> str:
     if after is not None and after.nodes and (before is None or not before.nodes):
         return back
     return forward
+
+
+def focus_own_window(conn, own_mark: str, fullscreen: bool, next_window: str | None = None, leaving: bool = False) -> None:
+    """Gives the focus to tuicc's window, and before that to next_window:
+    the WM hands the focus on to whoever had it last. All in a single
+    command, so nothing of it is ever seen. No window under a fullscreen
+    one can have the focus, so tuicc isn't for that long. That also makes
+    the WM work out the layout under tuicc, see CLAUDE/NOTES/wm-quirks.md
+    #fullscreen-suppresses-layout.
+
+    leaving: next_window is about to be moved to another workspace. It
+    floats while it has the focus: sway puts the containers around a
+    focused window in line together with it, and one of those would then
+    be next here, not the window the user came from.
+    """
+    own_window = f"[con_mark={own_mark}]"
+    steps = [f"{own_window} focus" + (", fullscreen enable" if fullscreen else "")]
+    if next_window is not None:
+        steps.insert(0, f"[con_id={next_window}] focus")
+        if fullscreen:
+            steps.insert(0, f"{own_window} fullscreen disable")
+        if leaving:
+            steps.insert(0, f"[con_id={next_window}] floating enable")
+    conn.command("; ".join(steps))
 
 
 def place_floating(conn, window_id: str, region_id: str, rect: tuple[float, float, float, float]) -> None:

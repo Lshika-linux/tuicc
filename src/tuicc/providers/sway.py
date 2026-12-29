@@ -223,19 +223,11 @@ class SwayProvider(Provider):
             return
         self.conn.command(f"[con_mark={MARK_PREFIX}{os.getpid()}] move scratchpad")
 
-    def focus_self(self, fullscreen: bool = False, force_relayout: bool = False) -> None:
-        if fullscreen and force_relayout:
-            # See Provider.focus_self()'s docstring: forces sway to run
-            # a real layout pass for tuicc's own workspace, which is
-            # otherwise suppressed the entire time tuicc stays
-            # fullscreen — the fix for a sibling window landing there
-            # and never getting a real rect computed for it.
-            action = "focus, fullscreen disable, fullscreen enable"
-        elif fullscreen:
-            action = "focus, fullscreen enable"
-        else:
-            action = "focus"
-        self.conn.command(f"[con_mark={MARK_PREFIX}{os.getpid()}] {action}")
+    def focus_self(self, fullscreen: bool = False, next_window: str | None = None) -> None:
+        window_placement.focus_own_window(self.conn, f"{MARK_PREFIX}{os.getpid()}", fullscreen, next_window)
+
+    def focus_in_passing(self, window_id: str, fullscreen: bool = False) -> None:
+        window_placement.focus_own_window(self.conn, f"{MARK_PREFIX}{os.getpid()}", fullscreen, window_id, leaving=True)
 
     def no_focus_next_window(self, pid: int) -> None:
         self.conn.command(f"for_window [pid={pid}] no_focus")

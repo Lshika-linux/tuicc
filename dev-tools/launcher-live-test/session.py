@@ -155,6 +155,14 @@ class Session:
         else:
             self.wm_command(f"{criteria} scratchpad show" + (", fullscreen enable" if self.wm.fullscreen else ""))
 
+    def previews(self, workspace: int) -> bool:
+        """Whether the preview may be showing workspace. It names only
+        one without windows ("WS II")."""
+        named = re.search(r"WS ([IVX]+)\b", self.screen())
+        if self.workspace(workspace) is None:
+            return named is not None and named.group(1) == WORKSPACES[workspace].split(":")[1]
+        return named is None
+
     # ---------- the launcher
 
     def shown_target(self) -> int | None:

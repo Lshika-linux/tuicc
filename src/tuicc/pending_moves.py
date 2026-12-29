@@ -448,18 +448,18 @@ def _settle_focus(
     ones that may turn out to be what some launch is waiting for.
 
     tuicc keeps the focus, or takes it back from a window that has just
-    taken it. If the user is somewhere else (tuicc hidden, another
-    workspace), it isn't tuicc's to take. A window that opens right in
-    front of them gets it then, which is what the WM would have done
-    without no_focus_next_window().
+    taken it. What was placed right under it is what the user goes on
+    with once tuicc is hidden. If the user is somewhere else (tuicc
+    hidden, another workspace), the focus isn't tuicc's to take. A window
+    that opens right in front of them gets it then, which is what the WM
+    would have done without no_focus_next_window().
     """
     landed_here = [window_id for window_id, region in placed if bare_workspace_id(region) == focused_region_id]
     taken = queue.focus_taken_by in [*queue.claimed_ids, *unclear]
     if taken:
         queue.focus_taken_by = None
     if taken or (placed and has_focus):
-        # force_relayout: see CLAUDE/NOTES/wm-quirks.md#fullscreen-suppresses-layout
-        provider.focus_self(fullscreen=fullscreen_only, force_relayout=bool(landed_here))
+        provider.focus_self(fullscreen=fullscreen_only, next_window=landed_here[-1] if landed_here else None)
         return taken
     if landed_here:
         provider.focus_window(landed_here[-1])
@@ -564,6 +564,7 @@ def process(
     parked = {w.id for w in state.parked}
     _forget_closed(queue, windows)
     _enrich_pids(queue, provider, windows)
+    under_tuicc = {w.id for region in state.regions if region.id == state.self_region_id for w in region.windows}
     covers_all = fullscreen_only and state.self_region_id == state.focused_region_id
     _note_focus_loss(queue, windows, had_focus, covers_all)
     for entry in queue.entries:
@@ -581,6 +582,10 @@ def process(
             continue
         if window.id not in parked:  # that's a rule of the WM's, it stays there
             region = resolve_workspace_target(entry["target_region"], names)
+            if has_focus and "mode" in entry and window.id in under_tuicc and bare_workspace_id(region) != state.self_region_id:
+                # What the user goes on with over there. Once it's there,
+                # this would take switching to that workspace and back.
+                provider.focus_in_passing(window.id, fullscreen=fullscreen_only)
             _place(entry, window, provider, region, now)
             placed.append((window.id, region))
             if "mode" not in entry:

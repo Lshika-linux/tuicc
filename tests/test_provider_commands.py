@@ -208,92 +208,49 @@ def test_i3_dismiss_self_does_nothing_after_a_focus_based_mark():
     assert provider.can_hide_self() is False
 
 
-def test_sway_focus_self():
-    import os
+OWN_WINDOW = f"[con_mark=_tuicc_self_{os.getpid()}]"
+
+
+@pytest.mark.parametrize("provider_class", [SwayProvider, I3Provider])
+@pytest.mark.parametrize("fullscreen, next_window, command", [
+    (False, None, f"{OWN_WINDOW} focus"),
+    (True, None, f"{OWN_WINDOW} focus, fullscreen enable"),
+    (False, "42", f"[con_id=42] focus; {OWN_WINDOW} focus"),
+    (True, "42", f"{OWN_WINDOW} fullscreen disable; [con_id=42] focus; {OWN_WINDOW} focus, fullscreen enable"),
+])
+def test_focus_self(provider_class, fullscreen, next_window, command):
+    # One command in any case: the WM shows and announces only what comes
+    # of all of it.
     conn = FakeConnection()
-    provider = SwayProvider(conn=conn)
 
-    provider.focus_self()
+    provider_class(conn=conn).focus_self(fullscreen=fullscreen, next_window=next_window)
 
-    assert conn.commands == [f"[con_mark=_tuicc_self_{os.getpid()}] focus"]
+    assert conn.commands == [command]
 
 
-def test_sway_focus_self_fullscreen():
-    import os
+@pytest.mark.parametrize("fullscreen, command", [
+    (False, f"[con_id=42] floating enable; [con_id=42] focus; {OWN_WINDOW} focus"),
+    (True, f"[con_id=42] floating enable; {OWN_WINDOW} fullscreen disable; [con_id=42] focus; "
+           f"{OWN_WINDOW} focus, fullscreen enable"),
+])
+def test_sway_focus_in_passing(fullscreen, command):
+    # It floats first of all: the window gets no size as a tile that way,
+    # which it could answer after it has been given one as a floating
+    # window.
     conn = FakeConnection()
-    provider = SwayProvider(conn=conn)
 
-    provider.focus_self(fullscreen=True)
+    SwayProvider(conn=conn).focus_in_passing("42", fullscreen=fullscreen)
 
-    assert conn.commands == [f"[con_mark=_tuicc_self_{os.getpid()}] focus, fullscreen enable"]
+    assert conn.commands == [command]
 
 
-def test_sway_focus_self_force_relayout():
-    # See Provider.focus_self()'s docstring: forces sway to run a real
-    # layout pass for tuicc's own workspace by briefly toggling
-    # fullscreen off and back on — the fix for a sibling window landing
-    # there never getting a real rect computed while tuicc stays
-    # fullscreen without interruption.
-    import os
+def test_i3_focus_in_passing_sends_nothing():
+    # A window that is moved to a workspace is first in line there anyway.
     conn = FakeConnection()
-    provider = SwayProvider(conn=conn)
 
-    provider.focus_self(fullscreen=True, force_relayout=True)
+    I3Provider(conn=conn).focus_in_passing("42", fullscreen=True)
 
-    assert conn.commands == [f"[con_mark=_tuicc_self_{os.getpid()}] focus, fullscreen disable, fullscreen enable"]
-
-
-def test_sway_focus_self_force_relayout_ignored_without_fullscreen():
-    # force_relayout is only meaningful alongside fullscreen=True — a
-    # non-fullscreen tuicc never suppresses its workspace's layout in
-    # the first place, nothing to work around.
-    import os
-    conn = FakeConnection()
-    provider = SwayProvider(conn=conn)
-
-    provider.focus_self(fullscreen=False, force_relayout=True)
-
-    assert conn.commands == [f"[con_mark=_tuicc_self_{os.getpid()}] focus"]
-
-
-def test_i3_focus_self():
-    import os
-    conn = FakeConnection()
-    provider = I3Provider(conn=conn)
-
-    provider.focus_self()
-
-    assert conn.commands == [f"[con_mark=_tuicc_self_{os.getpid()}] focus"]
-
-
-def test_i3_focus_self_fullscreen():
-    import os
-    conn = FakeConnection()
-    provider = I3Provider(conn=conn)
-
-    provider.focus_self(fullscreen=True)
-
-    assert conn.commands == [f"[con_mark=_tuicc_self_{os.getpid()}] focus, fullscreen enable"]
-
-
-def test_i3_focus_self_force_relayout():
-    import os
-    conn = FakeConnection()
-    provider = I3Provider(conn=conn)
-
-    provider.focus_self(fullscreen=True, force_relayout=True)
-
-    assert conn.commands == [f"[con_mark=_tuicc_self_{os.getpid()}] focus, fullscreen disable, fullscreen enable"]
-
-
-def test_i3_focus_self_force_relayout_ignored_without_fullscreen():
-    import os
-    conn = FakeConnection()
-    provider = I3Provider(conn=conn)
-
-    provider.focus_self(fullscreen=False, force_relayout=True)
-
-    assert conn.commands == [f"[con_mark=_tuicc_self_{os.getpid()}] focus"]
+    assert conn.commands == []
 
 
 def test_sway_no_focus_next_window():

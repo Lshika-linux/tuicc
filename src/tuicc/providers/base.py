@@ -118,14 +118,28 @@ class Provider(ABC):
         """
         pass
 
-    def focus_self(self, fullscreen: bool = False, force_relayout: bool = False) -> None:
+    def focus_self(self, fullscreen: bool = False, next_window: str | None = None) -> None:
         """Reclaim keyboard focus for tuicc's own window — called by
-        pending_moves.process() right after moving a spawned/restored
-        window into its target region. Severe if unimplemented: see
-        CLAUDE/NOTES/wm-quirks.md#focus-on-map-stealing. fullscreen/
-        force_relayout re-assert fullscreen state and force a layout
-        pass respectively — see #fullscreen-drop-on-map and
-        #fullscreen-suppresses-layout for why. Optional, default no-op.
+        pending_moves.process() after it has placed a launched window.
+        Severe if unimplemented: see CLAUDE/NOTES/wm-quirks.md
+        #focus-on-map-stealing. fullscreen re-asserts that state, see
+        #fullscreen-drop-on-map. next_window is who the WM should give
+        the focus to once tuicc is out of the way: it gets the focus
+        first, for an instant nobody sees, see
+        CLAUDE/NOTES/design-decisions.md#launched-window-is-next.
+        Optional, default no-op.
+        """
+        pass
+
+    def focus_in_passing(self, window_id: str, fullscreen: bool = False) -> None:
+        """Gives window_id the focus and takes it straight back for
+        tuicc's own window. Called for a launched window just before it's
+        placed on another workspace, so that it's the one the WM gives
+        the focus to over there. Nobody may see it, and whose turn it is
+        on tuicc's own workspace has to stay as it was. May leave the
+        window floating: place_tiled() and the like come next. Optional,
+        default no-op, which is right for a WM that puts a window that
+        was moved to a workspace first in line there by itself (i3).
         """
         pass
 

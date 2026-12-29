@@ -96,6 +96,34 @@ def prepare(session: Session, layouts: dict[int, str]) -> tuple[set[int], dict]:
     return known, {w.num: arrangement(w, set()) for w in tree.workspaces() if arrangement(w, set()) is not None}
 
 
+def step_out(session: Session, workspace: int, opened: set[int], how: str | None = None) -> list[str]:
+    """Leaves tuicc for workspace: one of the windows just opened there
+    has to have the focus, at once and without tuicc's help."""
+    how = how or ("toggle-key" if workspace == HOME else "wm-key")
+    if how == "toggle-key":
+        session.toggle_tuicc()
+    elif how == "wm-key":
+        session.go_to(workspace)
+    elif how == "escape":
+        session.press("escape", pause=0)
+    elif how == "sidebar":
+        for number in range(HOME + 1, workspace + 1):
+            session.press("down", pause=0)
+            session.wait_for(lambda: session.previews(number), 5, f"workspace {number} to be selected")
+        session.press("enter", pause=0)
+
+    def outside():
+        focused = session.tree().find_focused()
+        there = focused.workspace() is not None and focused.workspace().num == workspace
+        return focused if there and name_of(focused) != SELF_APP_ID else None
+
+    focused = session.wait_for(outside, 5, f"the focus to be outside of tuicc on workspace {workspace}")
+    time.sleep(0.4)
+    later = session.tree().find_focused()
+    return [f"after the {how} the focus is on {name_of(con)}, not on what was just opened"
+            for con in {focused.id: focused, later.id: later}.values() if con.id not in opened]
+
+
 # ---------- where the window goes
 
 def place(layout: str, workspace: int, mode: str, session: Session) -> list[str]:
@@ -105,7 +133,9 @@ def place(layout: str, workspace: int, mode: str, session: Session) -> list[str]
     new, _ = session.watch(known, bool, 9)
     if not new:
         return ["no window came"]
-    return check_window(session, new[0].id, workspace, mode, launched={new[0].id}, group=group, before=before) + check_tuicc(session)
+    opened = {new[0].id}
+    return (check_tuicc(session) + step_out(session, workspace, opened)
+            + check_window(session, new[0].id, workspace, mode, launched=opened, group=group, before=before))
 
 
 for layout in LAYOUTS:
@@ -133,7 +163,9 @@ def mode_first(mode: str, workspaces: tuple[int, ...], session: Session) -> list
     new, _ = session.watch(known, bool, 9)
     if not new:
         return ["no window came"]
-    return check_window(session, new[0].id, workspace, mode, launched={new[0].id}, group=group, before=before) + check_tuicc(session)
+    opened = {new[0].id}
+    return (check_tuicc(session) + step_out(session, workspace, opened)
+            + check_window(session, new[0].id, workspace, mode, launched=opened, group=group, before=before))
 
 
 for mode in (*MODES, "T1"):
@@ -160,7 +192,7 @@ def open_app(kind: str, mode: str, session: Session) -> list[str]:
         mode = "floating"
     spot = app.spot_on_i3 if session.wm.kind == "i3" and app.spot_on_i3 else app.spot
     launched = {w.id for w in new}
-    return check_tuicc(session) + [
+    return check_tuicc(session) + step_out(session, 3, launched) + [
         problem for w in named
         for problem in check_window(session, w.id, 3, mode, launched=launched, spot=spot, before=before)
     ]
@@ -400,6 +432,61 @@ def summoned_elsewhere(after_launch: bool, session: Session) -> list[str]:
     return [] if target == 4 else [f"tuicc aims at workspace {target}, not 4"]
 
 
+def open_and_step_out(how: str, workspace: int, session: Session) -> list[str]:
+    known, _ = prepare(session, {workspace: "mixed"})
+    session.launch("zzsimple", workspace, "tiled")
+    new, _ = session.watch(known, bool, 6)
+    if not new:
+        return ["no window came"]
+    return check_tuicc(session) + step_out(session, workspace, {new[0].id}, how)
+
+
+def open_here_and_there(session: Session) -> list[str]:
+    """Two apps here and then one on another workspace: the second one is
+    what the user goes on with here, the third one there."""
+    known, _ = prepare(session, {HOME: "two", 3: "two"})
+    opened = {}
+    for search, workspace in (("zzsimple", HOME), ("zzcopy", HOME), ("zzforks", 3)):
+        session.launch(search, workspace, "tiled")
+        new, _ = session.watch(known, bool, 11)
+        if not new:
+            return [f"no window came for {search}"]
+        opened[workspace] = new[0].id
+        known.add(new[0].id)
+    return check_tuicc(session) + step_out(session, HOME, {opened[HOME]}) + step_out(session, 3, {opened[3]}, "wm-key")
+
+
+def open_elsewhere_and_stay(session: Session) -> list[str]:
+    """What opens on another workspace changes nothing here: the user
+    comes back to the window they came from."""
+    known, _ = prepare(session, {HOME: "deep", 3: "one"})
+    came_from = next(w.id for w in session.windows() if name_of(w) == "w3")
+    session.launch("zzsimple", 3, "tiled")
+    new, _ = session.watch(known, bool, 6)
+    if not new:
+        return ["no window came"]
+    wrong = check_tuicc(session) + step_out(session, HOME, {came_from}, "escape")
+    session.toggle_tuicc()
+    time.sleep(0.5)
+    return wrong + step_out(session, HOME, {came_from}, "toggle-key")
+
+
+def use_another_window(session: Session) -> list[str]:
+    """Once the user has gone on with another window, that's the one they
+    come back to."""
+    known, _ = prepare(session, {HOME: "two"})
+    session.launch("zzsimple", HOME, "tiled")
+    new, _ = session.watch(known, bool, 6)
+    if not new:
+        return ["no window came"]
+    wrong = step_out(session, HOME, {new[0].id})
+    other = next(iter(known))
+    session.wm_command(f"[con_id={other}] focus")
+    session.toggle_tuicc()
+    time.sleep(0.5)
+    return wrong + step_out(session, HOME, {other})
+
+
 for fullscreen in (True, False):
     look = "fullscreen" if fullscreen else "window"
     for name, run in {
@@ -415,6 +502,14 @@ for fullscreen in (True, False):
         "keep-focus": partial(keep_focus, "simple"),
         "keep-focus-running-copy": partial(keep_focus, "running-copy"),
         "keep-focus-unknown-window": partial(keep_focus, "no-trace-parent-stays"),
+        "step-out/toggle-key": partial(open_and_step_out, "toggle-key", HOME),
+        "step-out/escape": partial(open_and_step_out, "escape", HOME),
+        "step-out/sidebar": partial(open_and_step_out, "sidebar", HOME),
+        "step-out/wm-key-elsewhere": partial(open_and_step_out, "wm-key", 3),
+        "step-out/sidebar-elsewhere": partial(open_and_step_out, "sidebar", 3),
+        "step-out/here-and-there": open_here_and_there,
+        "step-out/opened-elsewhere": open_elsewhere_and_stay,
+        "step-out/another-window-used-since": use_another_window,
     }.items():
         CASES[f"focus/{name}/{look}"] = Case(run, fullscreen=fullscreen)
 # Only fullscreen: otherwise focus_on_window_activation in the WM's

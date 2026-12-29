@@ -256,8 +256,11 @@ class _FakeProvider:
     def set_floating_geometry(self, window_id, region_id, rect):
         self.floated.append((window_id, region_id, rect))
 
-    def focus_self(self, fullscreen=False, force_relayout=False):
+    def focus_self(self, fullscreen=False, next_window=None):
         self.focus_self_calls += 1
+
+    def focus_in_passing(self, window_id, fullscreen=False):
+        pass
 
     def no_focus_next_window(self, pid):
         self.no_focus_next_window_calls.append(pid)

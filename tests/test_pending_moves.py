@@ -74,8 +74,11 @@ class _FakeProvider:
         self.calls.append(("join", window_id, container_id))
         return container_id in self.groups
 
-    def focus_self(self, fullscreen=False, force_relayout=False):
-        self.calls.append(("focus_self", fullscreen, force_relayout))
+    def focus_self(self, fullscreen=False, next_window=None):
+        self.calls.append(("focus_self", fullscreen, next_window))
+
+    def focus_in_passing(self, window_id, fullscreen=False):
+        self.calls.append(("focus_in_passing", window_id, fullscreen))
 
     def focus_window(self, window_id):
         self.calls.append(("focus_window", window_id))
@@ -695,7 +698,7 @@ def test_tuicc_keeps_the_focus(procs):
 
     result = _frame(queue, provider, _window("1", pid=100))
 
-    assert provider.asked("focus_self") == [(False, False)]
+    assert provider.calls[-1] == ("focus_self", False, None)
     assert result.reclaimed_focus is False
 
 
@@ -849,7 +852,7 @@ def test_launched_window_that_gets_the_focus_later(procs, fullscreen_only, tuicc
 
     result = _frame(queue, provider, window, has_focus=False, had_focus=True, fullscreen_only=fullscreen_only, tuicc_on=tuicc_on)
 
-    assert provider.asked("focus_self") == ([(True, False)] if taken_back else [])
+    assert provider.asked("focus_self") == ([(True, None)] if taken_back else [])
     assert result.reclaimed_focus is taken_back
 
 
@@ -881,19 +884,67 @@ def test_fullscreen_is_restored_along_with_the_focus(procs):
 
     _frame(queue, provider, _window("1", pid=100), fullscreen_only=True)
 
-    assert provider.asked("focus_self") == [(True, False)]
+    assert provider.calls[-1] == ("focus_self", True, None)
 
 
-def test_layout_is_forced_when_the_window_lands_under_tuicc(procs):
-    # CLAUDE/NOTES/wm-quirks.md#fullscreen-suppresses-layout. The target
-    # carries the workspace's full name, the focused region only its
+def test_window_that_lands_under_tuicc_is_next_to_get_the_focus(procs):
+    # The target carries the workspace's full name, the regions only its
     # number.
     provider, queue = _FakeProvider(), _launch(pid=100, target="8")
 
-    _frame(queue, provider, _window("1", pid=100), focused="8", fullscreen_only=True,
+    _frame(queue, provider, _window("1", pid=100), focused="8", tuicc_on="8", fullscreen_only=True,
            wm_config=WmConfigInfo(workspace_names=["1:I", "8:VIII"]))
 
-    assert provider.asked("focus_self") == [(True, True)]
+    assert provider.calls == [("tile", "1", "8:VIII", None), ("focus_self", True, "1")]
+
+
+def test_the_last_of_several_windows_is_next(procs):
+    provider, queue = _FakeProvider(), _launch(pid=100, target="1")
+    _launch(pid=200, target="1", queue=queue)
+
+    _frame(queue, provider, _window("1", pid=100), _window("2", pid=200))
+
+    assert provider.calls == [("tile", "1", "1", None), ("tile", "2", "1", None), ("focus_self", False, "2")]
+
+
+def test_window_that_goes_elsewhere_gets_its_turn_before_it_is_moved(procs):
+    # Afterwards it would take switching workspaces.
+    provider, queue = _FakeProvider(), _launch(pid=100, target="3")
+
+    _frame(queue, provider, _window("1", pid=100), fullscreen_only=True)
+
+    assert provider.calls == [("focus_in_passing", "1", True), ("tile", "1", "3", None), ("focus_self", True, None)]
+
+
+def test_window_that_is_somewhere_else_already_is_not_given_a_turn(procs):
+    # A rule of the WM's put it there.
+    provider, queue = _FakeProvider(), _launch(pid=100, target="3")
+    state = WMState(regions=[Region(id="1", name="1"), Region(id="3", name="3", windows=[_window("1", pid=100)])],
+                    focused_region_id="1", self_region_id="1")
+
+    process(queue, provider, state, 1.0, True, True)
+
+    assert provider.calls == [("tile", "1", "3", None), ("focus_self", False, None)]
+
+
+def test_restored_window_is_not_given_a_turn(procs):
+    # It could be left floating by that, and nothing tiles it again.
+    provider, queue = _FakeProvider(), _restore(target="3")
+
+    _frame(queue, provider, _window("1", pid=100))
+
+    assert provider.calls == [("move", "1", "3"), ("focus_self", False, None)]
+
+
+@pytest.mark.parametrize("target", ["1", "3"])
+def test_nobody_is_next_while_the_user_is_somewhere_else(procs, target):
+    # The turn would be taken from the window they are working in.
+    provider, queue = _FakeProvider(), _launch(pid=100, target=target, known={"old"})
+    old = _window("old", "firefox", pid=50, focused=True)
+
+    _frame(queue, provider, old, _window("1", pid=100), focused="2", has_focus=False, had_focus=False)
+
+    assert provider.calls == [("tile", "1", target, None)]
 
 
 def test_nothing_happens_to_the_focus_while_no_window_comes(procs):

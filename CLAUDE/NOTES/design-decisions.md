@@ -105,7 +105,27 @@ Runs once per frame while there are entries. It gets the whole `WMState` plus `h
 
 Most of this only matters while tuicc isn't fullscreen (`fullscreen_only = false`), see `CLAUDE/NOTES/wm-quirks.md#focus-on-map-stealing`. **A fullscreen tuicc can still lose the focus on i3**, to a launched app that asks for it a moment after its window opened (Electron apps do). Nobody can have picked a window underneath a fullscreen tuicc, so as long as tuicc is still on the focused workspace (`WMState.self_region_id`), it takes the focus back from any window of a launch that isn't done yet. Next to a tuicc that isn't fullscreen the same thing looks exactly like the user clicking that window, so there the WM's `focus_on_window_activation` decides.
 
-`force_relayout` is asked for when a window lands on the workspace tuicc itself is on, see `CLAUDE/NOTES/wm-quirks.md#fullscreen-suppresses-layout`.
+A window that lands on the workspace tuicc itself is on is also next in line for the focus, see `#launched-window-is-next`.
+
+## The app just opened gets the focus once tuicc is out of the way {#launched-window-is-next}
+
+When tuicc hides, the WM gives the focus to whichever window had it last. One that opened under a fullscreen tuicc never had it, so the user ended up in the window they had come from, next to the app they had just opened. Only an app that was alone on its workspace had the focus.
+
+`focus_self(next_window=…)` gives that window the focus for an instant and then takes it for tuicc again, all in one IPC message: `[tuicc] fullscreen disable; [con_id=…] focus; [tuicc] focus, fullscreen enable`. The WM handles a message as a whole. No picture is drawn in between, no key press can end up in the wrong window, and no workspace changes. Afterwards the order is the WM's own, which is the point: it holds for every way out of tuicc (Escape, the toggle script, Enter in the sidebar, the WM's workspace keys), and a window the user goes to later on simply takes the app's place.
+
+Rejected: focusing the window after tuicc has hidden. The toggle script hides tuicc from the outside, tuicc notices up to 0.3 s later, and whatever is typed until then goes to the wrong window.
+
+**A window that goes to another workspace has its turn before it's moved** (`focus_in_passing()`). Once it's there, giving it the focus would take switching to that workspace and back: bars would show it, and `workspace back_and_forth` would lead somewhere else afterwards. i3 doesn't need this, a window moved to a workspace is first in line there by itself.
+
+On sway the window floats while it has its turn:
+
+- sway puts the containers around a focused window in line right behind it. When the window then leaves, the split it had opened in would be next on tuicc's own workspace, and a split takes no keys. A floating window has no containers around it.
+- It has to float before tuicc leaves fullscreen. sway only works out the tiles of a workspace while nothing is fullscreen there, so the window never gets a size as a tile. An app's late answer to that size can override the one `place_floating()` asks for. With `fullscreen_only = false` there is no way around that, `_keep_floating_rects()` corrects it afterwards.
+
+**What is left** on sway:
+
+- An app that a rule in the WM's config opens on another workspace isn't put in line there, so another window on that workspace has the focus. tuicc would have to fetch it first.
+- With `fullscreen_only = false` a new window takes the focus while it's still a tile. Normally it's moved in the same moment. If it's only recognized seconds later (`#pid-grace-seconds`), had opened inside a nested split and goes to another workspace, that split is next here.
 
 ## Battery percent is energy-weighted, not a plain average across packs {#battery-energy-weighted-percent}
 
