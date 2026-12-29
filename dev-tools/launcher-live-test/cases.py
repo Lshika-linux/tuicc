@@ -322,7 +322,9 @@ def summoned_elsewhere(after_launch: bool, session: Session) -> list[str]:
     if after_launch:
         session.launch("zzsimple", HOME, "tiled")
         session.watch(known, bool, 5, settle=0.5)
-    session.press("down", "down")
+    session.press("down")
+    # On a busy computer the key may otherwise arrive only after the summon.
+    session.wait_for(lambda: re.search(r"WS II\b", session.screen()), 5, "workspace 2 to be selected")
     session.toggle_tuicc()
     session.go_to(4)
     session.toggle_tuicc()
