@@ -13,6 +13,7 @@ from tuicc.wm_config_parser import get_wm_config, bare_workspace_id
 from tuicc.procmon import is_descendant_of
 from tuicc.tab_groups import tab_info_by_leaf_id, windows_in_order
 from tuicc import tiled_tree, window_placement
+from tuicc.providers import ipc_events
 
 
 _NET_WM_PID = "_NET_WM_PID"
@@ -280,6 +281,12 @@ class I3Provider(Provider):
 
     def can_hide_self(self) -> bool:
         return self._marked_by_app_id
+
+    def subscribe_changes(self, on_change, on_lost) -> bool:
+        socket_path = getattr(self.conn, "socket_path", None)
+        if socket_path is None:
+            return False
+        return ipc_events.subscribe(socket_path, on_change, on_lost)
 
     def dismiss_self(self) -> None:
         if not self.can_hide_self():

@@ -831,3 +831,57 @@ def test_launcher_placement_options_empty_and_no_ipc_call_when_not_typing(tmp_pa
 
     assert frame.ctx.launcher_placement_options == []
     assert provider.list_container_groups_calls == []
+
+
+# ---------- tree_refresh + idle cadence ----------
+
+def _watching_refresh(state, self_focused):
+    from tuicc.tree_refresh import TreeRefresh
+    return TreeRefresh(watching=True, state=state, self_focused=self_focused, last_refresh=time.monotonic())
+
+
+def test_update_frame_reuses_the_cached_tree_when_nothing_changed(tmp_path, monkeypatch):
+    provider = _FakeProvider()
+    calls = []
+    provider.get_state = lambda: calls.append(1) or WMState()
+    app = _app(tmp_path, monkeypatch, provider=provider)
+    cached = WMState()
+    app.tree_refresh = _watching_refresh(cached, self_focused=True)
+
+    frame = _frame(app, LoopState(self_was_focused=True))
+
+    assert calls == []
+    assert frame.ctx.state is cached
+
+
+@pytest.mark.parametrize("under_way", ["a launch", "a focus to take back"])
+def test_every_frame_reads_the_tree_while_a_launch_is_under_way(tmp_path, monkeypatch, under_way):
+    # pending_moves.py compares one frame with the next: a window seen
+    # 150 ms late would have kept the focus for that long.
+    provider = _FakeProvider()
+    app = _app(tmp_path, monkeypatch, provider=provider)
+    app.tree_refresh = _watching_refresh(WMState(), self_focused=True)
+    fresh = WMState()
+    provider.get_state = lambda: fresh
+    loop_state = LoopState(self_was_focused=True, expect_focus_reclaim=under_way == "a focus to take back")
+    moves = _launched() if under_way == "a launch" else PendingMovesQueue()
+
+    assert _frame(app, loop_state, moves=moves).ctx.state is fresh
+
+
+def test_cava_cadence_only_while_tuicc_has_focus(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    # Pretend something is playing: update_frame() stops cava otherwise.
+    app.cava_reader.running = True
+    app.cava_reader.stop = lambda: None
+
+    app.tree_refresh = _watching_refresh(WMState(), self_focused=True)
+    focused = FakeStdscr()
+    _frame(app, LoopState(self_was_focused=True), stdscr=focused)
+
+    app.tree_refresh = _watching_refresh(WMState(), self_focused=False)
+    hidden = FakeStdscr()
+    _frame(app, LoopState(self_was_focused=False), stdscr=hidden)
+
+    assert focused.timeout_calls[-1] == 33
+    assert hidden.timeout_calls[-1] == 300

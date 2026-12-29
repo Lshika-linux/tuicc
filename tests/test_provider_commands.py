@@ -808,3 +808,10 @@ def test_i3_puts_fullscreen_back_even_if_the_move_fails(monkeypatch):
         I3Provider(conn=conn).place_tiled("50", "3")
 
     assert conn.commands == [LIFT, RESTORE]
+
+
+def test_subscribe_changes_without_a_real_socket_reports_false():
+    # FakeConnection has no socket_path, so no event thread is started
+    # and tree_refresh falls back to re-reading every frame.
+    assert SwayProvider(conn=FakeConnection()).subscribe_changes(lambda: None, lambda: None) is False
+    assert I3Provider(conn=FakeConnection()).subscribe_changes(lambda: None, lambda: None) is False

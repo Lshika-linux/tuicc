@@ -12,7 +12,7 @@ which is also why there's no test file here (see build_app()'s own
 docstring).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from tuicc.config import load_config, Config
 from tuicc.render import apply_auto_fh
@@ -37,6 +37,8 @@ from tuicc import sysinfo
 from tuicc import sensors
 from tuicc import diagnostics
 from tuicc import weather
+from tuicc import tree_refresh
+from tuicc.tree_refresh import TreeRefresh
 
 
 @dataclass
@@ -72,6 +74,10 @@ class AppContext:
     # whose config wasn't parseable. See RenderContext.wm_config's own
     # docstring for why this is built once here, not per-frame.
     wm_config: object
+    # When update_frame() re-reads the WM tree — see tree_refresh.py.
+    # The default (no subscription) re-reads every frame, which is what
+    # tests building an AppContext by hand get.
+    tree_refresh: TreeRefresh = field(default_factory=TreeRefresh)
 
 
 def build_app(preset_override: int | None = None) -> AppContext:
@@ -346,4 +352,5 @@ def build_app(preset_override: int | None = None) -> AppContext:
         cava_reader=cava_reader,
         action_ctx=action_ctx,
         wm_config=wm_config,
+        tree_refresh=tree_refresh.start(provider),
     )

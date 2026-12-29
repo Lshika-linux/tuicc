@@ -714,3 +714,13 @@ Required moving `results`/`sel`/`sel_app_id`/the routing lookup earlier in `draw
 
 This one check covers all three real cases: a dead tuicc's leftover mark (P no longer exists: stale), the focus-race mismark (P alive but not inside W, e.g. VS Code: stale), and a second running instance's own mark (P inside its own terminal: kept). The walk is capped at 128 steps so a `/proc` read racing a reparent can't loop. i3 keeps its existing rule that a failed X11 pid lookup is inconclusive, never stale.
 
+## Event-driven tree refresh instead of GET_TREE every frame {#event-driven-tree-refresh}
+
+**Why:** `update_frame()` called `provider.get_state()` and `provider.self_focused()` (one GET_TREE each) on every frame: ~50 requests a second at cava's 30 fps redraw, the same while hidden in the scratchpad. With json-c 0.19 (every sway IPC reply leaked, ~94 kB per GET_TREE, fixed upstream in json-c f291fa81c / nixpkgs#586077) this grew sway by ~3.7 MB/s; measured 2026-11-30, sway reached ~12 GB. Even without the leak it is pointless CPU on both sides.
+
+**What:** `providers/ipc_events.py` opens a second i3ipc connection on a daemon thread and subscribes to `window`, `workspace` and `output` events (shared by sway and i3, `Provider.subscribe_changes()`). Each event marks `tree_refresh.TreeRefresh` dirty; `update_frame()` re-reads the tree only when dirty (at most every 150 ms, which coalesces title-spinner spam) or every 2 s as a safety net. If the subscription can't start or its loop ends (WM restart, socket error), `TreeRefresh` falls back to reading every frame, so tuicc never silently stops updating. Separately, while `self_focused` is False the loop uses the 300 ms idle cadence instead of cava's/marquee's.
+
+**Measured in a headless sway (full tuicc, isolated HOME and system D-Bus):** GET_TREE ~50/s visible and hidden → ~1/s (the safety refresh). Event-to-refresh latency 4–69 ms (new window, kill, scratchpad hide/show). tuicc CPU while hidden 13.2% → 3.4%; visible unchanged (~13%, cava redraw while audio plays).
+
+**Open:** a resummon's first redraw can wait up to the 300 ms idle timeout (the tree itself is re-read within ~70 ms, but the loop is asleep in `getch`). `StatusWorker.pause()`/`resume()` (VISION.md R3 hibernation) are still not wired: pausing also stalls queued actions and leaves data stale until the next poll after resume, a design call, not a mechanical change. Not yet verified on i3.
+

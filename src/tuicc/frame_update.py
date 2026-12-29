@@ -235,13 +235,18 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         connectivity_mode.is_scan_blink_guaranteed("wifi")
         or connectivity_mode.is_scan_blink_guaranteed("bluetooth")
     )
+    # Animation cadences only while tuicc's own window has focus: hidden
+    # in the scratchpad (or behind another window) nobody sees cava or
+    # the marquee move, and redrawing 30x a second there was most of
+    # tuicc's idle CPU. None (can't tell) counts as visible.
+    animating = app.tree_refresh.self_focused is not False
     stdscr.timeout(
         50 if (pending_moves.needs_fast_polling(moves, time.monotonic())
                or action_ctx.restore_queue or status_worker.has_pending()
                or loop_state.resize_message is not None or agent_has_pending
                or scan_blink_guaranteed)
-        else int(media_mode.CAVA_REDRAW_SECONDS * 1000) if cava_reader.is_running()
-        else int(media_mode.MARQUEE_STEP_SECONDS * 1000) if marquee_active
+        else int(media_mode.CAVA_REDRAW_SECONDS * 1000) if animating and cava_reader.is_running()
+        else int(media_mode.MARQUEE_STEP_SECONDS * 1000) if animating and marquee_active
         # 300, not 1000: draw() reruns unconditionally every frame
         # regardless of cadence, so redrawing more often while idle is
         # free — and a 1s idle cadence would stack atop Domains already
@@ -252,11 +257,14 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
 
     term_height, term_width = stdscr.getmaxyx()
     boxes = compute_boxes(cfg.layout, term_width, term_height)
-    # Before get_state(): a window that opens and takes the focus between
-    # the two then at least shows up in the state. The other way round
-    # tuicc would have lost the focus to nobody (pending_moves.py).
-    self_focused = provider.self_focused()
-    state = provider.get_state()
+    # Not a fresh GET_TREE every frame: app.tree_refresh re-reads the
+    # tree only after the WM reported a change (see tree_refresh.py).
+    # While a launch or a restore is under way, though, one frame is
+    # compared with the next (pending_moves.py), so each gets its own.
+    now = time.monotonic()
+    if moves.entries or action_ctx.restore_queue or loop_state.expect_focus_reclaim or app.tree_refresh.due(now):
+        app.tree_refresh.refresh(provider, now)
+    state, self_focused = app.tree_refresh.state, app.tree_refresh.self_focused
     # state.focused_region_id is always the bare workspace number
     # (providers/sway.py's parse_tree() — a provider's own truthful
     # contract, unchanged) — resolved here, once, against wm_config's
