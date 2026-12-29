@@ -7,6 +7,7 @@ CLAUDE/NOTES/*.md files — check there before re-deriving a "why".
 
 import curses
 import dataclasses
+import shlex
 import sys
 import time
 import traceback
@@ -56,6 +57,7 @@ from tuicc.navigation import (
 )
 from tuicc.render import draw_all, ACTION_HANDLERS, MODULES, NAV_PROVIDERS, AUTO_FH_PROVIDERS, apply_auto_fh
 from tuicc.render_utils import draw_status_line, flush_wide_glyphs
+from tuicc.terminal import terminal_argv
 from tuicc.theme import resolve_color
 from tuicc.theme_setup import reassign_theme_pairs, apply_background, assign_control_toggle_pairs
 from tuicc.theme_presets import preset_cycle_list, next_preset
@@ -641,12 +643,19 @@ def _launch(selected, loop_state, cfg, state, launcher, provider, moves):
     """Starts the selected app and queues its window for the chosen
     target and placement (pending_moves.py does the rest)."""
     name, cmd, app_id_hint = selected
+    details = launcher_mode.app_details(selected)
+    if details.in_terminal:
+        terminal = terminal_argv(cfg.launcher_terminal_command)
+        if terminal is None:
+            show_toast(loop_state, f"{name} needs a terminal: set terminal_command under [launcher] in config.toml", 5.0, urgent=True)
+            return
+        cmd = [*terminal, *shlex.split(cmd)]
     known_ids = {w.id for w in state.all_windows()}
     # A log file for every launch, hence milliseconds. It takes what the
     # app prints, and launch_trace.py tells this launch's processes by it.
     log_path = pending_moves.SPAWN_LOG_DIR / f"launcher_{app_id_hint}_{time.time_ns() // 1_000_000}.log"
     # .desktop Exec= is never shell-interpreted
-    process = spawn_detached(cmd, shell_true=False, log_path=log_path, env={LAUNCH_ENV: log_path.name}, cwd=launcher_mode.app_details(selected).directory)
+    process = spawn_detached(cmd, shell_true=False, log_path=log_path, env={LAUNCH_ENV: log_path.name}, cwd=details.directory)
     if process is None:
         # Couldn't even be started: nothing to wait for, so say it now.
         show_toast(loop_state, f"{name} could not be started — see {log_path.name}", 5.0, urgent=True)

@@ -332,6 +332,13 @@ terminal_apps = ["kitty", "alacritty", "foot", "wezterm", "st", "urxvt", "xterm"
 browser_apps = ["librewolf", "firefox", "chromium", "chrome", "google-chrome"]
 browser_title_names = ["librewolf", "mozilla firefox", "firefox", "chromium"]
 
+[launcher]
+# The terminal to run apps in that have no window of their own (htop,
+# vim). Empty: $TERMINAL if set, else the terminal tuicc itself runs in.
+# "-e" is added to a single word; if yours wants something else, write
+# the whole thing, e.g. "gnome-terminal --".
+terminal_command = ""
+
 [network]
 wifi_backend = "iwd"  # "iwd" or "networkmanager"
 bluetooth_backend = "bluez"

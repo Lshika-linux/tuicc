@@ -353,3 +353,27 @@ def test_sysmon_visible_slots_independent_of_sysmon_blocks(tmp_path, monkeypatch
 
     assert cfg.sysmon_visible_slots == 7
     assert cfg.sysmon_blocks == config_module.DEFAULT_SYSMON_BLOCKS
+
+
+# ---------- [launcher] terminal_command ----------
+
+def _load_with_extra(tmp_path, monkeypatch, extra_toml):
+    _write_config(tmp_path, monkeypatch, _action_toml("Lock", shortcut=None))
+    user_config = tmp_path / "config.toml"
+    user_config.write_text(user_config.read_text() + extra_toml)
+    return load_config()
+
+
+def test_terminal_command_is_empty_when_the_section_is_absent(tmp_path, monkeypatch):
+    # A config.toml from before the key existed has to keep loading.
+    assert _load_with_extra(tmp_path, monkeypatch, "").launcher_terminal_command == ""
+
+
+def test_terminal_command_is_read_from_config(tmp_path, monkeypatch):
+    cfg = _load_with_extra(tmp_path, monkeypatch, '\n[launcher]\nterminal_command = "gnome-terminal --"\n')
+    assert cfg.launcher_terminal_command == "gnome-terminal --"
+
+
+def test_a_terminal_command_that_cannot_be_split_is_refused_at_load_time(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="terminal_command"):
+        _load_with_extra(tmp_path, monkeypatch, "\n[launcher]\nterminal_command = \"foot -T 'my\"\n")

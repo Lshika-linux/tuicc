@@ -658,6 +658,30 @@ def test_handle_launcher_confirm_notes_which_windows_were_open(monkeypatch):
     assert moves.entries[0]["known_ids"] == {"1", "2", "9"}
 
 
+def test_handle_launcher_confirm_runs_a_terminal_app_in_a_terminal(monkeypatch):
+    htop = ("htop", "htop --tree", "htop")
+    monkeypatch.setattr(main.launcher_mode, "_apps_details", {htop: main.launcher_mode.AppDetails("htop", in_terminal=True)})
+    cfg = _launcher_cfg(launcher_terminal_command="gnome-terminal --")
+
+    commands, moves, _ = _confirm_launch(monkeypatch, app=htop, cfg=cfg)
+
+    assert commands == [["gnome-terminal", "--", "htop", "--tree"]]
+    assert moves.entries[0]["name"] == "htop"
+
+
+def test_handle_launcher_confirm_without_any_terminal_says_what_to_do(monkeypatch):
+    htop = ("htop", "htop", "htop")
+    monkeypatch.setattr(main.launcher_mode, "_apps_details", {htop: main.launcher_mode.AppDetails("htop", in_terminal=True)})
+    monkeypatch.setattr(main, "terminal_argv", lambda configured: None)
+
+    commands, moves, loop_state = _confirm_launch(monkeypatch, app=htop)
+
+    assert commands == []
+    assert moves.entries == []
+    assert "terminal_command" in loop_state.resize_message
+    assert loop_state.resize_message_urgent is True
+
+
 @pytest.mark.parametrize("focus_id", ["2", None])
 def test_reset_placement_mode_default_uses_first_existing_group(focus_id):
     provider = _FakeProvider(groups={"2": [{"label": "S1", "container_id": "10"}]})

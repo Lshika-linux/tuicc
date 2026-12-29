@@ -30,6 +30,7 @@ values — config.py is where raw TOML becomes the objects/numbers
 the rest of tuicc actually consumes.
 """
 import re
+import shlex
 import shutil
 import tomllib
 import tomli_w
@@ -111,6 +112,7 @@ class Config:
     sysmon_visible_slots: int
     media_visible_slots: int
     connectivity_visible_slots: int
+    launcher_terminal_command: str
 
 def ensure_user_config_exists() -> None:
     if not USER_CONFIG_PATH.exists():
@@ -937,6 +939,12 @@ def load_config(preset_override: int | None = None) -> Config:
     # sections live in the same box here.
     connectivity_visible_slots = user_data.get("connectivity", {}).get("visible_slots", DEFAULT_VISIBLE_SLOTS)
 
+    launcher_terminal_command = user_data.get("launcher", {}).get("terminal_command", "")
+    try:
+        shlex.split(launcher_terminal_command)
+    except ValueError as e:
+        raise ValueError(f"[launcher] terminal_command {launcher_terminal_command!r} is not valid shell syntax: {e}") from e
+
     return Config(
         layout=layout,
         preset_number=preset_number,
@@ -975,4 +983,5 @@ def load_config(preset_override: int | None = None) -> Config:
         sysmon_visible_slots=sysmon_visible_slots,
         media_visible_slots=media_visible_slots,
         connectivity_visible_slots=connectivity_visible_slots,
+        launcher_terminal_command=launcher_terminal_command,
     )
