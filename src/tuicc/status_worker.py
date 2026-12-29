@@ -250,19 +250,16 @@ class StatusWorker:
                     domain.poll_interval if domain.poll_interval is not None else self._poll_interval
                 )
             }
-            if due:
-                results = {}
-                errors = {}
-                for name, domain in due.items():
-                    try:
-                        results[name] = domain.poll()
-                        errors[name] = None
-                    except Exception as e:
-                        results[name] = None
-                        errors[name] = str(e) or type(e).__name__
-                    self._last_poll[name] = now
+            for name, domain in due.items():
+                try:
+                    result, error = domain.poll(), None
+                except Exception as e:
+                    result, error = None, str(e) or type(e).__name__
+                self._last_poll[name] = now
+                # Right away, not after the round: one slow domain
+                # shouldn't hide what the others already found.
                 with self._lock:
-                    self._snapshots.update(results)
-                    self._errors.update(errors)
+                    self._snapshots[name] = result
+                    self._errors[name] = error
 
             time.sleep(0.2)

@@ -346,9 +346,9 @@ src/tuicc/
 ├── help_mode.py                        # F1 help menu — FAQ/keybinds, resize reference, color editor
 ├── status_worker.py                     # StatusWorker/Domain — one background poll thread shared by
 │                                        #   wifi/bluetooth/audio/media/every control.toggle/sysmon's own domains
-├── push_worker.py                        # PushWorker/CombinedStatus — event-driven counterpart to
-├── combined_status.py                    #   StatusWorker, built+tested but NOT currently wired into
-│                                        #   main.py — see CLAUDE/VISION.md's R8 for the open question this gates
+├── push_worker.py                        # PushWorker/PushDomain — a thread per domain, for what waits
+│                                        #   instead of being polled: battery (udev events), weather
+├── combined_status.py                    # CombinedStatus — both workers behind one interface for the modules
 ├── control.py                            # backend for [[control.toggle]] — status_command + per-state command
 ├── brightness.py                          # brightnessctl wrapper (backend only, not wired into a module yet)
 ├── battery.py                              # /sys/class/power_supply reader — backs bars.py's BAT gauge

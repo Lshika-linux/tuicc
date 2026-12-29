@@ -14,6 +14,7 @@ a slow/loaded CI machine within the timeout, instead of being flaky
 either way a fixed sleep would be.
 """
 
+import threading
 import time
 
 import pytest
@@ -170,6 +171,25 @@ def test_one_domains_poll_failure_does_not_affect_another():
         assert worker.get("bluetooth") is None
         assert worker.get_error("bluetooth") == "bluetoothctl timeout"
     finally:
+        worker.stop()
+
+
+def test_a_slow_domain_does_not_hide_what_the_others_found():
+    answered = threading.Event()
+
+    def _slow():
+        answered.wait(5)
+        return ["late"]
+
+    worker = StatusWorker([_domain("wifi", poll=lambda: ["net1"]), _domain("bluetooth", poll=_slow)])
+    worker.start()
+    try:
+        assert _wait_until(lambda: worker.get("wifi") == ["net1"])
+        assert worker.get("bluetooth") is None
+        answered.set()
+        assert _wait_until(lambda: worker.get("bluetooth") == ["late"])
+    finally:
+        answered.set()
         worker.stop()
 
 

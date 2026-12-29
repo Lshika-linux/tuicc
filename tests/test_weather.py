@@ -26,6 +26,7 @@ from tuicc.weather import (
     resolve_location,
     get_conditions,
     WeatherNow,
+    WeatherSource,
     DayForecast,
 )
 
@@ -295,3 +296,78 @@ def test_get_conditions_falls_back_to_coordinates_when_no_name(monkeypatch):
     result = get_conditions(cfg)
 
     assert result.location_name == "50.00, 14.00"
+
+
+# ---------- WeatherSource: when it's time to ask again ----------
+
+class _Clock:
+    """Stands in for both the clock and the stop event: waiting is what
+    makes the time go by. `asleep` is how long the computer sleeps
+    during the first wait."""
+
+    def __init__(self, monkeypatch, asleep=0):
+        self.now = 1000.0
+        self.asleep = asleep
+        monkeypatch.setattr(weather_module.time, "clock_gettime", self._read)
+
+    def _read(self, clock):
+        assert clock == weather_module.time.CLOCK_BOOTTIME
+        return self.now
+
+    def wait(self, seconds):
+        self.now += seconds + self.asleep
+        self.asleep = 0
+        return False
+
+
+def _asked_after(monkeypatch, answers, asleep=0):
+    """How long WeatherSource waits before each time it asks again."""
+    def _answer(cfg):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(weather_module, "get_conditions", _answer)
+    clock = _Clock(monkeypatch, asleep)
+    source = WeatherSource(_FakeCfg())
+    waits = []
+    due = source.watch(clock)
+    while True:
+        try:
+            source.refresh()
+        except ConnectionError:
+            pass
+        if not answers:
+            return waits
+        began = clock.now
+        next(due)
+        waits.append(clock.now - began)
+
+
+def test_the_weather_is_asked_for_every_15_minutes(monkeypatch):
+    assert _asked_after(monkeypatch, ["sun", "rain", "fog"]) == [900, 900]
+
+
+def test_after_a_failure_it_is_asked_for_soon_and_then_less_and_less_often(monkeypatch):
+    offline = [ConnectionError("no network")] * 7
+
+    assert _asked_after(monkeypatch, [*offline, "sun", "rain"]) == [30, 60, 120, 240, 480, 900, 900, 900]
+
+
+def test_one_failure_does_not_slow_down_the_next_one(monkeypatch):
+    answers = [ConnectionError("a")] * 3 + ["sun"] + [ConnectionError("b"), "rain"]
+
+    assert _asked_after(monkeypatch, answers) == [30, 60, 120, 900, 30]
+
+
+def test_the_time_the_computer_slept_counts(monkeypatch):
+    assert _asked_after(monkeypatch, ["sun", "rain"], asleep=8 * 3600)[0] == 8 * 3600 + weather_module.CHECK_SECONDS
+
+
+def test_waiting_ends_when_tuicc_does():
+    class _Stopped:
+        def wait(self, seconds):
+            return True
+
+    assert list(WeatherSource(_FakeCfg()).watch(_Stopped())) == []

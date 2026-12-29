@@ -60,10 +60,11 @@ class AppContext:
     bluez_agent: BluezAgent | None
     pid_feed: procmon.PidFeed
     # Always a CombinedStatus now (see build_app()) — routes every
-    # domain to the shared StatusWorker except battery, which becomes a
-    # PushWorker PushDomain when battery.PYUDEV_AVAILABLE. An empty
-    # PushWorker (nothing pushed) is a harmless, valid CombinedStatus
-    # too, so this stays one type regardless of which case applies.
+    # domain to the shared StatusWorker except weather and (when
+    # battery.PYUDEV_AVAILABLE) battery, which are PushDomains of the
+    # PushWorker. An empty PushWorker (nothing pushed) is a harmless,
+    # valid CombinedStatus too, so this stays one type regardless of
+    # which case applies.
     status_worker: CombinedStatus
     cava_reader: CavaReader
     action_ctx: ActionContext
@@ -294,16 +295,14 @@ def build_app(preset_override: int | None = None) -> AppContext:
                 ),
             },
         ))
+    # The domains with a thread of their own.
+    push_domains = []
     # Only registered when [weather] is actually configured — an
     # unconfigured feature shouldn't show up as a permanently-erroring
-    # domain. poll_interval=900 (15min) is the first genuinely long
-    # interval in this codebase (everything else is 0.3-5s) — real
-    # weather doesn't change fast, and this is a free API worth being
-    # polite to. Location itself resolves once and caches inside
-    # weather.py, not on this cadence — see resolve_location()'s own
-    # docstring.
+    # domain.
     if cfg.weather_lat is not None or cfg.weather_geoclue or cfg.weather_ip_approx:
-        domains.append(Domain(name="weather", poll=lambda: weather.get_conditions(cfg), poll_interval=900))
+        weather_source = weather.WeatherSource(cfg)
+        push_domains.append(PushDomain(name="weather", watch=weather_source.watch, refresh=weather_source.refresh))
 
     # battery is a PushDomain (event-driven, pyudev-backed) when
     # actually available, a plain poll Domain otherwise — same
@@ -314,10 +313,9 @@ def build_app(preset_override: int | None = None) -> AppContext:
     # not just "did the package import" — no manual setup either way,
     # this falls back silently and automatically.
     if battery.PYUDEV_AVAILABLE:
-        push_domains = [PushDomain(name="battery", watch=battery.watch, refresh=battery.read_status)]
+        push_domains.append(PushDomain(name="battery", watch=battery.watch, refresh=battery.read_status))
     else:
         domains.append(Domain(name="battery", poll=battery.read_status, poll_interval=0.3))
-        push_domains = []
 
     status_worker = CombinedStatus(StatusWorker(domains), PushWorker(push_domains))
     status_worker.start()

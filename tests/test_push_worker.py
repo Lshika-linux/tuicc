@@ -67,6 +67,31 @@ def test_initial_refresh_error_surfaces_before_any_event():
         worker.stop()
 
 
+def test_a_slow_refresh_holds_up_neither_the_start_nor_the_others():
+    answered = threading.Event()
+
+    def _slow():
+        answered.wait(5)
+        return "sunny"
+
+    nothing = _triggerable_watch(threading.Event())
+    worker = PushWorker([
+        PushDomain(name="weather", watch=nothing, refresh=_slow),
+        PushDomain(name="battery", watch=nothing, refresh=lambda: {"percent": 50}),
+    ])
+    began = time.monotonic()
+    worker.start()
+    try:
+        assert time.monotonic() - began < 1
+        assert _wait_until(lambda: worker.get("battery") == {"percent": 50})
+        assert worker.get("weather") is None
+        answered.set()
+        assert _wait_until(lambda: worker.get("weather") == "sunny")
+    finally:
+        answered.set()
+        worker.stop()
+
+
 # ---------- reacting to a detected change ----------
 
 def test_yielded_change_triggers_a_refresh():

@@ -45,6 +45,14 @@ OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 IP_API_URL = "http://ip-api.com/json/"
 
 GEOCLUE_BUS = "org.freedesktop.GeoClue2"
+# The weather doesn't change fast, and this is a free API worth being
+# polite to.
+REFRESH_SECONDS = 900
+# After a failure, doubled with every further one up to REFRESH_SECONDS.
+RETRY_SECONDS = 30
+# How often a WeatherSource looks at the clock.
+CHECK_SECONDS = 5
+
 # Bounded wait for GeoClue2's Location property to resolve after
 # Start() — the same "non-blocking poll with a deadline" idiom this
 # codebase already uses for "wait briefly for an async result without
@@ -214,7 +222,7 @@ def parse_forecast(data: dict, location_name: str) -> WeatherNow:
 
 def _get_json(url: str, timeout: float) -> dict:
     """Raises OSError (ValueError if the answer isn't JSON) on failure —
-    let it propagate to StatusWorker's poll wrapper, same as
+    let it propagate to the worker that called, same as
     brightness.get_percent() lets subprocess failures propagate.
     """
     try:
@@ -328,8 +336,8 @@ _location_cache: tuple[float, float, str | None] | None = None
 
 def resolve_location(cfg) -> tuple[float, float, str | None]:
     """Resolves once per process and caches — deliberately NOT re-run
-    on every StatusWorker poll tick (get_conditions() below only
-    re-fetches the forecast on that cadence, never the location).
+    every time the weather is refreshed (get_conditions() below only
+    re-fetches the forecast then, never the location).
     Location doesn't change mid-session for a stationary machine, and
     re-querying GeoClue2/ip-api.com every 15 minutes would itself be
     exactly the kind of background-sniffing tuicc's own identity
@@ -353,13 +361,44 @@ def resolve_location(cfg) -> tuple[float, float, str | None]:
 
 
 def get_conditions(cfg) -> WeatherNow:
-    """The StatusWorker Domain.poll target (wired via a closure over
-    cfg in app_setup.py, matching how control.toggle domains already
-    close over their own per-toggle config values) — called on
-    cfg's own poll_interval (900s/15min, proposed in app_setup.py).
-    Location resolves once (cached above); the forecast itself
+    """Location resolves once (cached above); the forecast itself
     re-fetches every call.
     """
     lat, lon, name = resolve_location(cfg)
     data = fetch_forecast(lat, lon)
     return parse_forecast(data, name or f"{lat:.2f}, {lon:.2f}")
+
+
+class WeatherSource:
+    """The two halves of the "weather" PushDomain. Asking goes over the
+    network and can take many seconds, so it has a thread of its own and
+    doesn't hold up the domains StatusWorker polls one after another.
+    """
+
+    def __init__(self, cfg):
+        self._cfg = cfg
+        self._failures = 0
+
+    def refresh(self) -> WeatherNow:
+        try:
+            conditions = get_conditions(self._cfg)
+        except Exception:
+            self._failures += 1
+            raise
+        self._failures = 0
+        return conditions
+
+    def watch(self, stop_event):
+        """Yields when it's time to ask again. Soon after a failure:
+        tuicc often starts before the network is up. The clock used here
+        counts the time the computer slept, unlike time.monotonic(), so
+        the weather isn't yesterday's after a night's sleep."""
+        while True:
+            wait = REFRESH_SECONDS
+            if self._failures:
+                wait = min(RETRY_SECONDS * 2 ** (self._failures - 1), REFRESH_SECONDS)
+            due = time.clock_gettime(time.CLOCK_BOOTTIME) + wait
+            while time.clock_gettime(time.CLOCK_BOOTTIME) < due:
+                if stop_event.wait(CHECK_SECONDS):
+                    return
+            yield

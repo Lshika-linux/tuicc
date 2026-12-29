@@ -35,9 +35,10 @@ class PushDomain:
     and returns once stop_event is set (checked on its own schedule, not
     interrupted mid-block). refresh() is the read side — like
     Domain.poll() in status_worker.py, a zero-argument callable
-    returning the domain's current state — called once immediately at
-    start() (so the first paint has real data, not a wait for the first
-    event) and again after every change watch() yields.
+    returning the domain's current state — called once right after
+    start(), without waiting for the first event, and again after every
+    change watch() yields. Both run on the domain's own thread, so a
+    slow refresh() holds up nothing else.
     """
     name: str
     watch: Callable[[threading.Event], object]
@@ -63,7 +64,6 @@ class PushWorker:
 
     def start(self):
         for domain in self._domains.values():
-            self._refresh_once(domain)
             thread = threading.Thread(target=self._watch_loop, args=(domain,), daemon=True)
             thread.start()
             self._threads.append(thread)
@@ -94,6 +94,7 @@ class PushWorker:
                 self._errors[domain.name] = str(e) or type(e).__name__
 
     def _watch_loop(self, domain: PushDomain):
+        self._refresh_once(domain)
         try:
             for _ in domain.watch(self._stop):
                 if self._stop.is_set():
