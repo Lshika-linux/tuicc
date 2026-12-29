@@ -104,6 +104,21 @@ def test_handle_bt_header_reselects_the_first_device():
     assert ctx.reselect_item_id == "connectivity:bt:AA"
 
 
+def test_handle_bt_header_starts_on_the_first_row_whatever_order_bluez_has():
+    # Connected devices are drawn first, bluez lists them anywhere.
+    stop_browsing()
+    connectivity = _FakeConnectivity(bluetooth_devices=[
+        BluetoothDevice(id="mouse", name="Mouse", connected=False),
+        BluetoothDevice(id="headphones", name="Headphones", connected=True),
+    ])
+    ctx = ActionContext(provider=None, status=connectivity)
+
+    handle_bt_header(ctx, SimpleNamespace(focus_target=None), cfg=None)
+
+    assert ctx.reselect_item_id == "connectivity:bt:headphones"
+    stop_browsing()
+
+
 def test_handle_bt_header_reselects_the_empty_placeholder_when_no_devices():
     stop_browsing()
     connectivity = _FakeConnectivity(bluetooth_devices=[])

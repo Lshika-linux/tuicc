@@ -772,6 +772,23 @@ def test_connectivity_browsing_selection_follows_the_list_emptying_and_refilling
         connectivity_mode.stop_browsing()
 
 
+def test_connectivity_browsing_stays_in_the_list_when_the_selected_network_goes_out_of_range(tmp_path, monkeypatch):
+    # The generic recovery would select a workspace, with every key still
+    # going to this list: Enter then ended tuicc.
+    status = _FakeStatusWorker(snapshots={"wifi": [
+        WifiNetwork(ssid="Neighbor", connected=False), WifiNetwork(ssid="Home", connected=True)]})
+    app = _app(tmp_path, monkeypatch, status=status)
+    connectivity_mode.start_browsing("wifi")
+    try:
+        loop_state = LoopState(mode_stack=["normal", "connectivity_browsing"], active_module="connectivity",
+                               selected_id="connectivity:wifi:Gone")
+        frame = _frame(app, loop_state)
+        assert (loop_state.selected_id, loop_state.active_module) == ("connectivity:wifi:Home", "connectivity")
+        assert frame.selected_item.id == "connectivity:wifi:Home"
+    finally:
+        connectivity_mode.stop_browsing()
+
+
 def test_launcher_placement_options_reflect_live_existing_groups(tmp_path, monkeypatch):
     provider = _FakeProvider()
     provider.groups_by_region = {"2": [{"label": "S1", "container_id": "10"}]}

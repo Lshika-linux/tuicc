@@ -147,16 +147,18 @@ def handle_connectivity_browsing(key, loop_state, cfg, status_worker, next_item_
         # guarantee_scan_blink()'s own docstring.
         connectivity_mode.guarantee_scan_blink(section)
         return True
+    items = connectivity_mode.connected_first(status_worker.get(section)) or []
+    selected = connectivity_mode.selected_browsing_item(section, items, loop_state.selected_id)
     # wifi-only keys below — forgetting/hidden-connect are wifi
     # concepts, no bluetooth equivalent was asked for (see this
     # feature's own scoping — impala doesn't cover bluetooth either).
     # Radio power DOES have a bluetooth equivalent (bt_power_toggle,
     # below) — bluetooth just uses its own separate key.
-    if section == "wifi" and key == cfg.keybinds["wifi_forget"] and loop_state.selected_id:
-        ssid = loop_state.selected_id.split(":", 2)[2]
-        networks = status_worker.get("wifi") or []
-        if any(n.ssid == ssid for n in networks):
-            connectivity_mode.request_forget(ssid)
+    if section == "wifi" and key == cfg.keybinds["wifi_forget"]:
+        # The key is only offered for a known network, there is nothing
+        # to forget about any other.
+        if selected is not None and selected.known:
+            connectivity_mode.request_forget(selected.ssid)
         return True
     if section == "wifi" and key == cfg.keybinds["wifi_connect_hidden"]:
         connectivity_mode.start_hidden_ssid_entry()
@@ -192,22 +194,11 @@ def handle_connectivity_browsing(key, loop_state, cfg, status_worker, next_item_
             status_worker.request_action("bluetooth", "set_pairable", not adapter.pairable, pending_key="pairable")
             connectivity_mode.flash_header_action(section, "pairable")
         return True
-    items = status_worker.get(section) or []
-    if key == cfg.keybinds["confirm"] and items and loop_state.selected_id:
-        current_key = loop_state.selected_id.split(":", 2)[2]
-        # Guards the one genuinely-possible stale-selection edge case:
-        # browsing entered while the section was empty (selected_id is
-        # still the header id, not a real item) and an item then showed
-        # up on a later poll before any Up/Down/Enter re-anchored
-        # selection to a real row — without this, current_key would be
-        # "header" itself and toggle_* would fire a bogus connect
-        # attempt against a network/device that doesn't exist.
-        valid_keys = {n.ssid for n in items} if section == "wifi" else {d.id for d in items}
-        if current_key in valid_keys:
-            if section == "wifi":
-                connectivity_mode.toggle_wifi(status_worker, current_key)
-            else:
-                connectivity_mode.toggle_bluetooth(status_worker, current_key)
+    if key == cfg.keybinds["confirm"]:
+        if selected is not None and section == "wifi":
+            connectivity_mode.toggle_wifi(status_worker, selected.ssid)
+        elif selected is not None:
+            connectivity_mode.toggle_bluetooth(status_worker, selected.id)
         return True
     if key in next_item_keys and items:
         loop_state.selected_id = connectivity_mode.next_browsing_selection(section, items, loop_state.selected_id, 1)

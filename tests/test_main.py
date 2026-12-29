@@ -29,7 +29,7 @@ from tuicc.resize_mode import ResizeState, SpawnPickerState
 from tuicc.help_mode import HelpState
 from tuicc.layout import ModuleBox
 from tuicc.actions import ActionContext
-from tuicc.connectivity.model import WifiNetwork, AdapterInfo, BluetoothAdapterInfo
+from tuicc.connectivity.model import WifiNetwork, AdapterInfo, BluetoothAdapterInfo, BluetoothDevice
 from tuicc.wm_config_parser import WmConfigInfo
 
 from _fresh_install_helpers import load_packaged_default_config
@@ -377,6 +377,50 @@ def test_handle_connectivity_browsing_forget_request_then_confirm_yes():
     finally:
         main.connectivity_mode.stop_browsing()
         main.connectivity_mode.cancel_forget()
+
+
+def test_handle_connectivity_browsing_an_unknown_network_has_nothing_to_forget():
+    cfg = _browsing_cfg()
+    status = _FakeStatusWorker({"wifi": [WifiNetwork(ssid="Cafe", connected=False, known=False)]})
+    main.connectivity_mode.start_browsing("wifi")
+    try:
+        main.handle_connectivity_browsing(
+            cfg.keybinds["wifi_forget"], LoopState(selected_id="connectivity:wifi:Cafe"), cfg, status, set(), set())
+        assert main.connectivity_mode.is_confirming_forget() is False
+    finally:
+        main.connectivity_mode.stop_browsing()
+
+
+def test_handle_connectivity_browsing_goes_through_the_devices_in_the_order_they_are_drawn():
+    cfg = _browsing_cfg()
+    devices = [BluetoothDevice(id=name, name=name, connected=name == "headphones")
+               for name in ("keyboard", "mouse", "headphones", "speaker")]
+    status = _FakeStatusWorker({"bluetooth": devices})
+    loop_state = LoopState(selected_id="connectivity:bt:headphones")
+    down, up = ord("j"), ord("k")
+    main.connectivity_mode.start_browsing("bluetooth")
+    try:
+        walked = []
+        for key in (down, down, down, down, up):
+            main.handle_connectivity_browsing(key, loop_state, cfg, status, {down}, {up})
+            walked.append(loop_state.selected_id.removeprefix("connectivity:bt:"))
+        assert walked == ["keyboard", "mouse", "speaker", "headphones", "speaker"]
+    finally:
+        main.connectivity_mode.stop_browsing()
+
+
+@pytest.mark.parametrize("selected_id", ["sidebar:3", "connectivity:wifi:header", "connectivity:wifi:Gone", None])
+@pytest.mark.parametrize("key", ["confirm", "wifi_forget"])
+def test_handle_connectivity_browsing_nothing_happens_to_a_network_that_is_not_selected(selected_id, key):
+    cfg = _browsing_cfg()
+    status = _FakeStatusWorker({"wifi": [WifiNetwork(ssid="Home", connected=False)]})
+    main.connectivity_mode.start_browsing("wifi")
+    try:
+        main.handle_connectivity_browsing(cfg.keybinds[key], LoopState(selected_id=selected_id), cfg, status, set(), set())
+        assert status.action_calls == []
+        assert main.connectivity_mode.is_confirming_forget() is False
+    finally:
+        main.connectivity_mode.stop_browsing()
 
 
 def test_handle_connectivity_browsing_hidden_ssid_key_claims_the_stack():

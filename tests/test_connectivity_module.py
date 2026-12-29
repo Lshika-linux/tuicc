@@ -35,7 +35,7 @@ from tuicc.modules.connectivity import (
     _browsing_hint_footer,
     _empty_browsing_nav_item,
     _build_rows,
-    _connected_first,
+    connected_first,
     _bt_discover_preview_text,
     _bt_preview_text,
     _format_relative_ago,
@@ -159,8 +159,8 @@ def test_bluetooth_genuinely_empty_list_renders_same_as_cold_start():
     assert "error" not in _kinds(rows)
 
 
-# ---------- _connected_first / connected devices sort to the top ----------
-# Applied to BOTH wifi and bluetooth (see _connected_first's own
+# ---------- connected_first / connected devices sort to the top ----------
+# Applied to BOTH wifi and bluetooth (see connected_first's own
 # docstring for the full "why" and its history) — bluez's
 # GetManagedObjects() walk has no inherent ordering guarantee (found
 # live, Rafi's own report: a connected device sitting third in a
@@ -170,23 +170,23 @@ def test_bluetooth_genuinely_empty_list_renders_same_as_cold_start():
 # network first on its own, no client-side sort needed there, but
 # harmless to also run this sort over an already-sorted iwd list).
 
-def test_connected_first_sorts_connected_device_to_front():
+def testconnected_first_sorts_connected_device_to_front():
     a = BluetoothDevice(id="AA", name="A", connected=False)
     b = BluetoothDevice(id="BB", name="B", connected=True)
     c = BluetoothDevice(id="CC", name="C", connected=False)
 
-    assert _connected_first([a, b, c]) == [b, a, c]
+    assert connected_first([a, b, c]) == [b, a, c]
 
 
-def test_connected_first_is_stable_among_ties():
+def testconnected_first_is_stable_among_ties():
     a = BluetoothDevice(id="AA", name="A", connected=False)
     b = BluetoothDevice(id="BB", name="B", connected=False)
 
-    assert _connected_first([a, b]) == [a, b]
+    assert connected_first([a, b]) == [a, b]
 
 
-def test_connected_first_none_stays_none():
-    assert _connected_first(None) is None
+def testconnected_first_none_stays_none():
+    assert connected_first(None) is None
 
 
 def test_build_rows_bluetooth_connected_device_sorts_first():
@@ -203,7 +203,7 @@ def test_build_rows_bluetooth_connected_device_sorts_first():
     assert bt_items[0].name == "MAJOR IV"
 
 
-def test_connected_first_sorts_connected_wifi_network_to_front():
+def testconnected_first_sorts_connected_wifi_network_to_front():
     # The NetworkManager backend's own get_networks() (unlike iwd's
     # GetOrderedNetworks) has no inherent ordering — found live testing
     # it for real, same class of gap bluez's own device list already
@@ -212,7 +212,7 @@ def test_connected_first_sorts_connected_wifi_network_to_front():
     b = WifiNetwork(ssid="Home", connected=True)
     c = WifiNetwork(ssid="Neighbor", connected=False)
 
-    assert _connected_first([a, b, c]) == [b, a, c]
+    assert connected_first([a, b, c]) == [b, a, c]
 
 
 def test_build_rows_wifi_connected_network_sorts_first():

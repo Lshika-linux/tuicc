@@ -102,7 +102,7 @@ def required_fh(cfg) -> int:
     return 2 * cfg.connectivity_visible_slots + 5
 
 
-def _connected_first(devices):
+def connected_first(devices):
     """Neither WiFi nor Bluetooth has an inherent relevance ordering
     guaranteed across every backend — this client-side sort is what
     actually provides it, applied uniformly to both rather than relied
@@ -126,6 +126,10 @@ def _connected_first(devices):
     `None` (a poll error, nothing to sort); Python's own sorted() is
     stable, so items tied on `connected` keep their original relative
     order rather than being shuffled for no reason.
+
+    Whatever walks the list instead of drawing it (Enter on a header,
+    Up/Down in main.py, the selection's upkeep in frame_update.py) has
+    to go by this order too, or the selection jumps around on screen.
     """
     if devices is None:
         return None
@@ -141,8 +145,8 @@ def _build_rows(ctx, box_h):
     #connectivity-module-design. box_h is accepted for signature
     symmetry with media.py's _build_rows but unused here.
     """
-    wifi_networks = _connected_first(ctx.wifi_networks)
-    bluetooth_devices = _connected_first(ctx.bluetooth_devices)
+    wifi_networks = connected_first(ctx.wifi_networks)
+    bluetooth_devices = connected_first(ctx.bluetooth_devices)
     visible_slots = ctx.config.connectivity_visible_slots
 
     selected_wifi_index = _selected_wifi_index(wifi_networks or [], ctx.selected_id)
@@ -476,28 +480,44 @@ def is_scan_blink_guaranteed(section: str) -> bool:
     return deadline is not None and time.monotonic() < deadline
 
 
+def _item_id(section: str, item) -> str:
+    # "bt", not the section's own name "bluetooth": the convention of
+    # _bt_row_nav_item().
+    return f"connectivity:wifi:{item.ssid}" if section == "wifi" else f"connectivity:bt:{item.id}"
+
+
+def selected_browsing_item(section: str, items: list, selected_id: str | None):
+    """The network or device that is selected, None for anything that
+    isn't one of items: an empty section's placeholder, a network that
+    has just gone out of range."""
+    return next((item for item in items if _item_id(section, item) == selected_id), None)
+
+
+def browsing_selection(section: str, items: list, selected_id: str | None) -> str:
+    """What is selected while browsing: selected_id for as long as it is
+    in the list, then the first one there is, or the placeholder of an
+    empty section. Without it the generic recovery would select something
+    in another module, while this one still gets every key."""
+    if selected_browsing_item(section, items, selected_id) is not None:
+        return selected_id
+    if items:
+        return _item_id(section, items[0])
+    return f"connectivity:{'wifi' if section == 'wifi' else 'bt'}:empty"
+
+
 def next_browsing_selection(section: str, items: list, current_selected_id: str | None, direction: int) -> str:
     """The next/previous item's own "connectivity:<section>:<key>" id,
     wrapping at both ends (same convention same_row_neighbor(wrap=True)
     already uses for the OTHER two-level modules — a claimed list with
     nowhere else to Tab into shouldn't have a dead end at either edge).
-    Built on the existing _selected_wifi_index/_selected_bt_index
-    (rather than tracking a separate index) so loop_state.selected_id
-    stays the single source of truth for "what's selected" everywhere,
-    same as every other module in this codebase. current_selected_id
-    not matching anything in `items` (nothing selected yet, or the
-    previously-selected item just disappeared) defaults to the first
-    item, not a crash or a no-op.
+    current_selected_id not matching anything in `items` (nothing
+    selected yet, or the previously-selected item just disappeared)
+    defaults to the first item, not a crash or a no-op.
     """
-    index_fn = _selected_wifi_index if section == "wifi" else _selected_bt_index
-    key_fn = (lambda it: it.ssid) if section == "wifi" else (lambda it: it.id)
-    # id prefix is "bt", not "bluetooth" — matches _bt_row_nav_item's
-    # own f"connectivity:bt:{device.id}" convention, distinct from the
-    # StatusWorker domain name ("bluetooth") `section` itself holds.
-    id_prefix = "wifi" if section == "wifi" else "bt"
-    current_index = index_fn(items, current_selected_id)
-    new_index = 0 if current_index is None else (current_index + direction) % len(items)
-    return f"connectivity:{id_prefix}:{key_fn(items[new_index])}"
+    current = selected_browsing_item(section, items, current_selected_id)
+    if current is None:
+        return _item_id(section, items[0])
+    return _item_id(section, items[(items.index(current) + direction) % len(items)])
 
 
 def toggle_wifi(status, ssid: str) -> None:
@@ -1897,8 +1917,8 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
     x, y, w, h = box
     theme = ctx.theme or {}
     cfg = ctx.config
-    wifi_networks = _connected_first(ctx.wifi_networks) or []
-    bluetooth_devices = _connected_first(ctx.bluetooth_devices) or []
+    wifi_networks = connected_first(ctx.wifi_networks) or []
+    bluetooth_devices = connected_first(ctx.bluetooth_devices) or []
     # Computed once here, not per-row inside the loop below — needed by
     # every wifi row (level 2, see _wifi_row_nav_item's own comment on
     # why the Device/Connection tables need to survive into browsing)
@@ -1941,14 +1961,14 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
             in_wifi_section = True
             wifi_header_item = NavItem(
                 id="connectivity:wifi:header", rect=(x + 1, row, w - 2, 1), target_kind="wifi_browse",
-                # ctx.wifi_networks via _connected_first (which preserves
+                # ctx.wifi_networks via connected_first (which preserves
                 # None unchanged), not the local wifi_networks variable
                 # above — that one's already "or []"-normalized, which
                 # would silently turn a real poll failure into "no
                 # networks found" here instead of the real error, same
                 # None-vs-[] distinction the bt_header_item right below
                 # already protects the identical way.
-                preview_text=_wifi_scan_preview_text(_connected_first(ctx.wifi_networks), ctx.wifi_error, theme, ctx.status, adapter_info),
+                preview_text=_wifi_scan_preview_text(connected_first(ctx.wifi_networks), ctx.wifi_error, theme, ctx.status, adapter_info),
                 preview_footer=_header_enter_hint_footer(theme, cfg, "networks"),
                 # No preview_data (Device/Connection tables) at level 1
                 # — Rafi's own call, 2026-08-17: those tables are about
@@ -1962,14 +1982,14 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
             in_wifi_section = False
             bt_header_item = NavItem(
                 id="connectivity:bt:header", rect=(x + 1, row, w - 2, 1), target_kind="bluetooth_browse",
-                # ctx.bluetooth_devices directly (via _connected_first,
+                # ctx.bluetooth_devices directly (via connected_first,
                 # which preserves None unchanged), not the local
                 # bluetooth_devices variable above — that one's already
                 # "or []"-normalized, which would silently turn a real
                 # poll failure into "no devices found" here instead of
                 # the real error, same None-vs-[] distinction
                 # _wifi_scan_preview_text's own callers already protect.
-                preview_text=_bt_discover_preview_text(_connected_first(ctx.bluetooth_devices), ctx.bluetooth_error, theme, bt_discovering),
+                preview_text=_bt_discover_preview_text(connected_first(ctx.bluetooth_devices), ctx.bluetooth_error, theme, bt_discovering),
                 preview_footer=_header_enter_hint_footer(theme, cfg, "devices"),
                 # Same reasoning as wifi_header_item above — no Device
                 # table at level 1.
@@ -2045,16 +2065,14 @@ def handle_wifi_header(ctx, item, cfg):
     for the full incident this fixes.
     """
     start_browsing("wifi")
-    networks = ctx.status.get("wifi") or []
-    ctx.reselect_item_id = f"connectivity:wifi:{networks[0].ssid}" if networks else "connectivity:wifi:empty"
+    ctx.reselect_item_id = browsing_selection("wifi", connected_first(ctx.status.get("wifi")) or [], None)
     return False, None
 
 
 def handle_bt_header(ctx, item, cfg):
     """Same reasoning as handle_wifi_header above, for Bluetooth."""
     start_browsing("bluetooth")
-    devices = ctx.status.get("bluetooth") or []
-    ctx.reselect_item_id = f"connectivity:bt:{devices[0].id}" if devices else "connectivity:bt:empty"
+    ctx.reselect_item_id = browsing_selection("bluetooth", connected_first(ctx.status.get("bluetooth")) or [], None)
     return False, None
 
 
