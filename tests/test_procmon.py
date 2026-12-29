@@ -10,7 +10,7 @@ against proc(5).
 from tuicc import procmon
 from tuicc.procmon import (
     CLK_TCK, PidFeed, ProcMonSampler, WindowInfo, WindowStat,
-    scan_all_processes, subtree_pids,
+    read_stat_fields, scan_all_processes, subtree_pids,
 )
 
 
@@ -55,6 +55,29 @@ def test_scan_all_processes_handles_comm_with_spaces_and_parens(tmp_path):
     samples = scan_all_processes(str(tmp_path))
     assert samples[100].utime == 5
     assert samples[100].stime == 1
+
+
+def test_name_cut_in_the_middle_of_a_letter(tmp_path):
+    # What the kernel leaves of "příliš-žluťoučký" after 15 bytes.
+    _write_proc(tmp_path, pid=100, ppid=1, utime=5, rss_kb=700)
+    for name in ("stat", "status"):
+        path = tmp_path / "100" / name
+        path.write_bytes(path.read_bytes().replace(b"app", "příliš-žluťoučký".encode()[:15]))
+    windows = [WindowInfo(window_id="w1", app_id="app", title="App", pid=100)]
+
+    assert scan_all_processes(str(tmp_path))[100].utime == 5
+    assert ProcMonSampler().poll(windows, str(tmp_path))[0].rss_kb == 700
+
+
+def test_process_that_may_not_be_read_is_left_out(tmp_path):
+    # Any OSError will do, and a directory raises one for root too.
+    for name in ("stat", "status"):
+        (tmp_path / "1" / name).mkdir(parents=True)
+    windows = [WindowInfo(window_id="w1", app_id="app", title="App", pid=1)]
+
+    assert read_stat_fields(1, str(tmp_path)) is None
+    assert scan_all_processes(str(tmp_path)) == {}
+    assert ProcMonSampler().poll(windows, str(tmp_path))[0].rss_kb is None
 
 
 def test_subtree_pids_includes_root_and_all_descendants():

@@ -43,7 +43,7 @@ def own_terminal(pid: int, proc_path: str = PROC_PATH) -> str | None:
         pid = int(fields[1])  # parent
         fields = read_stat_fields(pid, proc_path)
     try:
-        with open(f"{proc_path}/{pid}/cmdline") as f:
+        with open(f"{proc_path}/{pid}/cmdline", errors="replace") as f:
             name = os.path.basename(f.read().split("\0")[0])
     except OSError:
         return None

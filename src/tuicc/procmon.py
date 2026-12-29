@@ -104,17 +104,19 @@ class _ProcSample:
 def read_stat_fields(pid: int, proc_path: str = PROC_PATH) -> list[str] | None:
     """/proc/<pid>/stat from field 3 (state) on, so proc(5)'s field N is
     at index N - 3. None if the process is gone (a normal race on a live
-    system, not a real I/O failure).
+    system, not a real I/O failure) or not ours to look at (/proc
+    mounted with hidepid).
 
     comm (field 2) is parenthesized and may itself contain spaces/
     parens ("(some (weird) name)") — found documented in proc(5); the
     only reliable split is right after the LAST ')', not a naive
-    space-split of the whole line.
+    space-split of the whole line. The kernel cuts it to 15 bytes, which
+    can leave half of an accented letter: errors="replace".
     """
     try:
-        with open(f"{proc_path}/{pid}/stat") as f:
+        with open(f"{proc_path}/{pid}/stat", errors="replace") as f:
             line = f.read()
-    except (FileNotFoundError, ProcessLookupError):
+    except OSError:
         return None
     rparen = line.rfind(")")
     if rparen == -1:
@@ -199,18 +201,18 @@ def subtree_pids(root_pid: int, children_map: dict[int, list[int]]) -> list[int]
 
 def _read_rss_kb(pid: int, proc_path: str = PROC_PATH) -> int | None:
     """This one process's own resident memory, in kB, from
-    /proc/<pid>/status's VmRSS line — None if the process is gone
-    (same race as _read_stat_line) or the field is genuinely absent
+    /proc/<pid>/status's VmRSS line — None if it can't be read (see
+    read_stat_fields()) or the field is genuinely absent
     (a handful of kernel-thread-like edge cases): distinct from a
     real 0, so callers summing across a subtree skip None entries
     rather than let one missing process silently zero out the total.
     """
     try:
-        with open(f"{proc_path}/{pid}/status") as f:
+        with open(f"{proc_path}/{pid}/status", errors="replace") as f:
             for line in f:
                 if line.startswith("VmRSS:"):
                     return int(line.split()[1])
-    except (FileNotFoundError, ProcessLookupError):
+    except OSError:
         return None
     return None  # no VmRSS line for this pid — treat as unknown, not 0
 
