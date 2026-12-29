@@ -549,9 +549,8 @@ def do_apply_toast(loop_state, action_ctx):
     # resize_message is generic despite its name).
     if action_ctx.toast_message is None:
         return
-    loop_state.resize_message = action_ctx.toast_message
-    loop_state.resize_message_until = time.monotonic() + 3.0
-    loop_state.resize_message_urgent = action_ctx.toast_urgent
+    seconds = 5.0 if action_ctx.toast_urgent else 3.0
+    show_toast(loop_state, action_ctx.toast_message, seconds, urgent=action_ctx.toast_urgent)
     action_ctx.toast_message = None
     action_ctx.toast_urgent = False
 

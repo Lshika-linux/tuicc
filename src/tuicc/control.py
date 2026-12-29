@@ -19,16 +19,13 @@ to status_worker.StatusWorker's poll wrapper, not vanish silently.
 
 import shlex
 import subprocess
-import tempfile
 import time
-from pathlib import Path
 
-from tuicc.actions import spawn_detached
+from tuicc.actions import start_and_watch
 
 # How long run_state_command briefly waits to see whether a just-spawned
 # command has ALREADY exited, before giving up and assuming it's a
-# legitimate long-runner — see _run_detached_detecting_quick_failure's
-# own docstring for why this exists at all.
+# legitimate long-runner — see actions.start_and_watch().
 QUICK_FAILURE_WINDOW_SECONDS = 0.3
 
 # How long run_state_command additionally polls for the target state to
@@ -86,50 +83,11 @@ def next_state_name(states: list[dict], current_name: str | None) -> str:
     return names[(index + 1) % len(names)]
 
 
-def _run_detached_detecting_quick_failure(
-    command: str, shell_true: bool, window_seconds: float = QUICK_FAILURE_WINDOW_SECONDS
-) -> None:
-    """Spawns command detached, then briefly waits up to window_seconds
-    to see whether it's already exited — catches a command that fails
-    almost instantly (see CLAUDE/VISION.md's R3 section for the
-    gammastep/Night Light example this exists for; a failed shell
-    command isn't a Python exception, so nothing else would catch it).
-    A command still running past window_seconds is left alone as a
-    legitimate long-runner or slow starter — never waited on further.
-    Raises RuntimeError (with captured stdout+stderr) on a nonzero exit
-    within the window. Output goes to an unlinked temp file, not
-    subprocess.PIPE, so a long-runner can't block on a full pipe.
-    """
-    with tempfile.NamedTemporaryFile(delete=False) as output_file:
-        output_path = Path(output_file.name)
-    try:
-        process = spawn_detached(command, shell_true, log_path=output_path)
-        if process is None:
-            # Couldn't be started at all. Same captured-output
-            # convention as the nonzero-exit branch below.
-            output_text = output_path.read_text(errors="replace").strip()
-            raise RuntimeError(output_text or f"{command!r} could not be started")
-        deadline = time.monotonic() + window_seconds
-        while time.monotonic() < deadline:
-            returncode = process.poll()
-            if returncode is not None:
-                if returncode != 0:
-                    output_text = output_path.read_text(errors="replace").strip()
-                    raise RuntimeError(output_text or f"{command!r} exited with code {returncode}")
-                return
-            time.sleep(0.02)
-        # Still running past the window — assumed a legitimate
-        # long-runner (or just slow), not this function's job to watch
-        # any further.
-    finally:
-        output_path.unlink(missing_ok=True)
-
-
 def run_state_command(
     states: list[dict], target_name: str, shell_true: bool, confirm_timeout: float = CONFIRM_TIMEOUT_SECONDS
 ) -> None:
     """Spawns target_name's command detached, briefly checking for a
-    fast failure (_run_detached_detecting_quick_failure), then polls
+    fast failure (start_and_watch), then polls
     find_current_state() until it reports target_name (or
     confirm_timeout elapses). This function's return is what clears
     StatusWorker's `pending` flag (see status_worker.py's _run()) —
@@ -142,7 +100,7 @@ def run_state_command(
     for state in states:
         if state["name"] != target_name:
             continue
-        _run_detached_detecting_quick_failure(state["command"], shell_true)
+        start_and_watch(state["command"], shell_true, QUICK_FAILURE_WINDOW_SECONDS)
         deadline = time.monotonic() + confirm_timeout
         while time.monotonic() < deadline:
             try:

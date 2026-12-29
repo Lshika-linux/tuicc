@@ -10,7 +10,7 @@ import curses
 from tuicc.navigation import NavItem
 from tuicc.render_utils import draw_box_outline, draw_centered_lines, wc_truncate
 from tuicc.keybinds import key_label
-from tuicc.actions import spawn_detached
+from tuicc.actions import run_menu_command
 
 
 def draw(stdscr, box, ctx, module_name):
@@ -96,5 +96,4 @@ def handle(ctx, item, cfg):
         # reboot/shutdown), but a non-destructive one-off (e.g.
         # "restart polybar") can opt out and stay open afterward.
         return False, {**action, "module": "quick_actions", "dismiss_after_confirm": action.get("exit_after", True)}
-    spawn_detached(action["command"], action["shell_true"])
-    return action.get("exit_after", True), None
+    return run_menu_command(ctx, action) and action.get("exit_after", True), None

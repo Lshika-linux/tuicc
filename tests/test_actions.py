@@ -5,13 +5,19 @@ is needed.
 
 import os
 import subprocess
+import tempfile
+import time
 from types import SimpleNamespace
+
+import pytest
 
 import tuicc.actions as actions_module
 from tuicc.actions import (
     BASE_HANDLERS,
     ActionContext,
     spawn_detached,
+    start_and_watch,
+    run_menu_command,
     dispatch_action,
     handle_pending_confirm,
 )
@@ -87,7 +93,7 @@ def test_base_handlers_has_exactly_region_and_window():
 def _fake_popen(calls, pid=4242):
     def popen(cmd, **kwargs):
         calls.append((cmd, kwargs))
-        return SimpleNamespace(pid=pid)
+        return SimpleNamespace(pid=pid, wait=lambda timeout: 0)
     return popen
 
 
@@ -202,6 +208,14 @@ def test_spawn_detached_writes_the_exception_into_log_path_on_failure(monkeypatc
     assert "No such file or directory" in log_path.read_text()
 
 
+@pytest.mark.parametrize("command", ["notify-send 'it's done'", "", []])
+def test_spawn_detached_a_command_nobody_can_run_is_a_failure_with_a_reason(command, tmp_path):
+    # config.toml is written by hand.
+    log_path = tmp_path / "x.log"
+    assert spawn_detached(command, log_path=log_path) is None
+    assert log_path.read_text()
+
+
 # ---------- spawn_detached: cwd ----------
 
 def test_spawn_detached_starts_in_the_given_directory(tmp_path):
@@ -312,6 +326,75 @@ def test_dispatch_action_propagates_pending_from_handler():
     assert should_dismiss is False
 
 
+# ---------- start_and_watch ----------
+# Real processes: when and how they end is what this is about.
+
+def test_a_failure_raises_with_what_the_command_printed():
+    with pytest.raises(RuntimeError, match="boom"):
+        start_and_watch("echo boom 1>&2; exit 3", True, 5)
+
+
+def test_a_failure_without_output_gives_the_exit_code():
+    with pytest.raises(RuntimeError, match="code 1"):
+        start_and_watch("exit 1", True, 5)
+
+
+def test_a_success_neither_raises_nor_waits_any_longer():
+    start = time.monotonic()
+    start_and_watch("true", True, 30)
+    assert time.monotonic() - start < 15
+
+
+def test_a_command_that_is_still_running_is_left_alone():
+    # Idle Inhibit's own "on" command is exactly this shape (sleep
+    # infinity).
+    start_and_watch("sleep 2", True, 0.1)
+
+
+def test_the_file_for_the_output_is_not_left_behind(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    start_and_watch("true", True, 5)
+    with pytest.raises(RuntimeError):
+        start_and_watch("false", True, 5)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_child_somebody_else_has_reaped_is_no_failure(monkeypatch):
+    # A container's own init, a subreaper misconfiguration: there's no
+    # telling how it ended.
+    process = subprocess.Popen(["false"])
+    os.waitpid(process.pid, 0)
+    monkeypatch.setattr(actions_module, "spawn_detached", lambda *a, **k: process)
+    start_and_watch("false", True, 5)
+
+
+def test_a_command_that_could_not_be_started_raises_with_the_reason():
+    with pytest.raises(RuntimeError, match="no-such-program: No such file or directory"):
+        start_and_watch("no-such-program", False, 5)
+
+
+# ---------- run_menu_command ----------
+
+def _menu_action(command, shell_true=False):
+    return {"label": "Lock", "command": command, "shell_true": shell_true}
+
+
+def test_a_menu_command_that_works_says_nothing():
+    ctx = ActionContext(provider=None, status=None)
+    assert run_menu_command(ctx, _menu_action("true")) is True
+    assert ctx.toast_message is None
+
+
+@pytest.mark.parametrize("command, shell_true, reason", [
+    ("no-such-locker", False, "Lock failed: no-such-locker: No such file or directory"),
+    ("echo 'no display' >&2; echo more >&2; exit 1", True, "Lock failed: no display"),
+])
+def test_a_menu_command_that_fails_says_why_in_one_line(command, shell_true, reason):
+    ctx = ActionContext(provider=None, status=None)
+    assert run_menu_command(ctx, _menu_action(command, shell_true)) is False
+    assert (ctx.toast_message, ctx.toast_urgent) == (reason, True)
+
+
 # ---------- handle_pending_confirm ----------
 
 def test_handle_pending_confirm_yes_command_shaped_spawns_it(monkeypatch):
@@ -340,6 +423,14 @@ def test_handle_pending_confirm_confirm_key_also_answers_yes(monkeypatch):
 
     assert calls[0][0] == ["swaylock"]
     assert (should_dismiss, new_pending) == (True, None)
+
+
+def test_handle_pending_confirm_a_command_that_fails_keeps_tuicc_open():
+    ctx = ActionContext(provider=_FakeProvider(), status=None)
+    pending = {**_menu_action("no-such-locker"), "dismiss_after_confirm": True}
+
+    assert handle_pending_confirm(ctx, pending, ord("y"), _cfg) == (False, None)
+    assert ctx.toast_message.startswith("Lock failed")
 
 
 def test_handle_pending_confirm_yes_restore_shaped_extends_pending_layout_regions():

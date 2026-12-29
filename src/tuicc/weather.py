@@ -48,8 +48,7 @@ GEOCLUE_BUS = "org.freedesktop.GeoClue2"
 # Bounded wait for GeoClue2's Location property to resolve after
 # Start() — the same "non-blocking poll with a deadline" idiom this
 # codebase already uses for "wait briefly for an async result without
-# blocking indefinitely" (control.py's
-# _run_detached_detecting_quick_failure's process.poll() loop;
+# blocking indefinitely" (actions.start_and_watch();
 # pending_moves.py's _track_exit). Real WiFi-based
 # positioning can take a few seconds; 8s is generous without hanging
 # tuicc's own poll cycle indefinitely if GeoClue2 never resolves.

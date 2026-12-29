@@ -17,7 +17,7 @@ import curses
 from tuicc.navigation import NavItem
 from tuicc.render_utils import draw_box_outline, format_shortcut, draw_centered_lines, wc_truncate
 from tuicc.keybinds import key_label
-from tuicc.actions import spawn_detached
+from tuicc.actions import run_menu_command
 
 
 def _row_label(action):
@@ -105,5 +105,4 @@ def handle(ctx, item, cfg):
         # lifecycle model — logout/reboot/shutdown end the session/
         # machine regardless of whether tuicc raced to exit itself).
         return False, {**action, "module": "power_menu", "dismiss_after_confirm": True}
-    spawn_detached(action["command"], action["shell_true"])
-    return True, None
+    return run_menu_command(ctx, action), None

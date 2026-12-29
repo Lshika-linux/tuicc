@@ -223,7 +223,7 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
             preview_text.append(("!! SHELL=TRUE !!", theme.get("urgent", 0)))
         if action_error:
             # The failed command's own captured output (see
-            # control._run_detached_detecting_quick_failure) — see
+            # actions.start_and_watch()) — see
             # CLAUDE/VISION.md's R3 section for the gammastep/Night
             # Light example this surfaces. One preview_text entry per
             # physical line, not one entry holding an embedded "\n":

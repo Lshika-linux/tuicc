@@ -21,7 +21,15 @@ quick_actions.py) build it with different key subsets.
 import os
 import shlex
 import subprocess
+import tempfile
+import time
 from dataclasses import dataclass, field
+from pathlib import Path
+
+# How long tuicc waits after a menu command before it hides. A missing
+# program or a wrong option shows within milliseconds; a command that is
+# still running by then (a screen locker, an app) counts as started.
+MENU_COMMAND_WATCH_SECONDS = 0.2
 
 # Env vars that identify *this* WM session specifically — always taken
 # from the current os.environ, never from a saved/captured env dict,
@@ -114,7 +122,8 @@ def spawn_detached(cmd, shell_true=False, log_path=None, env=None, cwd=None):
     own only for shell_true=False), or None if the process couldn't even
     be started at all (subprocess.Popen() itself raising OSError — a missing/
     unreadable executable, a permission error, or anything else in that
-    family) rather than letting that exception propagate: found live,
+    family; or a command that is empty or has a quote without its
+    counterpart) rather than letting that exception propagate: found live,
     a session-restore entry whose saved cmdline pointed at a path that
     no longer resolved to anything crashed tuicc's entire main loop,
     not just that one spawn attempt — every caller of this function
@@ -131,13 +140,6 @@ def spawn_detached(cmd, shell_true=False, log_path=None, env=None, cwd=None):
     Popen: Python collects one that nobody holds itself, exit code and
     all, as soon as any thread starts the next subprocess.
     """
-    if shell_true:
-        popen_cmd = cmd
-    elif isinstance(cmd, str):
-        popen_cmd = shlex.split(cmd)
-    else:
-        popen_cmd = cmd
-
     popen_env = None
     if env is not None:
         popen_env = {**os.environ, **env}
@@ -154,8 +156,12 @@ def spawn_detached(cmd, shell_true=False, log_path=None, env=None, cwd=None):
         stdout = stderr = subprocess.DEVNULL
 
     try:
+        if isinstance(cmd, str) and not shell_true:
+            cmd = shlex.split(cmd)
+        if not cmd:
+            raise ValueError("the command is empty")
         process = subprocess.Popen(
-            popen_cmd, shell=shell_true,
+            cmd, shell=shell_true,
             stdout=stdout,
             stderr=stderr,
             stdin=subprocess.DEVNULL,
@@ -163,14 +169,59 @@ def spawn_detached(cmd, shell_true=False, log_path=None, env=None, cwd=None):
             env=popen_env,
             cwd=cwd,
         )
-    except OSError as e:
+    except (OSError, ValueError) as e:
         if log_path is not None:
-            stdout.write(str(e).encode())
+            # "swaylock: No such file or directory", like a shell says it
+            reason = f"{e.filename}: {e.strerror}" if isinstance(e, OSError) and e.filename else str(e)
+            stdout.write(reason.encode(errors="replace"))
             stdout.close()
         return None
     if log_path is not None:
         stdout.close()
     return process
+
+
+def start_and_watch(command, shell_true: bool, seconds: float) -> None:
+    """Starts command detached and watches it for up to that many
+    seconds. Raises RuntimeError with what it printed if it couldn't be
+    started or fails in that time: a shell command that fails is no
+    Python exception, so nothing else would notice. One that is still
+    running then is left alone, it may be meant to run on. The output
+    goes to a file that is deleted right away, not to a pipe, which
+    would fill up and block a command that runs on.
+    """
+    with tempfile.NamedTemporaryFile(delete=False) as output_file:
+        output_path = Path(output_file.name)
+    try:
+        process = spawn_detached(command, shell_true, log_path=output_path)
+        if process is None:
+            returncode = None
+        else:
+            try:
+                returncode = process.wait(seconds)
+            except subprocess.TimeoutExpired:
+                return
+        if returncode != 0:
+            output = output_path.read_text(errors="replace").strip()
+            reason = "could not be started" if returncode is None else f"exited with code {returncode}"
+            raise RuntimeError(output or f"{command!r} {reason}")
+    finally:
+        output_path.unlink(missing_ok=True)
+
+
+def run_menu_command(ctx, action) -> bool:
+    """Runs the command of a [[quick_actions.action]] or
+    [[power_menu.action]] entry. False if it failed right away, with a
+    toast that says why. tuicc has to stay on screen then: once it is
+    hidden, a "Lock" that locked nothing looks like one that did.
+    """
+    try:
+        start_and_watch(action["command"], action["shell_true"], MENU_COMMAND_WATCH_SECONDS)
+    except RuntimeError as e:
+        ctx.toast_message = f"{action['label']} failed: {str(e).splitlines()[0]}"
+        ctx.toast_urgent = True
+        return False
+    return True
 
 
 def _handle_region(ctx, item, cfg):
@@ -216,7 +267,8 @@ def handle_pending_confirm(ctx, pending, key, cfg):
     `"restore_entries" in pending`, not a discriminator field (only
     winrestore.py ever builds this shape; power_menu.py/quick_actions.py
     build the other, `{"command", "shell_true", ...}`) — and returns
-    (pending["dismiss_after_confirm"], None). confirm_no returns
+    (pending["dismiss_after_confirm"], None), or (False, None) if the
+    command failed, see run_menu_command(). confirm_no returns
     (False, None). Any other key leaves the dialog open unchanged:
     (False, pending). The caller still calls provider.dismiss_self()
     itself when should_dismiss comes back True.
@@ -237,8 +289,8 @@ def handle_pending_confirm(ctx, pending, key, cfg):
                             ctx.provider.close_window(window.id)
             ctx.pending_layout_regions.extend(pending["restore_entries"])
             ctx.reselect_region_id = ctx.provider.get_state().focused_region_id
-        else:
-            spawn_detached(pending["command"], pending["shell_true"])
+        elif not run_menu_command(ctx, pending):
+            return False, None
         return pending["dismiss_after_confirm"], None
     if key == cfg.keybinds["confirm_no"]:
         return False, None

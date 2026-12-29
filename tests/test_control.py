@@ -8,9 +8,7 @@ split (see test_connectivity.py's iwd/bluez propagation tests for the
 same pattern).
 """
 
-import os
 import subprocess
-import time
 
 import pytest
 
@@ -132,8 +130,8 @@ def test_next_state_name_falls_back_to_first_when_current_unknown():
 def test_run_state_command_spawns_the_matching_states_command(monkeypatch):
     calls = []
     monkeypatch.setattr(
-        control, "_run_detached_detecting_quick_failure",
-        lambda command, shell_true: calls.append((command, shell_true)),
+        control, "start_and_watch",
+        lambda command, shell_true, seconds: calls.append((command, shell_true)),
     )
     # Confirmed on the very first check — no need to actually sleep/loop.
     monkeypatch.setattr(control, "find_current_state", lambda states, shell_true: "off")
@@ -160,7 +158,7 @@ def test_run_state_command_raises_for_an_unknown_state_name():
 # would make the module look "frozen" in between.
 
 def test_run_state_command_returns_as_soon_as_confirmed(monkeypatch):
-    monkeypatch.setattr(control, "_run_detached_detecting_quick_failure", lambda command, shell_true: None)
+    monkeypatch.setattr(control, "start_and_watch", lambda command, shell_true, seconds: None)
     calls = []
 
     def _find_current_state(states, shell_true):
@@ -177,7 +175,7 @@ def test_run_state_command_returns_as_soon_as_confirmed(monkeypatch):
 
 
 def test_run_state_command_keeps_polling_until_confirmed(monkeypatch):
-    monkeypatch.setattr(control, "_run_detached_detecting_quick_failure", lambda command, shell_true: None)
+    monkeypatch.setattr(control, "start_and_watch", lambda command, shell_true, seconds: None)
     results = iter(["on", "on", "off"])  # takes 3 checks to actually converge
     monkeypatch.setattr(control, "find_current_state", lambda states, shell_true: next(results))
     states = [{"name": "on", "status_command": "p", "command": "a"},
@@ -189,7 +187,7 @@ def test_run_state_command_keeps_polling_until_confirmed(monkeypatch):
 
 
 def test_run_state_command_gives_up_after_confirm_timeout(monkeypatch):
-    monkeypatch.setattr(control, "_run_detached_detecting_quick_failure", lambda command, shell_true: None)
+    monkeypatch.setattr(control, "start_and_watch", lambda command, shell_true, seconds: None)
     # Never confirms — must not hang forever, just stop after the budget.
     monkeypatch.setattr(control, "find_current_state", lambda states, shell_true: "on")
     states = [{"name": "on", "status_command": "p", "command": "a"},
@@ -199,7 +197,7 @@ def test_run_state_command_gives_up_after_confirm_timeout(monkeypatch):
 
 
 def test_run_state_command_stops_immediately_if_status_matches_nothing(monkeypatch):
-    monkeypatch.setattr(control, "_run_detached_detecting_quick_failure", lambda command, shell_true: None)
+    monkeypatch.setattr(control, "start_and_watch", lambda command, shell_true, seconds: None)
     calls = []
 
     def _find_current_state(states, shell_true):
@@ -213,60 +211,3 @@ def test_run_state_command_stops_immediately_if_status_matches_nothing(monkeypat
     control.run_state_command(states, "b", shell_true=False, confirm_timeout=5.0)
 
     assert len(calls) == 1  # gave up right away, didn't keep polling for the full 5s budget
-
-
-# ---------- _run_detached_detecting_quick_failure ----------
-# Real subprocess spawns (true/false/sleep, via a real shell) rather
-# than mocking spawn_detached — process lifecycle timing is
-# exactly what's under test here, so a real child process is the more
-# trustworthy choice, not excessive. window_seconds is kept tiny so
-# these stay fast.
-
-def test_quick_failure_window_raises_with_captured_output():
-    with pytest.raises(RuntimeError) as excinfo:
-        control._run_detached_detecting_quick_failure(
-            "echo boom 1>&2; exit 3", shell_true=True, window_seconds=0.3,
-        )
-    assert "boom" in str(excinfo.value)
-
-
-def test_quick_failure_with_no_output_still_reports_the_exit_code():
-    with pytest.raises(RuntimeError) as excinfo:
-        control._run_detached_detecting_quick_failure("exit 1", shell_true=True, window_seconds=0.3)
-    assert "exit 1" in str(excinfo.value) or "code 1" in str(excinfo.value)
-
-
-def test_quick_success_neither_raises_nor_waits_out_the_window():
-    start = time.monotonic()
-    control._run_detached_detecting_quick_failure("true", shell_true=True, window_seconds=30)
-    assert time.monotonic() - start < 15
-
-
-def test_a_command_still_running_past_the_window_is_left_alone():
-    # Idle Inhibit's own "on" command is exactly this shape (sleep
-    # infinity) — must NOT be treated as a failure just because it
-    # hasn't exited yet.
-    control._run_detached_detecting_quick_failure("sleep 2", shell_true=True, window_seconds=0.1)
-
-
-def test_output_temp_file_is_not_left_behind(tmp_path, monkeypatch):
-    import tempfile
-    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
-    control._run_detached_detecting_quick_failure("true", shell_true=True, window_seconds=0.2)
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_survives_a_child_somebody_else_has_reaped(monkeypatch):
-    # A container's own init, a subreaper misconfiguration: there's no
-    # telling how it ended, which must not crash the toggle.
-    process = subprocess.Popen(["false"])
-    os.waitpid(process.pid, 0)
-    monkeypatch.setattr(control, "spawn_detached", lambda *a, **k: process)
-    control._run_detached_detecting_quick_failure("false", shell_true=True, window_seconds=0.2)
-
-
-def test_command_that_could_not_be_started_raises_runtimeerror(monkeypatch):
-    # spawn_detached() returns None then, see its own docstring.
-    monkeypatch.setattr(control, "spawn_detached", lambda *a, **k: None)
-    with pytest.raises(RuntimeError):
-        control._run_detached_detecting_quick_failure("true", shell_true=True, window_seconds=0.2)

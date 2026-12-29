@@ -5,6 +5,9 @@ it's left untested here, same as other modules' drawing code.
 
 from types import SimpleNamespace
 
+import pytest
+
+from tuicc.actions import ActionContext
 from tuicc.modules.power_menu import _row_label, nav_items, handle
 
 
@@ -116,3 +119,14 @@ def test_handle_confirm_required_tags_pending_with_owning_module():
     assert should_exit is False
     assert pending["module"] == "power_menu"
     assert pending["command"] == "systemctl poweroff"
+
+
+@pytest.mark.parametrize("command, dismissed", [("true", True), ("no-such-locker", False)])
+def test_handle_hides_tuicc_only_if_the_command_works(command, dismissed):
+    cfg = SimpleNamespace(power_menu_actions=[
+        {"label": "Lock", "command": command, "confirm": False, "shell_true": False},
+    ])
+    ctx = ActionContext(provider=None, status=None)
+
+    assert handle(ctx, SimpleNamespace(id="power_menu:0"), cfg) == (dismissed, None)
+    assert (ctx.toast_message is None) is dismissed
