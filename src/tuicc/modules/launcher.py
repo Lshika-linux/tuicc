@@ -16,23 +16,30 @@ this dataclass).
 
 import curses
 import os
+import re
+import shlex
+import shutil
 import subprocess
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from tuicc.navigation import NavItem
 from tuicc.render_utils import draw_box_outline, display_width, wc_truncate
 from tuicc.keybinds import key_label
 
 
+# The user's own first: the first file of a given name wins, and people
+# override a system entry by putting a changed copy in their own dir.
 DESKTOP_DIRS = [
-    "/run/current-system/sw/share/applications",
-    os.path.expanduser("~/.nix-profile/share/applications"),
-    os.path.expanduser("~/.local/state/nix/profile/share/applications"),
     os.path.expanduser("~/.local/share/applications"),
     os.path.expanduser("~/.local/share/flatpak/exports/share/applications"),
+    os.path.expanduser("~/.nix-profile/share/applications"),
+    os.path.expanduser("~/.local/state/nix/profile/share/applications"),
     "/etc/profiles/per-user/" + os.environ.get("USER", "") + "/share/applications",
     "/nix/var/nix/profiles/default/share/applications",
+    "/run/current-system/sw/share/applications",
     "/var/lib/flatpak/exports/share/applications",
+    "/usr/local/share/applications",
     "/usr/share/applications",
 ]
 
@@ -42,6 +49,8 @@ _apps_cache = None
 # holds. Kept beside the list rather than inside it so every consumer
 # of get_apps()'s 3-tuple shape stays untouched.
 _apps_terms = {}
+# app -> AppDetails, for the same reason.
+_apps_details = {}
 # desktop_dirs_stamp() as of the last scan: _get_apps() rescans when it
 # changes, so apps installed while tuicc keeps running show up without
 # a restart. None = nothing scanned yet (or the cache was set by hand).
@@ -49,6 +58,13 @@ _apps_stamp = None
 # A match on one of _apps_terms instead of the Name= itself still counts,
 # but always ranks below every direct name match.
 TERM_MATCH_PENALTY = 1000
+
+
+class AppDetails(NamedTuple):
+    """What else a .desktop file says about starting its app."""
+    desktop_id: str               # the file's own name
+    in_terminal: bool = False     # Terminal=true: no window of its own, see terminal.py
+    directory: str | None = None  # Path=: where it wants to be started
 
 
 def desktop_dirs_stamp():
@@ -67,6 +83,29 @@ def desktop_dirs_stamp():
     return tuple(stamp)
 
 
+_VALUE_ESCAPES = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+
+
+def _unescape(value):
+    """Undoes the escaping any value in a .desktop file may have."""
+    return re.sub(r"\\([sntr\\])", lambda m: _VALUE_ESCAPES[m[1]], value)
+
+
+def _clean_exec(exec_line):
+    """An Exec= line without its field codes (%U and the like: tuicc has
+    no file or URL to pass), None if it can't be a command at all.
+    """
+    # Exec= has quoting rules of its own on top of the escaping. They are
+    # shlex's, except that it leaves these two alone in double quotes.
+    line = re.sub(r"\\(.)", lambda m: m[1] if m[1] in "$`" else m[0], _unescape(exec_line))
+    try:
+        argv = shlex.split(line)
+    except ValueError:  # an unclosed quote
+        return None
+    argv = [re.sub(r"%(.)", lambda m: "%" if m[1] == "%" else "", arg) for arg in argv if not re.fullmatch(r"%[^%]", arg)]
+    return shlex.join(argv) if argv else None
+
+
 def _exec_program(exec_cmd):
     """Basename of the program an Exec= line actually runs, skipping an
     `env VAR=value ...` prefix — "nautilus" for "nautilus --new-window",
@@ -80,12 +119,14 @@ def _exec_program(exec_cmd):
 
 
 def _scan_desktop_entries():
-    """scan_desktop_apps()'s list plus each app's extra search terms, as
-    (apps, terms) — terms maps an app tuple to its Exec= program,
-    GenericName= and Keywords= entries.
+    """scan_desktop_apps()'s list plus what doesn't fit in it, as (apps,
+    terms, details) — terms maps an app tuple to its Exec= program,
+    GenericName= and Keywords= entries, details to what _apps_details
+    holds.
     """
     apps = []
     terms = {}
+    details = {}
     seen = set()
     for d in DESKTOP_DIRS:
         if not os.path.isdir(d):
@@ -100,7 +141,9 @@ def _scan_desktop_entries():
             seen.add(fname)
             name = None
             exec_cmd = None
-            no_display = False
+            hidden = False
+            in_terminal = False
+            directory = None
             wm_class = None
             generic_name = None
             keywords = []
@@ -108,12 +151,22 @@ def _scan_desktop_entries():
                 with open(os.path.join(d, fname), errors="ignore") as f:
                     for line in f:
                         line = line.strip()
+                        if line.startswith("[") and line != "[Desktop Entry]":
+                            break  # its [Desktop Action ...] groups follow
                         if line.startswith("Name=") and name is None:
                             name = line[5:]
                         elif line.startswith("Exec=") and exec_cmd is None:
                             exec_cmd = line[5:]
-                        elif line.startswith("NoDisplay=true"):
-                            no_display = True
+                        elif line in ("NoDisplay=true", "Hidden=true"):
+                            hidden = True
+                        elif line.startswith("TryExec="):
+                            # Says which program must be installed for
+                            # the entry to make sense.
+                            hidden = hidden or shutil.which(line[len("TryExec="):]) is None
+                        elif line == "Terminal=true":
+                            in_terminal = True
+                        elif line.startswith("Path="):
+                            directory = _unescape(line[len("Path="):]) or None
                         elif line.startswith("StartupWMClass=") and wm_class is None:
                             wm_class = line[len("StartupWMClass="):]
                         elif line.startswith("GenericName=") and generic_name is None:
@@ -122,23 +175,24 @@ def _scan_desktop_entries():
                             keywords = [k for k in line[len("Keywords="):].split(";") if k]
             except OSError:
                 continue
-            if name and exec_cmd and not no_display:
-                clean = " ".join(p for p in exec_cmd.split() if not p.startswith("%"))
-                app_id_hint = wm_class or fname[:-len(".desktop")]
-                app = (name, clean, app_id_hint)
+            clean = _clean_exec(exec_cmd) if exec_cmd and not hidden else None
+            if name and clean:
+                desktop_id = fname[:-len(".desktop")]
+                app = (name, clean, wm_class or desktop_id)
                 apps.append(app)
                 extra = [_exec_program(clean)] + ([generic_name] if generic_name else []) + keywords
                 terms[app] = tuple(t for t in extra if t)
+                details[app] = AppDetails(desktop_id, in_terminal, directory)
     apps.sort(key=lambda a: a[0].lower())
-    return apps, terms
+    return apps, terms, details
 
 
 def scan_desktop_apps():
     """Scan DESKTOP_DIRS for .desktop files, return a sorted list of
-    (name, exec_command, app_id_hint) tuples. %-prefixed Exec= tokens
-    are dropped (tuicc launches with no file/URL argument to pass
-    them). Entries with NoDisplay=true, or missing Name/Exec, are
-    skipped. app_id_hint is StartupWMClass= when set, else the file's
+    (name, exec_command, app_id_hint) tuples. Skipped are entries that
+    say so themselves (NoDisplay=, Hidden=, a TryExec= program that isn't
+    installed) and ones without a usable Name=/Exec=. app_id_hint is
+    StartupWMClass= when set, else the file's
     basename — used by pending_moves.py's app_id tier as a fallback
     match signal for apps whose spawned pid never matches any window's
     (a single-instance app asking an already-running instance to open
@@ -148,16 +202,28 @@ def scan_desktop_apps():
 
 
 def _get_apps():
-    global _apps_cache, _apps_terms, _apps_stamp
+    global _apps_cache, _apps_terms, _apps_details, _apps_stamp
     stamp = desktop_dirs_stamp()
     if _apps_cache is None or (_apps_stamp is not None and stamp != _apps_stamp):
-        _apps_cache, _apps_terms = _scan_desktop_entries()
+        _apps_cache, _apps_terms, _apps_details = _scan_desktop_entries()
         _apps_stamp = stamp
     return _apps_cache
 
 
 def _get_terms():
     return _apps_terms
+
+
+def app_details(app) -> AppDetails:
+    """What its .desktop file says about app, a selected_app() tuple."""
+    return _apps_details.get(app) or AppDetails(desktop_id=app[2])
+
+
+def window_names(app) -> set[str]:
+    """What app's windows may be called. StartupWMClass= is meant for
+    X11. A Wayland app_id is supposed to be the .desktop file's own name,
+    and the two needn't be alike (VSCodium: "VSCodium", "codium")."""
+    return {app[2], app_details(app).desktop_id}
 
 
 def get_apps():
@@ -276,21 +342,25 @@ class LauncherState:
     placement_mode: str = "tiled"
 
 
-def resolve_selected(state: LauncherState):
-    """The (exec_command, app_id_hint) for the currently selected search
-    result, or None if there are no results. Spawning it and getting it
-    onto the right workspace is main.py's job — it needs to snapshot
-    window ids before launching, which is loop-level state this module
-    deliberately doesn't have. app_id_hint (see scan_desktop_apps) lets
-    main.py's pending_moves matching fall back to an app_id match if
-    the spawned process's own pid never shows up on any window.
+def selected_app(state: LauncherState):
+    """The (name, exec_command, app_id_hint) of the currently selected
+    search result, or None if there are no results. Spawning it and
+    getting it onto the right workspace is main.py's job — it needs to
+    snapshot window ids before launching, which is loop-level state this
+    module deliberately doesn't have. app_id_hint (see scan_desktop_apps)
+    is what pending_moves.py recognizes the app's window by when its
+    process doesn't say where it comes from.
     """
     results = filter_apps(state.search_query, _get_apps(), _get_terms())
     if not results:
         return None
-    index = min(state.search_selected_index, len(results) - 1)
-    _name, cmd, app_id = results[index]
-    return cmd, app_id
+    return results[min(state.search_selected_index, len(results) - 1)]
+
+
+def resolve_selected(state: LauncherState):
+    """selected_app() without the name."""
+    app = selected_app(state)
+    return app[1:] if app is not None else None
 
 
 def routed_target(state: LauncherState, wm_config) -> str | None:
@@ -311,6 +381,10 @@ def routed_target(state: LauncherState, wm_config) -> str | None:
     if app_id_hint is None:
         return None
     return wm_config.routing_rules.get(app_id_hint)
+
+
+# Every placement mode that isn't the label of an existing group.
+FIXED_PLACEMENT_MODES = ("tiled", "stack_new", "tab_new", "floating")
 
 
 def placement_mode_options(groups: list[dict]) -> list[str]:

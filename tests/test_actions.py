@@ -3,6 +3,7 @@ handle_pending_confirm, with a mock provider so no real WM connection
 is needed.
 """
 
+import os
 import subprocess
 from types import SimpleNamespace
 
@@ -199,6 +200,23 @@ def test_spawn_detached_writes_the_exception_into_log_path_on_failure(monkeypatc
 
     assert result is None
     assert "No such file or directory" in log_path.read_text()
+
+
+# ---------- spawn_detached: cwd ----------
+
+def test_spawn_detached_starts_in_the_given_directory(tmp_path):
+    log_path = tmp_path / "out.log"
+
+    os.waitpid(spawn_detached(["pwd", "-P"], log_path=log_path, cwd=str(tmp_path)), 0)
+
+    assert log_path.read_text().strip() == os.path.realpath(tmp_path)
+
+
+def test_spawn_detached_into_a_missing_directory_fails_with_a_reason(tmp_path):
+    log_path = tmp_path / "out.log"
+
+    assert spawn_detached(["pwd"], log_path=log_path, cwd=str(tmp_path / "gone")) is None
+    assert "gone" in log_path.read_text()
 
 
 # ---------- spawn_detached: env ----------

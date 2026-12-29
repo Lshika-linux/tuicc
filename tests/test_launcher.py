@@ -5,6 +5,10 @@ drives) — no curses, no I/O.
 """
 
 import os
+import shlex
+
+import pytest
+
 import tuicc.modules.launcher as launcher
 from tuicc.modules.launcher import (
     _fuzzy_score,
@@ -196,11 +200,114 @@ def test_scan_collects_exec_program_generic_name_and_keywords(tmp_path, monkeypa
     )
     monkeypatch.setattr(launcher, "DESKTOP_DIRS", [str(tmp_path)])
 
-    apps, terms = launcher._scan_desktop_entries()
+    apps, terms, _details = launcher._scan_desktop_entries()
 
     app = ("Files", "env GTK_DEBUG=0 nautilus --new-window", "org.gnome.Nautilus")
     assert apps == [app]
     assert terms[app] == ("nautilus", "File Manager", "folder", "manager", "explore")
+
+
+# ---------- which .desktop entries are offered, and how they're started ----------
+
+def _scan(monkeypatch, *dirs):
+    monkeypatch.setattr(launcher, "DESKTOP_DIRS", [str(d) for d in dirs])
+    return launcher._scan_desktop_entries()
+
+
+def _entry(tmp_path, *lines, filename="app.desktop"):
+    (tmp_path / filename).write_text("\n".join(["[Desktop Entry]", "Name=App", *lines]) + "\n")
+
+
+@pytest.mark.parametrize("line", ["NoDisplay=true", "Hidden=true", "TryExec=not-installed-anywhere"])
+def test_scan_skips_entries_that_are_not_to_be_shown(tmp_path, monkeypatch, line):
+    _entry(tmp_path, "Exec=app", line)
+
+    assert _scan(monkeypatch, tmp_path)[0] == []
+
+
+def test_scan_keeps_an_entry_whose_tryexec_program_is_installed(tmp_path, monkeypatch):
+    _entry(tmp_path, "Exec=app", "TryExec=sh")
+
+    assert _scan(monkeypatch, tmp_path)[0] == [("App", "app", "app")]
+
+
+@pytest.mark.parametrize("exec_line, command", [
+    ("app %U", "app"),
+    ("app --file=%f --new", "app --file= --new"),
+    ("app --ratio 50%%", "app --ratio 50%"),
+    # The quotes would be left open if only the word with the code went.
+    ('sh -c "app --open %u"', "sh -c 'app --open '"),
+])
+def test_scan_takes_the_field_codes_out(tmp_path, monkeypatch, exec_line, command):
+    _entry(tmp_path, f"Exec={exec_line}")
+
+    assert _scan(monkeypatch, tmp_path)[0] == [("App", command, "app")]
+
+
+@pytest.mark.parametrize("exec_line, argv", [
+    # The way Wine writes it: four for one backslash, two before a space.
+    (r"wine C:\\\\Start\\ Menu\\\\App.lnk", ["wine", r"C:\Start Menu\App.lnk"]),
+    # The gist of emacsclient.desktop.
+    (r'''sh -c "if [ -n \\"\\$*\\" ]; then app; fi" sh %F''', ["sh", "-c", 'if [ -n "$*" ]; then app; fi', "sh"]),
+    (r"sh -c 'echo \d'", ["sh", "-c", r"echo \d"]),
+])
+def test_scan_undoes_the_escaping(tmp_path, monkeypatch, exec_line, argv):
+    _entry(tmp_path, f"Exec={exec_line}")
+
+    assert shlex.split(_scan(monkeypatch, tmp_path)[0][0][1]) == argv
+
+
+@pytest.mark.parametrize("exec_line", ['app "half', "%U", ""])
+def test_scan_skips_what_cannot_be_run(tmp_path, monkeypatch, exec_line):
+    # spawn_detached() would raise on it, right in the main loop.
+    _entry(tmp_path, f"Exec={exec_line}")
+
+    assert _scan(monkeypatch, tmp_path)[0] == []
+
+
+def test_scan_does_not_read_on_into_the_entry_s_actions(tmp_path, monkeypatch):
+    _entry(tmp_path, "Exec=app", "", "[Desktop Action new-window]", "Name=New Window", "Exec=app --new", "Terminal=true", "Hidden=true")
+
+    apps, _terms, details = _scan(monkeypatch, tmp_path)
+
+    assert apps == [("App", "app", "app")]
+    assert details == {apps[0]: launcher.AppDetails("app", in_terminal=False)}
+
+
+def test_first_directory_wins_and_can_hide_an_entry(tmp_path, monkeypatch):
+    own, system = tmp_path / "own", tmp_path / "system"
+    own.mkdir()
+    system.mkdir()
+    _entry(system, "Exec=app")
+    _entry(system, "Exec=other", filename="other.desktop")
+    _entry(own, "Exec=app --with-my-options")
+    _entry(own, "Hidden=true", filename="other.desktop")
+
+    assert _scan(monkeypatch, own, system)[0] == [("App", "app --with-my-options", "app")]
+
+
+def test_user_s_own_directory_comes_first():
+    assert launcher.DESKTOP_DIRS[0] == os.path.expanduser("~/.local/share/applications")
+
+
+@pytest.fixture
+def two_apps(tmp_path, monkeypatch):
+    _entry(tmp_path, "Exec=htop", "Terminal=true", filename="htop.desktop")
+    _entry(tmp_path, "Exec=code", "Terminal=false", "StartupWMClass=VSCodium", r"Path=/srv/my\scode", filename="codium.desktop")
+    monkeypatch.setattr(launcher, "DESKTOP_DIRS", [str(tmp_path)])
+    monkeypatch.setattr(launcher, "_apps_cache", None)
+    monkeypatch.setattr(launcher, "_apps_stamp", None)
+    return {app[1]: app for app in launcher.get_apps()}
+
+
+def test_app_details(two_apps):
+    assert launcher.app_details(two_apps["htop"]) == ("htop", True, None)
+    assert launcher.app_details(two_apps["code"]) == ("codium", False, "/srv/my code")
+
+
+def test_window_names(two_apps):
+    assert launcher.window_names(two_apps["code"]) == {"VSCodium", "codium"}
+    assert launcher.window_names(two_apps["htop"]) == {"htop"}
 
 
 # ---------- _get_apps: rescan when DESKTOP_DIRS change ----------

@@ -107,7 +107,7 @@ class ActionContext:
     toast_urgent: bool = False
 
 
-def spawn_detached(cmd, shell_true=False, log_path=None, env=None):
+def spawn_detached(cmd, shell_true=False, log_path=None, env=None, cwd=None):
     """Run cmd (shell string or pre-split argv list) as a detached
     background process that survives tuicc exiting. Shared by every
     spawn site. Returns the spawned pid (exact only for
@@ -125,6 +125,7 @@ def spawn_detached(cmd, shell_true=False, log_path=None, env=None):
     instead of DEVNULL — see CLAUDE/NOTES/known-limitations.md#restore-relaunch-crash.
     env layers over the current environment except _ALWAYS_LIVE_ENV_KEYS
     — see CLAUDE/NOTES/design-decisions.md#spawn-detached-env-layering.
+    cwd that doesn't exist counts as "couldn't be started" too.
     """
     if shell_true:
         popen_cmd = cmd
@@ -156,6 +157,7 @@ def spawn_detached(cmd, shell_true=False, log_path=None, env=None):
             stdin=subprocess.DEVNULL,
             start_new_session=True,
             env=popen_env,
+            cwd=cwd,
         )
     except OSError as e:
         if log_path is not None:
