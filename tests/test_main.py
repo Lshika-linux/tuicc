@@ -968,20 +968,20 @@ def test_handle_launcher_confirm_without_any_terminal_says_what_to_do(monkeypatc
 
 
 @pytest.mark.parametrize("focus_id", ["2", None])
-def test_reset_placement_mode_default_uses_first_existing_group(focus_id):
+def test_placement_mode_is_the_first_existing_group(focus_id):
     provider = _FakeProvider(groups={"2": [{"label": "S1", "container_id": "10"}]})
     launcher = LauncherState()
 
-    main._reset_placement_mode_default(LoopState(focus_id=focus_id), launcher, WMState(focused_region_id="2"), provider)
+    main._update_placement_mode(LoopState(focus_id=focus_id), launcher, WMState(focused_region_id="2"), provider)
 
     assert launcher.placement_mode == "S1"
 
 
-def test_reset_placement_mode_default_falls_back_to_tiled():
+def test_placement_mode_is_tiled_without_groups():
     provider = _FakeProvider()
     launcher = LauncherState(placement_mode="S1")
 
-    main._reset_placement_mode_default(LoopState(focus_id="2"), launcher, WMState(), provider)
+    main._update_placement_mode(LoopState(focus_id="2"), launcher, WMState(), provider)
 
     assert launcher.placement_mode == "tiled"
 
@@ -1025,7 +1025,7 @@ class _Searches:
     KEYS = {"escape": 27, "backspace": 127}
 
     def __init__(self, cfg):
-        self.cfg, self.moves = cfg, main.pending_moves.PendingMovesQueue()
+        self.cfg, self.moves, self.provider = cfg, main.pending_moves.PendingMovesQueue(), _FakeProvider()
         self.loop_state, self.launcher = LoopState(focus_id="1"), LauncherState()
         self.app = SimpleNamespace(wm_config=WmConfigInfo(
             workspace_names=[str(n) for n in range(1, 10)], routing_rules={"discord": "7"},
@@ -1033,8 +1033,10 @@ class _Searches:
 
     def press(self, *keys):
         for key in keys:
-            code = self.KEYS[key] if key in self.KEYS else self.cfg.keybinds[key]
-            main.handle_launcher(code, self.loop_state, self.cfg, WMState(), self.launcher, _FakeProvider(), self.moves, self.app)
+            self.key(self.KEYS[key] if key in self.KEYS else self.cfg.keybinds[key])
+
+    def key(self, code):
+        main.handle_launcher(code, self.loop_state, self.cfg, WMState(), self.launcher, self.provider, self.moves, self.app)
 
     def type(self, name):
         """Instead of what has been typed, or as a new search. Returns
@@ -1042,9 +1044,10 @@ class _Searches:
         if not self.launcher.typing_mode:
             main.launcher_mode.enter_typing_mode(self.launcher, "sidebar:1", "sidebar")
             main._apply_launcher_routing_default(self.launcher, self.app)
+            main._update_placement_mode(self.loop_state, self.launcher, WMState(), self.provider)
         self.press(*["backspace"] * len(self.launcher.search_query))
         for char in name:
-            main.handle_launcher(ord(char), self.loop_state, self.cfg, WMState(), self.launcher, _FakeProvider(), self.moves, self.app)
+            self.key(ord(char))
         return main._launch_target(self.loop_state, self.launcher, WMState())
 
     def end(self, how):
@@ -1115,6 +1118,93 @@ def test_rule_counts_again_in_the_next_search(searches):
     searches.press("down", "confirm")
 
     assert searches.type("discord") == "7"
+
+
+def _groups(labels):
+    """What a provider says about {"1": "S1 T1"}, a stack and tabs on
+    workspace 1."""
+    return {region: [{"label": label, "container_id": label} for label in there.split()] for region, there in labels.items()}
+
+
+@pytest.mark.parametrize("tabs, mode", [(1, "stack_new"), (2, "tab_new"), (3, "floating"), (4, "tiled")])
+@pytest.mark.parametrize("moved_by, target", [("down", "2"), ("a rule", "7")])
+def test_picked_mode_holds_when_the_target_changes(searches, tabs, mode, moved_by, target):
+    # Both have a stack, the default would be to join it.
+    searches.provider = _FakeProvider(_groups({"2": "S1", "7": "S1"}))
+    searches.type("kitty")
+    searches.press(*["tab"] * tabs)
+
+    if moved_by == "down":
+        searches.press("down")
+    else:
+        searches.type("discord")
+    searches.press("confirm")
+
+    assert [(entry["target_region"], entry["mode"]) for entry in searches.moves.entries] == [(target, mode)]
+
+
+def test_picked_group_is_only_for_its_own_workspace(searches):
+    searches.provider = _FakeProvider(_groups({"1": "S1 T1", "3": "S1 T1"}))
+    searches.type("kitty")
+    searches.press("tab")
+    assert searches.launcher.placement_mode == "T1"
+
+    searches.press("down")
+    assert searches.launcher.placement_mode == "tiled"
+    searches.press("down")
+    assert searches.launcher.placement_mode == "S1"  # the default there, not the T1 of workspace 1
+
+    searches.press("up", "up")
+    assert searches.launcher.placement_mode == "T1"
+
+
+def test_picked_group_outlives_a_rule_that_was_only_passed_by(searches):
+    # discord was only the first result for a moment.
+    searches.provider = _FakeProvider(_groups({"1": "S1 T1", "7": "S1 T1"}))
+    searches.type("kitty")
+    searches.press("tab")
+
+    searches.type("discord")
+    assert searches.launcher.placement_mode == "S1"
+
+    searches.type("kitty")
+    assert searches.launcher.placement_mode == "T1"
+
+
+def test_mode_doesn_t_change_by_itself_while_typing(searches):
+    # The stack of the launch before appears once that window is there.
+    searches.type("kitt")
+    searches.provider = _FakeProvider(_groups({"1": "S1"}))
+
+    searches.key(ord("y"))
+
+    assert searches.launcher.placement_mode == "tiled"
+
+
+def test_the_last_picked_mode_counts(searches):
+    searches.provider = _FakeProvider(_groups({"1": "S1 T1", "2": "S1 T1"}))
+    searches.type("kitty")
+    searches.press("tab", "down", "tab")  # T1 on workspace 1, then T1 on workspace 2
+    assert searches.launcher.placement_mode == "T1"
+
+    searches.press("up")
+    assert searches.launcher.placement_mode == "S1"
+
+    searches.press("previous", "down")  # tabbed
+    assert searches.launcher.placement_mode == "tab_new"
+
+
+@pytest.mark.parametrize("how", ["confirm", "escape", "backspace", "summoned again"])
+def test_picked_mode_is_only_for_this_search(searches, how):
+    searches.provider = _FakeProvider(_groups({"1": "S1"}))
+    searches.type("kitty")
+    searches.press("previous")
+    assert searches.launcher.placement_mode == "tab_new"
+    searches.end(how)
+
+    searches.type("kitty")
+
+    assert searches.launcher.placement_mode == "S1"
 
 
 def curses_up():

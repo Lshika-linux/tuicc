@@ -669,21 +669,19 @@ def _placement_groups(loop_state, launcher, state, provider):
     return provider.list_container_groups(target) if target is not None else []
 
 
-def _reset_placement_mode_default(loop_state, launcher, state, provider):
-    """Resets launcher.placement_mode to whatever's natural for the
-    current launch target — its own first existing group if it has one,
-    else "tiled". Called when typing starts and every time the target
-    changes while typing, whether by Up/Down or by a routing rule of a
-    newly selected app: a group label only means something on the
-    workspace it came from, so this is never "sticky" across a region
-    change.
-    """
-    launcher.placement_mode = launcher_mode.default_placement_mode(_placement_groups(loop_state, launcher, state, provider))
+def _update_placement_mode(loop_state, launcher, state, provider):
+    """Works out how a launch to the current target places the window.
+    Runs when typing starts and every time the target changes, whether by
+    Up/Down or by a rule for a newly selected app."""
+    launcher.placement_mode = launcher_mode.chosen_mode(
+        launcher, _launch_target(loop_state, launcher, state), _placement_groups(loop_state, launcher, state, provider),
+    )
 
 
 def _cycle_placement_mode(loop_state, launcher, state, provider, step):
     options = launcher_mode.placement_mode_options(_placement_groups(loop_state, launcher, state, provider))
-    launcher.placement_mode = launcher_mode.cycle_placement_mode(launcher.placement_mode, options, step)
+    launcher.placement_mode = launcher.manual_mode = launcher_mode.cycle_placement_mode(launcher.placement_mode, options, step)
+    launcher.manual_mode_target = _launch_target(loop_state, launcher, state)
 
 
 def _shift_launch_target(loop_state, cfg, state, launcher, provider, app, step):
@@ -703,7 +701,7 @@ def _shift_launch_target(loop_state, cfg, state, launcher, provider, app, step):
         cfg.workspace_mode, cfg.workspace_names,
     )
     launcher.manual_target = loop_state.focus_id = sidebar_mode.shift_workspace_id(current, ids, step)
-    _reset_placement_mode_default(loop_state, launcher, state, provider)
+    _update_placement_mode(loop_state, launcher, state, provider)
 
 
 def _launch(selected, loop_state, cfg, state, launcher, provider, moves):
@@ -783,7 +781,7 @@ def handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app)
     target_before = _launch_target(loop_state, launcher, state)
     _apply_launcher_routing_default(launcher, app)
     if _launch_target(loop_state, launcher, state) != target_before:
-        _reset_placement_mode_default(loop_state, launcher, state, provider)
+        _update_placement_mode(loop_state, launcher, state, provider)
     return True
 
 
@@ -1256,13 +1254,13 @@ def main(stdscr):
             elif cfg.vim_mode and not resize.active and key == cfg.keybinds["insert"]:
                 launcher_mode.enter_typing_mode(launcher, loop_state.selected_id, loop_state.active_module)
                 _apply_launcher_routing_default(launcher, app)
-                _reset_placement_mode_default(loop_state, launcher, state, provider)
+                _update_placement_mode(loop_state, launcher, state, provider)
                 push_mode(loop_state, "launcher")
                 loop_state.active_module = "launcher"
             elif not cfg.vim_mode and not resize.active and 32 <= key <= 126:
                 launcher_mode.enter_typing_mode(launcher, loop_state.selected_id, loop_state.active_module, chr(key))
                 _apply_launcher_routing_default(launcher, app)
-                _reset_placement_mode_default(loop_state, launcher, state, provider)
+                _update_placement_mode(loop_state, launcher, state, provider)
                 push_mode(loop_state, "launcher")
                 loop_state.active_module = "launcher"
             elif key == 27:

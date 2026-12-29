@@ -175,22 +175,31 @@ class Session:
         return match.group(1) if match else None
 
     def launch(self, search: str, workspace: int, mode: str) -> None:
-        """Types a search, picks workspace and mode (one of MODES, or the
-        label of a group that's there, like "S1"), presses Enter. Waits
+        """Types a search, picks workspace and mode, presses Enter. Waits
         for the screen to follow before every next step."""
         if search:
-            self.type(search, pause=0)
-            self.wait_for(lambda: self.shown_search() == search, 5, f"the search {search!r}")
+            self.search(search)
+        self.pick_workspace(workspace)
+        self.pick_mode(mode)
+        self.press("enter", pause=0)
+
+    def search(self, text: str) -> None:
+        self.type(text, pause=0)
+        self.wait_for(lambda: self.shown_search() == text, 5, f"the search {text!r}")
+
+    def pick_workspace(self, workspace: int) -> None:
         target = self.wait_for(self.shown_target, 5, "the launch target")
         self.press(*["down" if workspace > target else "up"] * abs(workspace - target), pause=0)
         self.wait_for(lambda: self.shown_target() == workspace, 5, f"workspace {workspace} as the launch target")
+
+    def pick_mode(self, mode: str) -> None:
+        """One of MODES, or the label of a group that's there, like "S1"."""
         wanted = MODES.get(mode, f"into {mode}")
         selected, offered = self.wait_for(lambda: self.shown_modes()[1] and self.shown_modes(), 5, "the placement modes")
         if wanted not in offered:
             raise Problem(f"mode {wanted!r} isn't offered: {offered}")
         self.press(*["tab"] * ((offered.index(wanted) - offered.index(selected)) % len(offered)), pause=0)
         self.wait_for(lambda: self.shown_modes()[0] == wanted, 5, f"mode {wanted!r} to be selected")
-        self.press("enter", pause=0)
 
     def watch(self, known: set[int], done, seconds: float, settle: float = 1.0) -> tuple[list, float]:
         """Follows the windows that aren't in known until done(them) holds

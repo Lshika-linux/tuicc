@@ -80,7 +80,7 @@ this session; don't invent a different one.
 ### Launching — checked by a script, not by hand
 
 ```bash
-python dev-tools/launcher-live-test/run.py            # sway, about three minutes
+python dev-tools/launcher-live-test/run.py            # sway, about four minutes
 python dev-tools/launcher-live-test/run.py --wm i3
 ```
 
@@ -99,12 +99,14 @@ judges the resulting window tree, see
   after it and whatever rule the app has, and it stays the target for
   the next launch. **A rule in the WM's config** aims only its own app,
   then it's the workspace that was selected before.
-- **The mode is what was picked.** `tiled`: a tile of its own, never in
-  a stack or tabs that were already there. `stacked`/`tabbed`: a new
-  group with nobody else in it. `into S1`: that group, whichever was
-  made last. `floating`: half the workspace, centered, each further one
-  a step down-right. A window the WM floats by itself (a dialog, a
-  `for_window` rule) keeps its size, and `tiled` leaves it floating.
+- **The mode is what was picked**, also when the workspace is picked
+  after it. `tiled`: a tile of its own, never in a stack or tabs that
+  were already there. `stacked`/`tabbed`: a new group with nobody else
+  in it. `into S1`: that group, whichever was made last; it doesn't
+  follow to another workspace. `floating`: half the workspace, centered,
+  each further one a step down-right. A window the WM floats by itself
+  (a dialog, a `for_window` rule) keeps its size, and `tiled` leaves it
+  floating.
 - **Nothing else moves**, on any workspace.
 - **tuicc keeps the focus**, and with `fullscreen_only = true` stays
   fullscreen. What is being typed stays typed.

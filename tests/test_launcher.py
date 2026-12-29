@@ -619,9 +619,7 @@ def test_cycle_placement_mode_wraps_backward_past_the_start():
 
 
 def test_cycle_placement_mode_falls_back_to_first_option_when_current_is_stale():
-    # E.g. the target region changed and "S1" only ever meant something
-    # on the PREVIOUS workspace — main.py resets outright on a region
-    # change anyway, this is just a defensive fallback.
+    # The windows of S1 were closed while typing.
     options = ["tiled", "stack_new", "tab_new", "floating"]
 
     assert cycle_placement_mode("S1", options, 1) == "tiled"

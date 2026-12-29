@@ -316,12 +316,14 @@ class LauncherState:
     # whatever's already on the target workspace), an existing group's
     # own label ("S1"/"T1"/... — Provider.list_container_groups()'s own
     # shape), or "floating". Cycled by Tab/Shift+Tab in main.py's
-    # handle_launcher() (inert during typing otherwise), reset to
-    # default_placement_mode()'s own answer every time the target
-    # region changes (Up/Down, or once right after typing starts) —
-    # never sticky across a workspace change, since a group label only
-    # means something on the workspace it came from.
+    # handle_launcher() (inert during typing otherwise), and set to
+    # chosen_mode()'s answer when typing starts and every time the target
+    # changes.
     placement_mode: str = "tiled"
+    # The mode picked with Tab/Shift+Tab in this search, and the target it
+    # was picked for, see chosen_mode().
+    manual_mode: str | None = None
+    manual_mode_target: str | None = None
 
 
 def selected_app(state: LauncherState):
@@ -394,6 +396,17 @@ def default_placement_mode(groups: list[dict]) -> str:
     behavior, unchanged when nothing's grouped yet).
     """
     return groups[0]["label"] if groups else "tiled"
+
+
+def chosen_mode(state: LauncherState, target, groups: list[dict]) -> str:
+    """How a launch to target places the window: as picked with Tab, else
+    the default for target, whose groups these are. A picked group counts
+    only on its own workspace: "S1" on another one is another stack."""
+    if state.manual_mode in FIXED_PLACEMENT_MODES:
+        return state.manual_mode
+    if state.manual_mode is not None and state.manual_mode_target == target:
+        return state.manual_mode
+    return default_placement_mode(groups)
 
 
 def placement_mode_display(mode: str) -> str:
@@ -487,11 +500,7 @@ def _draw_placement_row(stdscr, row, x, w, mode, options, tab_key_label, theme, 
 def cycle_placement_mode(current: str, options: list[str], step: int) -> str:
     """Moves current by step (+1/-1) through options, wrapping both
     directions. Falls back to options[0] if current isn't in the list
-    at all (e.g. the target region changed and current was a group
-    label — "S1" — that only ever meant something on the PREVIOUS
-    workspace; main.py resets placement_mode outright on a region
-    change anyway, this is just a defensive fallback, never load-
-    bearing in practice) — never raises on an unexpected value.
+    at all: a group ("S1") that was closed while typing.
     """
     if not options:
         return current
@@ -533,8 +542,7 @@ def enter_typing_mode(state: LauncherState, selected_id, active_module, initial_
     state.typing_mode = True
     state.search_query = initial_query
     state.search_selected_index = 0
-    state.manual_target = None
-    state.rule_target = None
+    _forget_choices(state)
 
 
 def exit_typing_mode(state: LauncherState) -> None:
@@ -545,8 +553,13 @@ def exit_typing_mode(state: LauncherState) -> None:
     state.typing_mode = False
     state.search_query = ""
     state.search_selected_index = 0
-    state.manual_target = None
-    state.rule_target = None
+    _forget_choices(state)
+
+
+def _forget_choices(state: LauncherState) -> None:
+    """Where and how to launch is chosen anew in every search."""
+    state.manual_target = state.rule_target = None
+    state.manual_mode = state.manual_mode_target = None
     state.placement_mode = "tiled"
 
 

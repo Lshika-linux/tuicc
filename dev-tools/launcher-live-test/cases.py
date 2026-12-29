@@ -117,6 +117,30 @@ for layout in ("empty", "one", "stack"):
         CASES[f"place/{layout}/second-screen/{mode}"] = Case(partial(place, layout, SECOND_SCREEN_WORKSPACE, mode), screens=2)
 
 
+def mode_first(mode: str, workspaces: tuple[int, ...], session: Session) -> list[str]:
+    """The mode is picked before the workspace and holds. Only a group is
+    left behind with its own workspace: elsewhere it's what tuicc offers
+    there by itself, here the first stack."""
+    known, before = prepare(session, {HOME: "mixed", 3: "stack"})
+    session.search("zzsimple")
+    session.pick_mode(mode)
+    for workspace in workspaces:
+        session.pick_workspace(workspace)
+    session.press("enter", pause=0)
+    if mode not in MODES and workspace != HOME:
+        mode = "S1"
+    group = None if mode in MODES else groups_on(session.workspace(workspace))[mode]
+    new, _ = session.watch(known, bool, 9)
+    if not new:
+        return ["no window came"]
+    return check_window(session, new[0].id, workspace, mode, launched={new[0].id}, group=group, before=before) + check_tuicc(session)
+
+
+for mode in (*MODES, "T1"):
+    CASES[f"place/mode-first/{mode}"] = Case(partial(mode_first, mode, (3,)))
+CASES["place/mode-first/T1-and-back"] = Case(partial(mode_first, "T1", (3, HOME)))
+
+
 # ---------- whatever way the app opens it
 
 def open_app(kind: str, mode: str, session: Session) -> list[str]:
@@ -151,8 +175,7 @@ for kind in ("simple", "other-name", "slow", "in-terminal", "fast-parent", "deta
 
 def check_next_target(session: Session, workspace: int) -> list[str]:
     """Where the next app would go, one that no rule is about."""
-    session.type("zzsimple", pause=0)
-    session.wait_for(lambda: session.shown_search() == "zzsimple", 5, "the next search")
+    session.search("zzsimple")
     target = session.wait_for(session.shown_target, 5, "the launch target")
     return [] if target == workspace else [f"the next launch would go to workspace {target}, not {workspace}"]
 
