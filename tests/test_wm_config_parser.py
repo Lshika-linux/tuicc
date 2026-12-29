@@ -323,7 +323,7 @@ def test_bare_workspace_id_passes_through_an_already_bare_id():
 def test_bare_workspace_id_strips_a_resolved_name():
     # The real bug this exists to fix: loop_state.focus_id (main.py)
     # can already hold a resolved "N:Name" (set from
-    # pending_moves.process()'s own resolved_target_regions), and
+    # pending_moves.process()'s own restored_regions), and
     # Provider.set_floating_geometry()/list_container_groups() both
     # need the bare number to match str(workspace.num) exactly.
     assert bare_workspace_id("8:VIII") == "8"

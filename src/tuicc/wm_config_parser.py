@@ -245,8 +245,8 @@ def bare_workspace_id(region_id: str) -> str:
     returns "8" either way (a bare region_id's own leading number is
     itself, a no-op). Needed because loop_state.focus_id (main.py) is
     NOT always bare like Region.id/a saved entry's target_region are:
-    pending_moves.process() sets it to result.resolved_target_regions[-1]
-    (frame_update.py) once a spawn resolves, which can itself already
+    pending_moves.process() sets it to result.restored_regions[-1]
+    (frame_update.py) once a restore resolves, which can itself already
     be a resolved "N:Name" — found live (real bug report, not
     theoretical): a launcher spawn's `floating`/"into S1" placement
     silently did nothing whenever loop_state.focus_id happened to

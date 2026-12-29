@@ -496,27 +496,29 @@ def test_exit_typing_mode_resets_editable_fields_but_not_saved_selection():
     state = LauncherState(
         typing_mode=True, search_query="fire", search_selected_index=2,
         saved_selected_id="sidebar:1", saved_active_module="sidebar",
-        manual_target_app_id="firefox", pre_routing_focus_id="3",
+        manual_target_app_id="firefox", manual_target="5", pre_routing_focus_id="3", rule_target="7",
     )
 
     exit_typing_mode(state)
 
     assert (state.typing_mode, state.search_query, state.search_selected_index) == (False, "", 0)
     assert (state.saved_selected_id, state.saved_active_module) == ("sidebar:1", "sidebar")
-    assert state.manual_target_app_id is None
+    assert state.manual_target_app_id is state.manual_target is None
     assert state.pre_routing_focus_id is None
+    assert state.rule_target is None
 
 
 def test_enter_typing_mode_resets_a_stale_manual_target_and_snapshot():
     # A leftover value from a previous typing session must never leak
     # into a new one — see LauncherState.manual_target_app_id's/
     # pre_routing_focus_id's own docstrings.
-    state = LauncherState(manual_target_app_id="firefox", pre_routing_focus_id="99")
+    state = LauncherState(manual_target_app_id="firefox", manual_target="5", pre_routing_focus_id="99", rule_target="7")
 
     enter_typing_mode(state, "sidebar:1", "sidebar", "3")
 
-    assert state.manual_target_app_id is None
+    assert state.manual_target_app_id is state.manual_target is None
     assert state.pre_routing_focus_id == "3"
+    assert state.rule_target is None
 
 
 # ---------- resolve_selected ----------

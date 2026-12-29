@@ -650,53 +650,31 @@ def do_apply_toast(loop_state, action_ctx):
 
 
 def _apply_launcher_routing_default(loop_state, launcher, app):
-    """GitHub issue #9's routing-rule follow-on. Forces focus_id to
-    whatever routed_target() says every keystroke, overwriting any
-    stale sticky value it already had — focus_id is sticky app-wide
-    (resolve_selection() only updates it for region items, so it keeps
-    showing the last real workspace pick across unrelated modules), so
-    "only touch it if it's still None" doesn't work: it's essentially
-    never None by the time typing starts.
-
-    Stops for whichever app is CURRENTLY selected once the user
-    presses Up/Down while it's selected (see
-    LauncherState.manual_target_app_id's own docstring) — their own
-    pick wins for that app specifically, not for the rest of this
-    typing session as a whole. Live-found: arrowing away from one app
-    (with no rule, or a rule you don't want right now) must not
-    silently suppress a DIFFERENT app's own rule once the selection
-    moves on to it — typing further, or Left/Right, can change which
-    app is selected without the user ever touching Up/Down again for
-    THAT app.
-
-    When routed_target() comes back None (no rule for the currently
-    selected app, the overwhelmingly common case), focus_id reverts to
-    launcher.pre_routing_focus_id — the real target as it stood right
-    before typing started, not just left alone. Live-found needed
-    twice over: forcing it to None broke the launcher's ordinary "show
-    where this would launch" default entirely (see git history); doing
-    nothing instead left focus_id stuck on an earlier rule's target
-    forever once the selection moved on to an unruled app, even though
-    nothing about the current selection has anything to do with that
-    rule anymore.
+    """Finds the target of the app that is selected now: the workspace
+    picked for it with Up/Down, else the one a rule in the WM's config
+    sends it to, else the one from before the search. Runs after every key
+    that may have selected another app.
     """
     selected = launcher_mode.resolve_selected(launcher)
     app_id_hint = selected[1] if selected else None
     if app_id_hint is not None and app_id_hint == launcher.manual_target_app_id:
-        return
-    routed = launcher_mode.routed_target(launcher, app.wm_config)
-    loop_state.focus_id = routed if routed is not None else launcher.pre_routing_focus_id
+        launcher.rule_target = None
+        loop_state.focus_id = launcher.manual_target
+    else:
+        launcher.rule_target = launcher_mode.routed_target(launcher, app.wm_config)
+        loop_state.focus_id = launcher.pre_routing_focus_id
 
 
-def _launch_target(loop_state, state):
-    """The region the next launch goes to: the one picked in the sidebar,
-    or whichever has focus when none is."""
-    return loop_state.focus_id if loop_state.focus_id is not None else state.focused_region_id
+def _launch_target(loop_state, launcher, state):
+    """The region the next launch goes to: the chosen one, or whichever has
+    the focus when none is."""
+    target = launcher_mode.chosen_target(launcher, loop_state.focus_id)
+    return target if target is not None else state.focused_region_id
 
 
-def _placement_groups(loop_state, state, provider):
+def _placement_groups(loop_state, launcher, state, provider):
     """The stacks/tabs on the launch target that a launch can join."""
-    target = _launch_target(loop_state, state)
+    target = _launch_target(loop_state, launcher, state)
     return provider.list_container_groups(target) if target is not None else []
 
 
@@ -709,18 +687,18 @@ def _reset_placement_mode_default(loop_state, launcher, state, provider):
     workspace it came from, so this is never "sticky" across a region
     change, unlike manual_target_app_id's own per-app persistence.
     """
-    launcher.placement_mode = launcher_mode.default_placement_mode(_placement_groups(loop_state, state, provider))
+    launcher.placement_mode = launcher_mode.default_placement_mode(_placement_groups(loop_state, launcher, state, provider))
 
 
 def _cycle_placement_mode(loop_state, launcher, state, provider, step):
-    options = launcher_mode.placement_mode_options(_placement_groups(loop_state, state, provider))
+    options = launcher_mode.placement_mode_options(_placement_groups(loop_state, launcher, state, provider))
     launcher.placement_mode = launcher_mode.cycle_placement_mode(launcher.placement_mode, options, step)
 
 
 def _shift_launch_target(loop_state, cfg, state, launcher, provider, app, step):
     """Moves the launch target one sidebar slot up/down without leaving
     typing mode."""
-    current = loop_state.focus_id
+    current = launcher_mode.chosen_target(launcher, loop_state.focus_id)
     if current is None and state.focused_region_id is not None:
         # A provider always reports the bare workspace number, while
         # slot_ids() may list "N:Name" — see
@@ -735,6 +713,8 @@ def _shift_launch_target(loop_state, cfg, state, launcher, provider, app, step):
     loop_state.focus_id = sidebar_mode.shift_workspace_id(current, ids, step)
     selected = launcher_mode.resolve_selected(launcher)
     launcher.manual_target_app_id = selected[1] if selected else None
+    launcher.manual_target = loop_state.focus_id
+    launcher.rule_target = None
     _reset_placement_mode_default(loop_state, launcher, state, provider)
 
 
@@ -766,12 +746,12 @@ def _launch(selected, loop_state, cfg, state, launcher, provider, moves):
     if mode not in launcher_mode.FIXED_PLACEMENT_MODES:
         # An existing group, looked up again rather than trusted from
         # when it was picked. If it has closed since, a plain tile it is.
-        groups = _placement_groups(loop_state, state, provider)
+        groups = _placement_groups(loop_state, launcher, state, provider)
         container_id = next((g["container_id"] for g in groups if g["label"] == mode), None)
         if container_id is None:
             mode = "tiled"
     pending_moves.queue_launcher_spawn(
-        moves, _launch_target(loop_state, state), known_ids, process, app_id_hint, time.monotonic(), log_path,
+        moves, _launch_target(loop_state, launcher, state), known_ids, process, app_id_hint, time.monotonic(), log_path,
         name=name, window_names=launcher_mode.window_names(selected), mode=mode, container_id=container_id,
     )
 
@@ -812,9 +792,9 @@ def handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app)
         loop_state.selected_id = launcher.saved_selected_id
         loop_state.active_module = launcher.saved_active_module
         return False
-    target_before = _launch_target(loop_state, state)
+    target_before = _launch_target(loop_state, launcher, state)
     _apply_launcher_routing_default(loop_state, launcher, app)
-    if _launch_target(loop_state, state) != target_before:
+    if _launch_target(loop_state, launcher, state) != target_before:
         _reset_placement_mode_default(loop_state, launcher, state, provider)
     return True
 

@@ -993,7 +993,7 @@ def test_handle_launcher_routing_rule_brings_its_target_s_own_groups(tmp_path, m
 
     main.handle_launcher(ord("f"), loop_state, cfg, WMState(), launcher, provider, main.pending_moves.PendingMovesQueue(), app)
 
-    assert loop_state.focus_id == "2"
+    assert launcher.rule_target == "2"
     assert launcher.placement_mode == "T1"
 
 
@@ -1006,6 +1006,87 @@ def test_apply_launcher_routing_default_falls_back_to_pre_routing_focus_id(tmp_p
     main._apply_launcher_routing_default(loop_state, launcher, app)
 
     assert loop_state.focus_id == "3"  # no routing rule configured (wm_config=None) — reverts to pre-routing target
+
+
+class _Searches:
+    """One search after another, typed with real keys. Workspace 1 is
+    selected at first. A rule in the WM's config sends discord to 7, kitty
+    and thunar have none."""
+
+    KEYS = {"escape": 27, "backspace": 127}
+
+    def __init__(self, cfg):
+        self.cfg, self.moves = cfg, main.pending_moves.PendingMovesQueue()
+        self.loop_state, self.launcher = LoopState(focus_id="1"), LauncherState()
+        self.app = SimpleNamespace(wm_config=WmConfigInfo(
+            workspace_names=[str(n) for n in range(1, 10)], routing_rules={"discord": "7"},
+        ))
+
+    def press(self, *keys):
+        for key in keys:
+            code = self.KEYS[key] if key in self.KEYS else self.cfg.keybinds[key]
+            main.handle_launcher(code, self.loop_state, self.cfg, WMState(), self.launcher, _FakeProvider(), self.moves, self.app)
+
+    def type(self, name):
+        """Instead of what has been typed, or as a new search. Returns
+        where name would be launched."""
+        if not self.launcher.typing_mode:
+            main.launcher_mode.enter_typing_mode(self.launcher, "sidebar:1", "sidebar", self.loop_state.focus_id)
+        self.press(*["backspace"] * len(self.launcher.search_query))
+        for char in name:
+            main.handle_launcher(ord(char), self.loop_state, self.cfg, WMState(), self.launcher, _FakeProvider(), self.moves, self.app)
+        return main._launch_target(self.loop_state, self.launcher, WMState())
+
+    def end(self, how):
+        if how == "summoned again":
+            main.frame_update.reset_ui_state(
+                self.loop_state, ResizeState(), SpawnPickerState(), HelpState(), self.launcher, _FakeAgent(), None)
+        else:
+            self.press(*["backspace"] * len(self.launcher.search_query) if how == "backspace" else [], how)
+        assert not self.launcher.typing_mode
+
+
+@pytest.fixture
+def searches(tmp_path, monkeypatch):
+    monkeypatch.setattr(main.launcher_mode, "_apps_cache", [(name, name, name) for name in ("discord", "kitty", "thunar")])
+    monkeypatch.setattr(main, "spawn_detached", lambda *a, **k: _launched(4242))
+    return _Searches(load_packaged_default_config(tmp_path, monkeypatch))
+
+
+@pytest.mark.parametrize("how", ["confirm", "escape", "backspace", "summoned again"])
+def test_rule_s_target_is_only_for_the_app_it_is_about(searches, how):
+    assert searches.type("discord") == "7"
+    searches.end(how)
+
+    assert [entry["target_region"] for entry in searches.moves.entries] == (["7"] if how == "confirm" else [])
+    assert main._launch_target(searches.loop_state, searches.launcher, WMState()) == "1"  # what the preview shows
+    assert searches.type("kitty") == "1"
+
+
+def test_target_from_before_the_search_is_back_as_soon_as_another_app_is_selected(searches):
+    searches.type("discord")
+
+    assert searches.type("kitty") == "1"
+
+
+@pytest.mark.parametrize("name, picked", [("kitty", "2"), ("discord", "8")])  # one further than without the pick
+@pytest.mark.parametrize("how", ["confirm", "escape"])
+def test_picked_target_stays_for_the_next_launch(searches, name, picked, how):
+    searches.type(name)
+    searches.press("down")
+    searches.end(how)
+
+    assert [entry["target_region"] for entry in searches.moves.entries] == ([picked] if how == "confirm" else [])
+    assert searches.type("thunar") == picked
+
+
+def test_picked_target_is_only_for_the_app_it_was_picked_for(searches):
+    searches.type("kitty")
+    searches.press("down")
+
+    assert searches.type("discord") == "7"
+    assert searches.type("thunar") == "1"
+    assert searches.type("kitty") == "2"
 
 
 def curses_up():

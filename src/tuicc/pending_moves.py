@@ -531,14 +531,15 @@ def _still_pending(entry: dict, state: WMState, now: float, result: "PendingMove
 @dataclass
 class PendingMovesResult:
     """What process() did this frame — see CLAUDE/NOTES/design-decisions.md
-    #pending-moves-process-contract. resolved_target_regions has one item
-    per placed window. failure_messages are ready-made one-line toasts.
+    #pending-moves-process-contract. restored_regions has one item per
+    window of a restored layout. failure_messages are ready-made one-line
+    toasts.
     already_open has (app, workspace name) for a launch that only brought
     up a window the app already had, so no new one is coming; None for a
     name if that window is parked.
     """
     reclaimed_focus: bool = False
-    resolved_target_regions: list = field(default_factory=list)
+    restored_regions: list = field(default_factory=list)
     failure_messages: list = field(default_factory=list)
     already_open: list = field(default_factory=list)
 
@@ -582,6 +583,8 @@ def process(
             region = resolve_workspace_target(entry["target_region"], names)
             _place(entry, window, provider, region, now)
             placed.append((window.id, region))
+            if "mode" not in entry:
+                result.restored_regions.append(region)
         entry["matched_by_name"] = not _comes_from(entry, window)
         queue.claimed_ids.add(window.id)
         entry["windows"].append(window.id)
@@ -590,7 +593,6 @@ def process(
             queue.resolved_tags[entry["tag"]] = window.id
 
     result.reclaimed_focus = _settle_focus(queue, provider, placed, unclear, state.focused_region_id, has_focus, fullscreen_only)
-    result.resolved_target_regions = [region for _, region in placed]
 
     queue.entries = [e for e in queue.entries if _still_pending(e, state, now, result)]
     if not queue.entries:

@@ -613,7 +613,7 @@ def test_window_the_wm_has_placed_itself_is_not_touched(procs, floating):
     result = _frame(queue, provider, _window("1"))
 
     assert provider.asked("move") == provider.asked("float") == []
-    assert result.resolved_target_regions == ["3"]
+    assert result.restored_regions == ["3"]
 
 
 def test_target_is_the_workspace_s_configured_name(procs):
@@ -624,16 +624,18 @@ def test_target_is_the_workspace_s_configured_name(procs):
     result = _frame(queue, provider, _window("1", pid=100), wm_config=WmConfigInfo(workspace_names=["1:I", "8:VIII"]))
 
     assert provider.asked("tile") == [("1", "8:VIII", None)]
-    assert result.resolved_target_regions == ["8:VIII"]
 
 
-def test_every_placed_window_is_reported(procs):
+def test_only_restored_windows_are_reported(procs):
+    # The preview goes where a restore did. A launch says nothing, or the
+    # next one would follow it there.
     provider, queue = _FakeProvider(), _launch(pid=100, target="3")
-    _launch(pid=101, target="4", queue=queue)
+    _restore(app_id="firefox", target="4", queue=queue)
 
-    result = _frame(queue, provider, _window("1", pid=100), _window("2", pid=101), _window("3", pid=500))
+    result = _frame(queue, provider, _window("1", pid=100), _window("2", app_id="firefox", pid=500))
 
-    assert result.resolved_target_regions == ["3", "4"]
+    assert (provider.asked("tile"), provider.asked("move")) == ([("1", "3", None)], [("2", "4")])
+    assert result.restored_regions == ["4"]
 
 
 def test_cascade_floating_rect_shifts_down_and_right_and_starts_over():
@@ -904,7 +906,7 @@ def test_nothing_happens_to_the_focus_while_no_window_comes(procs):
 
     assert provider.calls == []
     assert kept.reclaimed_focus is left.reclaimed_focus is False
-    assert kept.resolved_target_regions == left.resolved_target_regions == []
+    assert kept.restored_regions == left.restored_regions == []
 
 
 # ---------- how long to wait ----------

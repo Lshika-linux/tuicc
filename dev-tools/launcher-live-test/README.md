@@ -4,7 +4,7 @@ Launches apps through the real tuicc in a real sway or i3 and checks
 that each window ends up where it was sent: on the right workspace, as
 a tile of its own, in a stack or tabs of its own, in an existing group,
 or floating in the right spot, with the other windows left alone and
-the focus back on tuicc. 180 cases, three to five minutes on 8 cores.
+the focus back on tuicc. 181 cases, three to five minutes on 8 cores.
 
 ```bash
 python dev-tools/launcher-live-test/run.py                    # everything, on sway

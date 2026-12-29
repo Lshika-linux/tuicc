@@ -149,9 +149,18 @@ for kind in ("simple", "other-name", "slow", "in-terminal", "fast-parent", "deta
         CASES[f"app/{kind}/{mode}"] = Case(partial(open_app, kind, mode))
 
 
+def check_next_target(session: Session, workspace: int) -> list[str]:
+    """Where the next app would go, one that no rule is about."""
+    session.type("zzsimple", pause=0)
+    session.wait_for(lambda: session.shown_search() == "zzsimple", 5, "the next search")
+    target = session.wait_for(session.shown_target, 5, "the launch target")
+    return [] if target == workspace else [f"the next launch would go to workspace {target}, not {workspace}"]
+
+
 def open_routed(workspace: int, session: Session) -> list[str]:
     """An app the WM's own config sends to a workspace: tuicc aims there
-    by itself, and another one picked by hand wins over the rule."""
+    by itself, and another one picked by hand wins over the rule. Only
+    the picked one is still the target afterwards."""
     known, before = prepare(session, {3: "one", ROUTED_WORKSPACE: "one"})
     session.type(apps.APPS["routed"].search)
     session.wait_for(session.shown_target, 5, "the launch target")
@@ -161,7 +170,18 @@ def open_routed(workspace: int, session: Session) -> list[str]:
     new, _ = session.watch(known, lambda new: new and new[0].workspace().num == workspace, 6, settle=1.5)
     if not new:
         return ["no window came"]
-    return check_window(session, new[0].id, workspace, "stacked", launched={new[0].id}, before=before) + check_tuicc(session)
+    wrong = check_window(session, new[0].id, workspace, "stacked", launched={new[0].id}, before=before) + check_tuicc(session)
+    return wrong + check_next_target(session, HOME if workspace == ROUTED_WORKSPACE else workspace)
+
+
+def cancel_routed(session: Session) -> list[str]:
+    """The same app, looked up and then not launched."""
+    prepare(session, {ROUTED_WORKSPACE: "one"})
+    session.type(apps.APPS["routed"].search)
+    session.wait_for(lambda: session.shown_target() == ROUTED_WORKSPACE, 5, "the rule's workspace as the launch target")
+    session.press("escape")
+    session.wait_for(lambda: session.shown_target() is None, 5, "the search to close")
+    return check_next_target(session, HOME)
 
 
 def open_parked(session: Session) -> list[str]:
@@ -199,6 +219,7 @@ def like_the_parked_one(session: Session) -> list[str]:
 
 CASES["app/routed/by-the-rule"] = Case(partial(open_routed, ROUTED_WORKSPACE))
 CASES["app/routed/overridden"] = Case(partial(open_routed, 3))
+CASES["app/routed/cancelled"] = Case(cancel_routed)
 CASES["app/parked/by-the-rule"] = Case(open_parked)
 CASES["app/parked/another-one"] = Case(like_the_parked_one)
 

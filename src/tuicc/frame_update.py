@@ -376,13 +376,14 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
             fullscreen_only=cfg.fullscreen_only, wm_config=wm_config,
         )
         loop_state.expect_focus_reclaim = result.reclaimed_focus
-        if result.resolved_target_regions and (loop_state.focus_id is None or loop_state.focus_id == loop_state.last_focused_region_id):
+        if result.restored_regions and (loop_state.focus_id is None or loop_state.focus_id == loop_state.last_focused_region_id):
             # focus_id (preview.py's own target) never otherwise gets to
-            # follow where a restore/spawn landed. Only auto-follow when
+            # follow where a restore landed. Only auto-follow when
             # nothing was deliberately selected elsewhere — LOAD-BEARING:
             # without this the preview stayed permanently blank after a
-            # session restore.
-            loop_state.focus_id = result.resolved_target_regions[-1]
+            # session restore. Not after a launch: focus_id is where the
+            # next one goes, too.
+            loop_state.focus_id = result.restored_regions[-1]
         if result.already_open:
             app_name, region_name = result.already_open[-1]
             if region_name is None:
@@ -472,14 +473,16 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     # RenderContext already follow.
     launcher_placement_options = []
     if launcher.typing_mode:
-        target_region = loop_state.focus_id if loop_state.focus_id is not None else state.focused_region_id
+        target_region = launcher_mode.chosen_target(launcher, loop_state.focus_id)
+        if target_region is None:
+            target_region = state.focused_region_id
         groups = provider.list_container_groups(target_region) if target_region is not None else []
         launcher_placement_options = launcher_mode.placement_mode_options(groups)
 
     ctx = RenderContext(
         state=state,
         selected_id=loop_state.selected_id,
-        focus_id=loop_state.focus_id,
+        focus_id=launcher_mode.chosen_target(launcher, loop_state.focus_id),
         theme=loop_state.theme_pairs,
         config=cfg,
         pending_confirm=loop_state.pending_confirm,
@@ -531,7 +534,7 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         else:
             loop_state.selected_id = None
         ctx.selected_id = loop_state.selected_id
-        ctx.focus_id = loop_state.focus_id
+        ctx.focus_id = launcher_mode.chosen_target(launcher, loop_state.focus_id)
         ctx.active_module = loop_state.active_module
 
     selected_item = None

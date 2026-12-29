@@ -299,36 +299,22 @@ class LauncherState:
     search_selected_index: int = 0
     saved_selected_id: str | None = None
     saved_active_module: str | None = None
-    # GitHub issue #9's routing-rule follow-on: once the user presses
-    # Up/Down during typing, main.py stops auto-forcing focus_id to
-    # whatever routed_target() says FOR THAT SPECIFIC APP — their own
-    # pick wins whenever this exact app_id stays selected. Scoped to
-    # the app, not the whole typing session: live-found, arrowing away
-    # from one app with no rule (or a rule you don't want right now)
-    # must not silently suppress a DIFFERENT app's own rule once the
-    # selection moves on to it — "spawning somewhere else" is only
-    # ever a deliberate choice about the app you made it for. Until
-    # overridden, every keystroke unconditionally re-forces focus_id
-    # to the routed target (see pre_routing_focus_id below for what
-    # happens when nothing routes), overwriting any stale sticky value
-    # focus_id already had — that stickiness (preview.py showing the
-    # last real workspace pick across unrelated modules) is exactly
-    # why "only touch it if it's still None" doesn't work here; it's
-    # essentially never None by the time typing starts. Reset to None
-    # on both typing-mode boundaries.
+    # Where the launch goes, besides loop_state.focus_id. All four are only
+    # good for this one search.
+    #
+    # The app Up/Down was pressed for, and the workspace picked. The pick
+    # wins over a rule (below), but for that app only: choosing a workspace
+    # for one app must not switch off the rule of another.
     manual_target_app_id: str | None = None
-    # The real launch target as it stood right BEFORE typing started —
-    # snapshotted once by enter_typing_mode(). When the currently
-    # selected app has no routing rule (routed_target() is None),
-    # main.py's _apply_launcher_routing_default() reverts focus_id to
-    # THIS, not just leaves it alone. Live-found needed: a ruled app
-    # (auto-routed to its workspace) selected, then the selection
-    # moves on to an unruled one — without a revert, focus_id stayed
-    # stuck on the earlier rule's target forever, even though nothing
-    # about the current selection has anything to do with it anymore.
-    # Reset to None on both typing-mode boundaries, same as
-    # manual_target_app_id.
+    manual_target: str | None = None
+    # focus_id from before the search, the target of an app with neither a
+    # pick nor a rule.
     pre_routing_focus_id: str | None = None
+    # Where a rule in the WM's config sends the selected app (GitHub issue
+    # #9). Kept apart from focus_id, which is what the user chose and what
+    # stays: written there, one app's rule would send every app launched
+    # later to the same workspace.
+    rule_target: str | None = None
     # The launcher's own placement-mode picker (CLAUDE/NOTES/
     # design-decisions.md#launcher-placement-mode) — "tiled" (default,
     # today's exact behavior), "stack_new"/"tab_new" (group with
@@ -368,10 +354,8 @@ def routed_target(state: LauncherState, wm_config) -> str | None:
     """The workspace a for_window/assign rule (wm_config_parser.py)
     would route the CURRENTLY selected search result's app to, or None
     if nothing's selected or no rule matches its app_id_hint. Pure
-    lookup — main.py's handle_launcher() decides whether/when it's
-    still allowed to apply this to loop_state.focus_id (see
-    LauncherState.manual_target_app_id's own docstring), the same loop-level
-    concern resolve_selected() above already keeps out of this module.
+    lookup: whether the launch goes there is up to main.py, see
+    LauncherState.manual_target_app_id.
     """
     if not wm_config or not wm_config.routing_rules:
         return None
@@ -382,6 +366,13 @@ def routed_target(state: LauncherState, wm_config) -> str | None:
     if app_id_hint is None:
         return None
     return wm_config.routing_rules.get(app_id_hint)
+
+
+def chosen_target(state: LauncherState, focus_id) -> str | None:
+    """Where a launch goes now: where a rule sends the selected app, else
+    focus_id, the workspace the user chose. None stands for the one with
+    the focus."""
+    return state.rule_target if state.rule_target is not None else focus_id
 
 
 # Every placement mode that isn't the label of an existing group.
@@ -553,7 +544,9 @@ def enter_typing_mode(state: LauncherState, selected_id, active_module, focus_id
     state.search_query = initial_query
     state.search_selected_index = 0
     state.manual_target_app_id = None
+    state.manual_target = None
     state.pre_routing_focus_id = focus_id
+    state.rule_target = None
 
 
 def exit_typing_mode(state: LauncherState) -> None:
@@ -565,7 +558,9 @@ def exit_typing_mode(state: LauncherState) -> None:
     state.search_query = ""
     state.search_selected_index = 0
     state.manual_target_app_id = None
+    state.manual_target = None
     state.pre_routing_focus_id = None
+    state.rule_target = None
     state.placement_mode = "tiled"
 
 

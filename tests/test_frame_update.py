@@ -520,6 +520,56 @@ def test_typing_goes_on_when_a_launched_window_steals_the_focus(tmp_path, monkey
     assert loop_state.focus_id == "3"
 
 
+def _two_workspaces(*windows):
+    """The windows and the focus on 1."""
+    return WMState(
+        regions=[Region(id="1", name="1", windows=list(windows), focused=True), Region(id="2", name="2", windows=[])],
+        focused_region_id="1",
+    )
+
+
+def test_launched_window_does_not_take_the_next_launch_along(tmp_path, monkeypatch):
+    # Where it went can be the choice of a rule in the WM's config.
+    provider = _FakeProvider(state=_two_workspaces(_launched_window()), self_focused_value=True)
+    app = _app(tmp_path, monkeypatch, provider=provider)
+    loop_state = LoopState(selected_id="sidebar:1", active_module="sidebar", focus_id="1", last_focused_region_id="1", self_was_focused=True)
+
+    _frame(app, loop_state, moves=_launched(target="2"))
+
+    assert provider.moved == [("7", "2")]
+    assert loop_state.focus_id == "1"
+
+
+@pytest.mark.parametrize("selected, followed_to", [("1", "2"), ("3", "3")])
+def test_preview_follows_a_restored_window_unless_something_else_is_selected(tmp_path, monkeypatch, selected, followed_to):
+    provider = _FakeProvider(state=_two_workspaces(_launched_window()), self_focused_value=True)
+    app = _app(tmp_path, monkeypatch, provider=provider)
+    loop_state = LoopState(selected_id=f"sidebar:{selected}", active_module="sidebar", focus_id=selected, last_focused_region_id="1",
+                           self_was_focused=True)
+    moves = PendingMovesQueue()
+    queue_restore_entry(moves, {"target_region": "2", "app_id": "kitty"}, set(), None, time.monotonic())
+
+    _frame(app, loop_state, moves=moves)
+
+    assert provider.moved == [("7", "2")]
+    assert loop_state.focus_id == followed_to
+
+
+@pytest.mark.parametrize("selected_id", ["sidebar:1", "window:closed"])
+def test_target_of_a_rule_is_shown_while_typing_and_not_selected(tmp_path, monkeypatch, selected_id):
+    provider = _FakeProvider(state=_two_workspaces(), self_focused_value=True)
+    provider.groups_by_region = {"2": [{"label": "S1", "container_id": "10"}]}
+    app = _app(tmp_path, monkeypatch, provider=provider)
+    loop_state = LoopState(mode_stack=["normal", "launcher"], active_module="launcher", selected_id=selected_id, focus_id="1",
+                           last_focused_region_id="1", self_was_focused=True)
+
+    frame = _frame(app, loop_state, launcher=LauncherState(typing_mode=True, search_query="discord", rule_target="2"))
+
+    assert frame.ctx.focus_id == "2"
+    assert "S1" in frame.ctx.launcher_placement_options
+    assert loop_state.focus_id == "1"
+
+
 def test_window_that_opens_in_the_middle_of_a_frame_does_not_keep_the_focus(tmp_path, monkeypatch):
     # A frame asks the WM twice, for its windows and for who has the
     # focus. This one opens and takes it right after the first question.
@@ -879,11 +929,12 @@ def test_connectivity_browsing_stays_in_the_list_when_the_selected_network_goes_
         connectivity_mode.stop_browsing()
 
 
-def test_launcher_placement_options_reflect_live_existing_groups(tmp_path, monkeypatch):
-    provider = _FakeProvider()
+@pytest.mark.parametrize("focus_id", ["2", None])  # None: whichever has the focus
+def test_launcher_placement_options_reflect_live_existing_groups(tmp_path, monkeypatch, focus_id):
+    provider = _FakeProvider(state=WMState(focused_region_id="2"))
     provider.groups_by_region = {"2": [{"label": "S1", "container_id": "10"}]}
     app = _app(tmp_path, monkeypatch, provider=provider)
-    loop_state = LoopState(focus_id="2")
+    loop_state = LoopState(focus_id=focus_id)
     launcher = LauncherState(typing_mode=True, placement_mode="tiled")
 
     frame = _frame(app, loop_state, launcher=launcher)
