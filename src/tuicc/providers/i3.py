@@ -69,11 +69,11 @@ def _unwrap_floating(node):
     return node
 
 
-def _leaf_to_window(leaf, ws_rect, floating, tab_info=None):
-    x = (leaf.rect.x - ws_rect.x) / ws_rect.width
-    y = (leaf.rect.y - ws_rect.y) / ws_rect.height
-    w = leaf.rect.width / ws_rect.width
-    h = leaf.rect.height / ws_rect.height
+def _leaf_to_window(leaf, rect, ws_rect, floating, tab_info=None):
+    x = (rect.x - ws_rect.x) / ws_rect.width
+    y = (rect.y - ws_rect.y) / ws_rect.height
+    w = rect.width / ws_rect.width
+    h = rect.height / ws_rect.height
 
     group_id, group_layout, slot_id, active = tab_info if tab_info else (None, None, None, False)
     return Window(
@@ -184,20 +184,22 @@ def parse_tree(tree) -> WMState:
         # i3's workspace.leaves() includes floating windows as well as
         # tiled ones, unlike sway's. Resolve floating windows first so we
         # can skip them when walking leaves(), avoiding double-counting.
-        floating_leaves = [_unwrap_floating(n) for n in workspace.floating_nodes]
-        floating_ids = {leaf.id for leaf in floating_leaves}
+        floating_leaves = [(_unwrap_floating(n), n.rect) for n in workspace.floating_nodes]
+        floating_ids = {leaf.id for leaf, _ in floating_leaves}
 
         for leaf in workspace.leaves():
             if leaf.id in floating_ids:
                 continue
             if _is_tuicc_self(leaf):
                 continue
-            windows.append(_leaf_to_window(leaf, ws_rect, floating=False, tab_info=tab_info.get(leaf.id)))
+            windows.append(_leaf_to_window(leaf, leaf.rect, ws_rect, floating=False, tab_info=tab_info.get(leaf.id)))
 
-        for leaf in floating_leaves:
+        # The container's rect: i3 brings the window's own up to date only
+        # once its workspace is on a screen.
+        for leaf, rect in floating_leaves:
             if _is_tuicc_self(leaf):
                 continue
-            windows.append(_leaf_to_window(leaf, ws_rect, floating=True, tab_info=tab_info.get(leaf.id)))
+            windows.append(_leaf_to_window(leaf, rect, ws_rect, floating=True, tab_info=tab_info.get(leaf.id)))
 
         regions.append(Region(
             id=str(workspace.num),

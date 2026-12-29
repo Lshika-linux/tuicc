@@ -42,6 +42,17 @@ def test_no_duplicate_windows_between_leaves_and_floating():
         assert len(ids) == len(set(ids)), f"duplicate window id in region {region.id}: {ids}"
 
 
+def test_floating_window_is_where_its_container_is():
+    # As i3 reports a window floated on a workspace that isn't on any
+    # screen: the container is in its new place, the window inside isn't.
+    floating = _floating_leaf(10)
+    floating["rect"] = {"x": 250, "y": 200, "width": 500, "height": 400}
+
+    [window] = parse_tree(_tree_with_windows(floating=[floating])).regions[0].windows
+
+    assert window.rect == (0.25, 0.25, 0.5, 0.5)
+
+
 def test_floating_flag_matches_actual_floating_state():
     state = load_state("i3_tiled")
     windows = {w.id: w for r in state.regions for w in r.windows}
