@@ -18,6 +18,7 @@ four different producer call sites (winrestore.py, power_menu.py,
 quick_actions.py) build it with different key subsets.
 """
 
+import contextlib
 import os
 import shlex
 import subprocess
@@ -149,11 +150,13 @@ def spawn_detached(cmd, shell_true=False, log_path=None, env=None, cwd=None):
             else:
                 popen_env.pop(key, None)
 
+    stdout = stderr = subprocess.DEVNULL
     if log_path is not None:
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        stdout = stderr = open(log_path, "wb")
-    else:
-        stdout = stderr = subprocess.DEVNULL
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            stdout = stderr = open(log_path, "wb")
+        except OSError:
+            log_path = None  # the app matters more than what it prints
 
     try:
         if isinstance(cmd, str) and not shell_true:
@@ -173,8 +176,9 @@ def spawn_detached(cmd, shell_true=False, log_path=None, env=None, cwd=None):
         if log_path is not None:
             # "swaylock: No such file or directory", like a shell says it
             reason = f"{e.filename}: {e.strerror}" if isinstance(e, OSError) and e.filename else str(e)
-            stdout.write(reason.encode(errors="replace"))
-            stdout.close()
+            with contextlib.suppress(OSError):  # a full disk
+                stdout.write(reason.encode(errors="replace"))
+                stdout.close()
         return None
     if log_path is not None:
         stdout.close()

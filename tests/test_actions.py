@@ -7,6 +7,7 @@ import os
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -214,6 +215,28 @@ def test_spawn_detached_a_command_nobody_can_run_is_a_failure_with_a_reason(comm
     log_path = tmp_path / "x.log"
     assert spawn_detached(command, log_path=log_path) is None
     assert log_path.read_text()
+
+
+def _nothing_can_be_written(monkeypatch):
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr("builtins.open", full)
+
+
+@pytest.mark.parametrize("command, starts", [("true", True), ("/nonexistent/path/to/nothing", False)])
+def test_spawn_detached_starts_even_without_a_place_for_its_log(monkeypatch, tmp_path, command, starts):
+    _nothing_can_be_written(monkeypatch)
+
+    process = spawn_detached(command, log_path=tmp_path / "x.log")
+
+    assert (process is not None) == starts
+    if process is not None:
+        assert process.wait() == 0
+
+
+def test_spawn_detached_a_reason_that_does_not_fit_on_the_disk_is_not_fatal():
+    # /dev/full can be opened, and refuses what is written into it.
+    assert spawn_detached("/nonexistent/path/to/nothing", log_path=Path("/dev/full")) is None
 
 
 # ---------- spawn_detached: cwd ----------
