@@ -37,9 +37,10 @@ from tuicc.config import (
     load_theme_preset,
     save_new_theme_preset,
 )
-from tuicc.loop_state import LoopState, push_mode, pop_mode
+from tuicc.loop_state import LoopState, push_mode, pop_mode, show_toast
 from tuicc.wm_config_parser import resolve_workspace_target
 from tuicc.actions import spawn_detached, handle_pending_confirm, dispatch_action
+from tuicc.launch_trace import LAUNCH_ENV
 from tuicc.layout import ModuleBox
 from tuicc.navigation import (
     resolve_selection,
@@ -586,167 +587,127 @@ def _apply_launcher_routing_default(loop_state, launcher, app):
     loop_state.focus_id = routed if routed is not None else launcher.pre_routing_focus_id
 
 
-def _reset_placement_mode_default(loop_state, launcher, provider):
+def _launch_target(loop_state, state):
+    """The region the next launch goes to: the one picked in the sidebar,
+    or whichever has focus when none is."""
+    return loop_state.focus_id if loop_state.focus_id is not None else state.focused_region_id
+
+
+def _placement_groups(loop_state, state, provider):
+    """The stacks/tabs on the launch target that a launch can join."""
+    target = _launch_target(loop_state, state)
+    return provider.list_container_groups(target) if target is not None else []
+
+
+def _reset_placement_mode_default(loop_state, launcher, state, provider):
     """Resets launcher.placement_mode to whatever's natural for the
-    CURRENT target region (loop_state.focus_id) — its own first
-    existing group if it has one, else "tiled". Called once right after
-    typing starts (past _apply_launcher_routing_default(), so a
-    routing-rule redirect is already accounted for — see that
-    function's own docstring for why the target can move right at
-    typing-start) and again every time Up/Down shifts the target region
-    during typing — a group label only ever means something on the
+    current launch target — its own first existing group if it has one,
+    else "tiled". Called when typing starts and every time the target
+    changes while typing, whether by Up/Down or by a routing rule of a
+    newly selected app: a group label only means something on the
     workspace it came from, so this is never "sticky" across a region
     change, unlike manual_target_app_id's own per-app persistence.
     """
-    groups = provider.list_container_groups(loop_state.focus_id) if loop_state.focus_id is not None else []
-    launcher.placement_mode = launcher_mode.default_placement_mode(groups)
+    launcher.placement_mode = launcher_mode.default_placement_mode(_placement_groups(loop_state, state, provider))
 
 
-def handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app, placements):
-    # Tab/Shift+Tab cycle the placement-mode picker (tiled/stack_new/
-    # tab_new/existing-group-labels/floating) — inert during ordinary
-    # typing otherwise (handle_typing_key() below never reacts to
-    # them), so repurposing them here has no collision. Checked before
-    # Up/Down/confirm/handle_typing_key() below, same "claim the keys
-    # this mode actually uses first" shape those already follow.
+def _cycle_placement_mode(loop_state, launcher, state, provider, step):
+    options = launcher_mode.placement_mode_options(_placement_groups(loop_state, state, provider))
+    launcher.placement_mode = launcher_mode.cycle_placement_mode(launcher.placement_mode, options, step)
+
+
+def _shift_launch_target(loop_state, cfg, state, launcher, provider, app, step):
+    """Moves the launch target one sidebar slot up/down without leaving
+    typing mode."""
+    current = loop_state.focus_id
+    if current is None and state.focused_region_id is not None:
+        # A provider always reports the bare workspace number, while
+        # slot_ids() may list "N:Name" — see
+        # wm_config_parser.resolve_workspace_target().
+        current = resolve_workspace_target(
+            state.focused_region_id, app.wm_config.workspace_names if app.wm_config is not None else None,
+        )
+    ids = sidebar_mode.slot_ids(
+        state.regions, app.wm_config, cfg.total_workspaces,
+        cfg.workspace_mode, cfg.workspace_names,
+    )
+    loop_state.focus_id = sidebar_mode.shift_workspace_id(current, ids, step)
+    selected = launcher_mode.resolve_selected(launcher)
+    launcher.manual_target_app_id = selected[1] if selected else None
+    _reset_placement_mode_default(loop_state, launcher, state, provider)
+
+
+def _launch(selected, loop_state, cfg, state, launcher, provider, moves):
+    """Starts the selected app and queues its window for the chosen
+    target and placement (pending_moves.py does the rest)."""
+    name, cmd, app_id_hint = selected
+    known_ids = {w.id for w in state.all_windows()}
+    # A log file for every launch, hence milliseconds. It takes what the
+    # app prints, and launch_trace.py tells this launch's processes by it.
+    log_path = pending_moves.SPAWN_LOG_DIR / f"launcher_{app_id_hint}_{time.time_ns() // 1_000_000}.log"
+    # .desktop Exec= is never shell-interpreted
+    process = spawn_detached(cmd, shell_true=False, log_path=log_path, env={LAUNCH_ENV: log_path.name}, cwd=launcher_mode.app_details(selected).directory)
+    if process is None:
+        # Couldn't even be started: nothing to wait for, so say it now.
+        show_toast(loop_state, f"{name} could not be started — see {log_path.name}", 5.0, urgent=True)
+        return
+    # Called before the spawned window can map and steal
+    # focus/fullscreen — see no_focus_next_window()'s docstring.
+    provider.no_focus_next_window(process.pid)
+    mode, container_id = launcher.placement_mode, None
+    if mode not in launcher_mode.FIXED_PLACEMENT_MODES:
+        # An existing group, looked up again rather than trusted from
+        # when it was picked. If it has closed since, a plain tile it is.
+        groups = _placement_groups(loop_state, state, provider)
+        container_id = next((g["container_id"] for g in groups if g["label"] == mode), None)
+        if container_id is None:
+            mode = "tiled"
+    pending_moves.queue_launcher_spawn(
+        moves, _launch_target(loop_state, state), known_ids, process, app_id_hint, time.monotonic(), log_path,
+        name=name, window_names=launcher_mode.window_names(selected), mode=mode, container_id=container_id,
+    )
+
+
+def handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app):
+    # Tab/Shift+Tab and Up/Down are inert during ordinary typing
+    # (handle_typing_key() never reacts to them), so they steer the
+    # launch instead: how the window is placed, and where. Left/Right
+    # stay with handle_typing_key (they move the selected search
+    # result) — arrow keys never collide with typed chars, including
+    # vim's own j/k (a separate keybind).
     if key == cfg.keybinds["tab"]:
-        groups = provider.list_container_groups(loop_state.focus_id) if loop_state.focus_id is not None else []
-        options = launcher_mode.placement_mode_options(groups)
-        launcher.placement_mode = launcher_mode.cycle_placement_mode(launcher.placement_mode, options, 1)
+        _cycle_placement_mode(loop_state, launcher, state, provider, 1)
         return True
     if key == cfg.keybinds["previous"]:
-        groups = provider.list_container_groups(loop_state.focus_id) if loop_state.focus_id is not None else []
-        options = launcher_mode.placement_mode_options(groups)
-        launcher.placement_mode = launcher_mode.cycle_placement_mode(launcher.placement_mode, options, -1)
+        _cycle_placement_mode(loop_state, launcher, state, provider, -1)
         return True
-    # Up/Down shift the ambient launch target without leaving typing
-    # mode. Left/Right stay with handle_typing_key (they move the
-    # selected search result) — arrow keys never collide with typed
-    # chars, including vim's own j/k (a separate keybind).
     if key == cfg.keybinds["up"]:
-        # state.focused_region_id is always the bare workspace number
-        # (a provider's own contract) — resolved here against wm_config's
-        # own known full name so it's comparable to shift_workspace_id's
-        # own ids list, which can carry a resolved "N:Name" now (see
-        # wm_config_parser.resolve_workspace_target()'s own docstring).
-        resolved_focus = None
-        if state.focused_region_id is not None:
-            resolved_focus = resolve_workspace_target(
-                state.focused_region_id, app.wm_config.workspace_names if app.wm_config is not None else None,
-            )
-        current = loop_state.focus_id if loop_state.focus_id is not None else resolved_focus
-        ids = sidebar_mode.slot_ids(
-            state.regions, app.wm_config, cfg.total_workspaces,
-            cfg.workspace_mode, cfg.workspace_names,
-        )
-        loop_state.focus_id = sidebar_mode.shift_workspace_id(current, ids, -1)
-        selected = launcher_mode.resolve_selected(launcher)
-        launcher.manual_target_app_id = selected[1] if selected else None
-        _reset_placement_mode_default(loop_state, launcher, provider)
+        _shift_launch_target(loop_state, cfg, state, launcher, provider, app, -1)
         return True
     if key == cfg.keybinds["down"]:
-        # state.focused_region_id is always the bare workspace number
-        # (a provider's own contract) — resolved here against wm_config's
-        # own known full name so it's comparable to shift_workspace_id's
-        # own ids list, which can carry a resolved "N:Name" now (see
-        # wm_config_parser.resolve_workspace_target()'s own docstring).
-        resolved_focus = None
-        if state.focused_region_id is not None:
-            resolved_focus = resolve_workspace_target(
-                state.focused_region_id, app.wm_config.workspace_names if app.wm_config is not None else None,
-            )
-        current = loop_state.focus_id if loop_state.focus_id is not None else resolved_focus
-        ids = sidebar_mode.slot_ids(
-            state.regions, app.wm_config, cfg.total_workspaces,
-            cfg.workspace_mode, cfg.workspace_names,
-        )
-        loop_state.focus_id = sidebar_mode.shift_workspace_id(current, ids, 1)
-        selected = launcher_mode.resolve_selected(launcher)
-        launcher.manual_target_app_id = selected[1] if selected else None
-        _reset_placement_mode_default(loop_state, launcher, provider)
+        _shift_launch_target(loop_state, cfg, state, launcher, provider, app, 1)
         return True
     if key == cfg.keybinds["confirm"]:
-        selected = launcher_mode.resolve_selected(launcher)
-        if selected is not None:
-            cmd, app_id_hint = selected
-            known_ids = {w.id for r in state.regions for w in r.windows}
-            # log_path captures stdout+stderr the same way
-            # promote_restore_queue() already does for restore spawns —
-            # gives a fast nonzero-exit failure toast (pending_moves.py's
-            # _quick_exit_failure_message) real output to point at.
-            log_path = pending_moves.SPAWN_LOG_DIR / f"launcher_{app_id_hint or 'unknown'}_{int(time.time())}.log"
-            pid = spawn_detached(cmd, shell_true=False, log_path=log_path)  # .desktop Exec= is never shell-interpreted
-            if pid is None:
-                # spawn_detached() couldn't even start the process at
-                # all (see its own docstring) — nothing to track, show
-                # this now instead of silently queuing a doomed entry
-                # that would only surface 8s later as a misleading
-                # "never opened a window (timed out)".
-                loop_state.resize_message = f"{app_id_hint or 'Command'} could not be started — see {log_path.name}"
-                loop_state.resize_message_until = time.monotonic() + 5.0
-                loop_state.resize_message_urgent = True
-            else:
-                # Called before the spawned window can map and steal
-                # focus/fullscreen — see no_focus_next_window()'s docstring.
-                provider.no_focus_next_window(pid)
-                # Falls back to whatever's actually focused when no sidebar
-                # region is explicitly selected. app_id_hint is only a
-                # fallback — the pid tier is tried first.
-                target_region = loop_state.focus_id if loop_state.focus_id is not None else state.focused_region_id
-                # Placement-mode picker (CLAUDE/NOTES/design-decisions.md
-                # #launcher-placement-mode) — "tiled" needs nothing extra,
-                # the overwhelmingly common case stays exactly as fast as
-                # before this feature existed. Anything else registers a
-                # PendingPlacement, resolved once this spawn's own tag
-                # matches (advance_placements(), frame_update.py). An
-                # existing group's own label is re-checked against a
-                # FRESH list_container_groups() call right here, never
-                # trusted from whenever it was originally picked — if it
-                # vanished since (that group closed), this quietly
-                # degrades to plain tiled placement instead of erroring.
-                tag = None
-                mode = launcher.placement_mode
-                if mode != "tiled":
-                    container_id = None
-                    if mode not in ("stack_new", "tab_new", "floating"):
-                        groups = provider.list_container_groups(target_region) if target_region is not None else []
-                        container_id = next((g["container_id"] for g in groups if g["label"] == mode), None)
-                        if container_id is None:
-                            mode = "tiled"
-                    if mode != "tiled":
-                        tag = f"placement_{pid}"
-                        rect = None
-                        if mode == "floating":
-                            # Cascades each successive floating spawn
-                            # down-and-right instead of stacking them all
-                            # in the same spot — see
-                            # PlacementQueue.floating_index's own
-                            # docstring. Incremented here (registration
-                            # time), not in advance_placements(), so a
-                            # run of confirms in a row each gets a
-                            # distinct offset regardless of match order.
-                            rect = pending_moves.cascade_floating_rect(placements.floating_index)
-                            placements.floating_index += 1
-                        placements.pending[tag] = pending_moves.PendingPlacement(
-                            mode=mode, container_id=container_id, region_id=target_region, rect=rect,
-                        )
-                pending_moves.queue_launcher_spawn(
-                    moves, target_region, known_ids, pid, app_id_hint, time.monotonic(), log_path, tag=tag,
-                )
-            launcher_mode.exit_typing_mode(launcher)
-            loop_state.selected_id = launcher.saved_selected_id
-            loop_state.active_module = launcher.saved_active_module
-            return False
-        # selected is None (no search results): nothing happens,
-        # typing_mode stays True — not an implicit cancel.
-        return True
+        selected = launcher_mode.selected_app(launcher)
+        if selected is None:
+            # No search results: nothing happens, typing_mode stays
+            # True — not an implicit cancel.
+            return True
+        _launch(selected, loop_state, cfg, state, launcher, provider, moves)
+        launcher_mode.exit_typing_mode(launcher)
+        loop_state.selected_id = launcher.saved_selected_id
+        loop_state.active_module = launcher.saved_active_module
+        return False
     if not launcher_mode.handle_typing_key(launcher, key, cfg):
         # Escape, or Backspace on an empty query — same restore as the
         # confirm branch above.
         loop_state.selected_id = launcher.saved_selected_id
         loop_state.active_module = launcher.saved_active_module
         return False
+    target_before = _launch_target(loop_state, state)
     _apply_launcher_routing_default(loop_state, launcher, app)
+    if _launch_target(loop_state, state) != target_before:
+        _reset_placement_mode_default(loop_state, launcher, state, provider)
     return True
 
 
@@ -866,7 +827,6 @@ def main(stdscr):
     launcher = launcher_mode.LauncherState()
     moves = pending_moves.PendingMovesQueue()
     tiled_restore = winrestore.TiledRestoreState()
-    placements = pending_moves.PlacementQueue()
 
     # Keyed by the same names as cfg.keybinds/resize_mode.EditKeyResult's
     # own handoff strings — one vocabulary, not two. Change resize_mode's
@@ -921,7 +881,7 @@ def main(stdscr):
         "connectivity_hidden_ssid": lambda key: handle_connectivity_hidden_ssid(key, loop_state, cfg, status_worker),
         "help": lambda key: handle_help(key, loop_state, cfg, help_state, stdscr, app),
         "help_colors": lambda key: handle_help_colors(key, loop_state, cfg, help_state, stdscr, app),
-        "launcher": lambda key: handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app, placements),
+        "launcher": lambda key: handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app),
         "spawn_picker": lambda key: handle_spawn_picker(key, loop_state, cfg, spawn_picker, resize),
         "resize_editing": lambda key: handle_resize_editing(
             key, loop_state, resize, cfg, direction_keys, boxes, term_width, term_height, HANDOFF_TARGETS
@@ -933,7 +893,7 @@ def main(stdscr):
     # unhandled exception (in practice Ctrl+C, caught at file bottom).
     try:
         while True:
-            frame = frame_update.update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, launcher, moves, tiled_restore, placements)
+            frame = frame_update.update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, launcher, moves, tiled_restore)
             ctx = frame.ctx
             boxes = frame.boxes
             term_width = frame.term_width
@@ -1206,13 +1166,13 @@ def main(stdscr):
             elif cfg.vim_mode and not resize.active and key == cfg.keybinds["insert"]:
                 launcher_mode.enter_typing_mode(launcher, loop_state.selected_id, loop_state.active_module, loop_state.focus_id)
                 _apply_launcher_routing_default(loop_state, launcher, app)
-                _reset_placement_mode_default(loop_state, launcher, provider)
+                _reset_placement_mode_default(loop_state, launcher, state, provider)
                 push_mode(loop_state, "launcher")
                 loop_state.active_module = "launcher"
             elif not cfg.vim_mode and not resize.active and 32 <= key <= 126:
                 launcher_mode.enter_typing_mode(launcher, loop_state.selected_id, loop_state.active_module, loop_state.focus_id, chr(key))
                 _apply_launcher_routing_default(loop_state, launcher, app)
-                _reset_placement_mode_default(loop_state, launcher, provider)
+                _reset_placement_mode_default(loop_state, launcher, state, provider)
                 push_mode(loop_state, "launcher")
                 loop_state.active_module = "launcher"
             elif key == 27:

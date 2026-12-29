@@ -17,15 +17,18 @@ idempotent), and main(stdscr) itself never runs (guarded by
 
 from types import SimpleNamespace
 
+import pytest
+
 import main
 from tuicc.loop_state import LoopState
-from tuicc.model import WMState, Region
+from tuicc.model import WMState, Region, Window
 from tuicc.modules.launcher import LauncherState
 from tuicc.resize_mode import ResizeState, SpawnPickerState
 from tuicc.help_mode import HelpState
 from tuicc.layout import ModuleBox
 from tuicc.actions import ActionContext
 from tuicc.connectivity.model import WifiNetwork, AdapterInfo, BluetoothAdapterInfo
+from tuicc.wm_config_parser import WmConfigInfo
 
 from _fresh_install_helpers import load_packaged_default_config
 
@@ -75,20 +78,12 @@ class _FakeProvider:
     def __init__(self, groups=None):
         self.no_focus_next_window_calls = []
         self._groups = groups or {}
-        self.layout_calls = []
-        self.group_move_calls = []
 
     def no_focus_next_window(self, pid):
         self.no_focus_next_window_calls.append(pid)
 
     def list_container_groups(self, region_id):
         return self._groups.get(region_id, [])
-
-    def set_container_layout(self, window_id, layout):
-        self.layout_calls.append((window_id, layout))
-
-    def move_window_to_group(self, window_id, container_id):
-        self.group_move_calls.append((window_id, container_id))
 
 
 # ==================== single-purpose do_*/handle_* ====================
@@ -477,9 +472,14 @@ def test_handle_connectivity_pairing_escape_rejects():
 
 # ==================== launcher ====================
 
+def _launched(pid):
+    """What spawn_detached() returns for an app that is still running."""
+    return SimpleNamespace(pid=pid, poll=lambda: None, returncode=None)
+
+
 def test_handle_launcher_confirm_spawns_and_queues_a_move(tmp_path, monkeypatch):
     monkeypatch.setattr(main.launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty")])
-    monkeypatch.setattr(main, "spawn_detached", lambda *a, **k: 4242)
+    monkeypatch.setattr(main, "spawn_detached", lambda *a, **k: _launched(4242))
     cfg = SimpleNamespace(keybinds={
         "confirm": ord("\n"), "up": curses_up(), "down": curses_down(),
         "tab": 9, "previous": 353,
@@ -492,7 +492,7 @@ def test_handle_launcher_confirm_spawns_and_queues_a_move(tmp_path, monkeypatch)
     loop_state = LoopState(focus_id="2")
     state = WMState(regions=[Region(id="2", name="2", windows=[])], focused_region_id="2")
 
-    still_claiming = main.handle_launcher(cfg.keybinds["confirm"], loop_state, cfg, state, launcher, provider, moves, app, main.pending_moves.PlacementQueue())
+    still_claiming = main.handle_launcher(cfg.keybinds["confirm"], loop_state, cfg, state, launcher, provider, moves, app)
 
     assert still_claiming is False
     assert len(moves.entries) == 1
@@ -515,14 +515,14 @@ def test_handle_launcher_confirm_when_spawn_fails_shows_a_toast(tmp_path, monkey
     loop_state = LoopState()
     state = WMState()
 
-    main.handle_launcher(cfg.keybinds["confirm"], loop_state, cfg, state, launcher, provider, moves, app, main.pending_moves.PlacementQueue())
+    main.handle_launcher(cfg.keybinds["confirm"], loop_state, cfg, state, launcher, provider, moves, app)
 
     assert moves.entries == []
     assert loop_state.resize_message_urgent is True
 
 
-def _launcher_cfg():
-    return SimpleNamespace(keybinds={
+def _launcher_cfg(launcher_terminal_command=""):
+    return SimpleNamespace(launcher_terminal_command=launcher_terminal_command, keybinds={
         "confirm": ord("\n"), "up": curses_up(), "down": curses_down(),
         "tab": 9, "previous": 353,
     })
@@ -535,7 +535,7 @@ def test_handle_launcher_tab_cycles_placement_mode(tmp_path, monkeypatch):
     loop_state = LoopState(focus_id="2")
 
     still_claiming = main.handle_launcher(
-        cfg.keybinds["tab"], loop_state, cfg, WMState(), launcher, provider, main.pending_moves.PendingMovesQueue(), SimpleNamespace(wm_config=None), main.pending_moves.PlacementQueue(),
+        cfg.keybinds["tab"], loop_state, cfg, WMState(), launcher, provider, main.pending_moves.PendingMovesQueue(), SimpleNamespace(wm_config=None),
     )
 
     assert still_claiming is True
@@ -549,7 +549,7 @@ def test_handle_launcher_shift_tab_cycles_placement_mode_backward(tmp_path, monk
     loop_state = LoopState(focus_id="2")
 
     main.handle_launcher(
-        cfg.keybinds["previous"], loop_state, cfg, WMState(), launcher, provider, main.pending_moves.PendingMovesQueue(), SimpleNamespace(wm_config=None), main.pending_moves.PlacementQueue(),
+        cfg.keybinds["previous"], loop_state, cfg, WMState(), launcher, provider, main.pending_moves.PendingMovesQueue(), SimpleNamespace(wm_config=None),
     )
 
     assert launcher.placement_mode == "floating"  # wraps backward past "tiled"
@@ -562,103 +562,108 @@ def test_handle_launcher_tab_offers_existing_groups(tmp_path, monkeypatch):
     loop_state = LoopState(focus_id="2")
 
     main.handle_launcher(
-        cfg.keybinds["tab"], loop_state, cfg, WMState(), launcher, provider, main.pending_moves.PendingMovesQueue(), SimpleNamespace(wm_config=None), main.pending_moves.PlacementQueue(),
+        cfg.keybinds["tab"], loop_state, cfg, WMState(), launcher, provider, main.pending_moves.PendingMovesQueue(), SimpleNamespace(wm_config=None),
     )
 
     assert launcher.placement_mode == "S1"
 
 
-def test_handle_launcher_confirm_with_stack_new_registers_a_pending_placement(tmp_path, monkeypatch):
-    monkeypatch.setattr(main.launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty")])
-    monkeypatch.setattr(main, "spawn_detached", lambda *a, **k: 4242)
-    cfg = _launcher_cfg()
-    provider = _FakeProvider()
-    moves = main.pending_moves.PendingMovesQueue()
-    placements = main.pending_moves.PlacementQueue()
-    app = SimpleNamespace(wm_config=None)
-    launcher = LauncherState(typing_mode=True, search_query="kitty", search_selected_index=0, placement_mode="stack_new")
-    loop_state = LoopState(focus_id="2")
-    state = WMState(regions=[Region(id="2", name="2", windows=[])], focused_region_id="2")
-
-    main.handle_launcher(cfg.keybinds["confirm"], loop_state, cfg, state, launcher, provider, moves, app, placements)
-
-    assert len(placements.pending) == 1
-    placement = next(iter(placements.pending.values()))
-    assert placement.mode == "stack_new"
-    assert placement.region_id == "2"
-    assert moves.entries[0]["tag"] is not None
+def _open_window(window_id):
+    return Window(id=window_id, app_id="kitty", title="", focused=False, rect=(0, 0, 1, 1))
 
 
-def test_handle_launcher_confirm_with_floating_cascades_successive_spawns(tmp_path, monkeypatch):
-    # Spawning several floating windows back-to-back (without either
-    # resolving first) must not stack them on top of each other — each
-    # confirm registers its own cascaded rect and advances
-    # placements.floating_index, regardless of match order later.
-    monkeypatch.setattr(main.launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty")])
-    pids = iter([100, 101, 102])
-    monkeypatch.setattr(main, "spawn_detached", lambda *a, **k: next(pids))
-    cfg = _launcher_cfg()
-    provider = _FakeProvider()
-    moves = main.pending_moves.PendingMovesQueue()
-    placements = main.pending_moves.PlacementQueue()
-    app = SimpleNamespace(wm_config=None)
-    loop_state = LoopState(focus_id="2")
-    state = WMState(regions=[Region(id="2", name="2", windows=[])], focused_region_id="2")
-
-    for _ in range(3):
-        launcher = LauncherState(typing_mode=True, search_query="kitty", search_selected_index=0, placement_mode="floating")
-        main.handle_launcher(cfg.keybinds["confirm"], loop_state, cfg, state, launcher, provider, moves, app, placements)
-
-    assert placements.floating_index == 3
-    rects = [p.rect for p in placements.pending.values()]
-    assert rects == [main.pending_moves.cascade_floating_rect(i) for i in range(3)]
-    assert len(set(rects)) == 3  # each spawn actually got a distinct offset
+def _confirm_launch(
+    monkeypatch, provider=None, moves=None, app=("kitty", "kitty", "kitty"), pid=4242, placement_mode="tiled", focus_id="2", cfg=None,
+    state=None,
+):
+    """Enter on the only search result. Returns what spawn_detached() was
+    given, the queue and the loop state."""
+    commands = []
+    monkeypatch.setattr(main.launcher_mode, "_apps_cache", [app])
+    monkeypatch.setattr(main, "spawn_detached", lambda cmd, **k: commands.append(cmd) or _launched(pid))
+    cfg = cfg if cfg is not None else _launcher_cfg()
+    moves = moves if moves is not None else main.pending_moves.PendingMovesQueue()
+    launcher = LauncherState(typing_mode=True, search_query=app[0], search_selected_index=0, placement_mode=placement_mode)
+    loop_state = LoopState(focus_id=focus_id)
+    state = state if state is not None else WMState(regions=[Region(id="2", name="2", windows=[])], focused_region_id="2")
+    main.handle_launcher(
+        cfg.keybinds["confirm"], loop_state, cfg, state, launcher, provider if provider is not None else _FakeProvider(), moves,
+        SimpleNamespace(wm_config=None),
+    )
+    return commands, moves, loop_state
 
 
-def test_handle_launcher_confirm_with_stale_group_label_falls_back_to_tiled(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["tiled", "stack_new", "tab_new", "floating"])
+def test_handle_launcher_confirm_queues_the_picked_placement(monkeypatch, mode):
+    _, moves, _ = _confirm_launch(monkeypatch, placement_mode=mode)
+
+    assert moves.entries[0]["mode"] == mode
+    assert moves.entries[0]["container_id"] is None
+
+
+def test_handle_launcher_confirm_queues_the_picked_group(monkeypatch):
+    provider = _FakeProvider(groups={"2": [{"label": "S1", "container_id": "10"}, {"label": "T1", "container_id": "11"}]})
+
+    # Also with nothing picked in the sidebar: the focused workspace's.
+    for focus_id in ("2", None):
+        _, moves, _ = _confirm_launch(monkeypatch, provider, placement_mode="T1", focus_id=focus_id)
+        assert moves.entries[0]["container_id"] == "11"
+
+
+def test_handle_launcher_confirm_with_stale_group_label_falls_back_to_tiled(monkeypatch):
     # The picked group ("S1") no longer exists by confirm time — must
     # quietly degrade to plain tiled placement, not error.
-    monkeypatch.setattr(main.launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty")])
-    monkeypatch.setattr(main, "spawn_detached", lambda *a, **k: 4242)
-    cfg = _launcher_cfg()
-    provider = _FakeProvider(groups={})  # S1 no longer exists
+    _, moves, _ = _confirm_launch(monkeypatch, _FakeProvider(groups={}), placement_mode="S1")
+
+    assert moves.entries[0]["mode"] == "tiled"
+    assert moves.entries[0]["container_id"] is None
+
+
+def test_handle_launcher_confirm_queues_every_name_the_window_may_have(monkeypatch):
+    codium = ("VSCodium", "codium", "VSCodium")
+    monkeypatch.setattr(main.launcher_mode, "_apps_details", {codium: main.launcher_mode.AppDetails("codium")})
+
+    _, moves, _ = _confirm_launch(monkeypatch, app=codium)
+
+    assert moves.entries[0]["window_names"] == {"vscodium", "codium"}
+
+
+def test_handle_launcher_confirm_marks_the_launch_and_starts_it_where_it_wants(monkeypatch):
+    # What launch_trace.py finds the launch's processes by.
+    given = {}
+    kitty = ("kitty", "kitty", "kitty")
+    monkeypatch.setattr(main.launcher_mode, "_apps_cache", [kitty])
+    monkeypatch.setattr(main.launcher_mode, "_apps_details", {kitty: main.launcher_mode.AppDetails("kitty", directory="/srv")})
+    monkeypatch.setattr(main, "spawn_detached", lambda cmd, **k: given.update(k) or _launched(4242))
+    launcher = LauncherState(typing_mode=True, search_query="kitty")
     moves = main.pending_moves.PendingMovesQueue()
-    placements = main.pending_moves.PlacementQueue()
-    app = SimpleNamespace(wm_config=None)
-    launcher = LauncherState(typing_mode=True, search_query="kitty", search_selected_index=0, placement_mode="S1")
-    loop_state = LoopState(focus_id="2")
-    state = WMState(regions=[Region(id="2", name="2", windows=[])], focused_region_id="2")
 
-    main.handle_launcher(cfg.keybinds["confirm"], loop_state, cfg, state, launcher, provider, moves, app, placements)
+    main.handle_launcher(ord("\n"), LoopState(focus_id="2"), _launcher_cfg(), WMState(), launcher, _FakeProvider(), moves, SimpleNamespace(wm_config=None))
 
-    assert placements.pending == {}
-    assert moves.entries[0]["tag"] is None
+    assert given["env"] == {"TUICC_LAUNCH": given["log_path"].name}
+    assert moves.entries[0]["log_path"] == given["log_path"]
+    assert given["cwd"] == "/srv"
 
 
-def test_handle_launcher_confirm_tiled_registers_no_pending_placement(tmp_path, monkeypatch):
-    monkeypatch.setattr(main.launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty")])
-    monkeypatch.setattr(main, "spawn_detached", lambda *a, **k: 4242)
-    cfg = _launcher_cfg()
-    provider = _FakeProvider()
-    moves = main.pending_moves.PendingMovesQueue()
-    placements = main.pending_moves.PlacementQueue()
-    app = SimpleNamespace(wm_config=None)
-    launcher = LauncherState(typing_mode=True, search_query="kitty", search_selected_index=0, placement_mode="tiled")
-    loop_state = LoopState(focus_id="2")
-    state = WMState(regions=[Region(id="2", name="2", windows=[])], focused_region_id="2")
+def test_handle_launcher_confirm_notes_which_windows_were_open(monkeypatch):
+    # The hidden one too, or it would pass for the launched app's window
+    # when it's brought up.
+    state = WMState(
+        regions=[Region(id="2", name="2", windows=[_open_window("1")]), Region(id="3", name="3", windows=[_open_window("2")])],
+        parked=[_open_window("9")],
+    )
 
-    main.handle_launcher(cfg.keybinds["confirm"], loop_state, cfg, state, launcher, provider, moves, app, placements)
+    _, moves, _ = _confirm_launch(monkeypatch, state=state)
 
-    assert placements.pending == {}
-    assert moves.entries[0]["tag"] is None
+    assert moves.entries[0]["known_ids"] == {"1", "2", "9"}
 
 
-def test_reset_placement_mode_default_uses_first_existing_group():
+@pytest.mark.parametrize("focus_id", ["2", None])
+def test_reset_placement_mode_default_uses_first_existing_group(focus_id):
     provider = _FakeProvider(groups={"2": [{"label": "S1", "container_id": "10"}]})
     launcher = LauncherState()
-    loop_state = LoopState(focus_id="2")
 
-    main._reset_placement_mode_default(loop_state, launcher, provider)
+    main._reset_placement_mode_default(LoopState(focus_id=focus_id), launcher, WMState(focused_region_id="2"), provider)
 
     assert launcher.placement_mode == "S1"
 
@@ -666,11 +671,41 @@ def test_reset_placement_mode_default_uses_first_existing_group():
 def test_reset_placement_mode_default_falls_back_to_tiled():
     provider = _FakeProvider()
     launcher = LauncherState(placement_mode="S1")
-    loop_state = LoopState(focus_id="2")
 
-    main._reset_placement_mode_default(loop_state, launcher, provider)
+    main._reset_placement_mode_default(LoopState(focus_id="2"), launcher, WMState(), provider)
 
     assert launcher.placement_mode == "tiled"
+
+
+def test_handle_launcher_down_offers_the_new_target_s_own_groups(tmp_path, monkeypatch):
+    monkeypatch.setattr(main.launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty")])
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    provider = _FakeProvider(groups={"2": [{"label": "S1", "container_id": "10"}]})
+    launcher = LauncherState(typing_mode=True, search_query="kitty")
+    loop_state = LoopState(focus_id="1")
+
+    main.handle_launcher(
+        cfg.keybinds["down"], loop_state, cfg, WMState(), launcher, provider, main.pending_moves.PendingMovesQueue(), SimpleNamespace(wm_config=None),
+    )
+
+    assert loop_state.focus_id == "2"
+    assert launcher.placement_mode == "S1"
+
+
+def test_handle_launcher_routing_rule_brings_its_target_s_own_groups(tmp_path, monkeypatch):
+    # Typing on makes firefox the selected result, and a rule in the WM's
+    # config sends firefox to workspace 2.
+    monkeypatch.setattr(main.launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty"), ("firefox", "firefox", "firefox")])
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    provider = _FakeProvider(groups={"2": [{"label": "T1", "container_id": "11"}]})
+    launcher = LauncherState(typing_mode=True, search_query="", pre_routing_focus_id="1")
+    loop_state = LoopState(focus_id="1")
+    app = SimpleNamespace(wm_config=WmConfigInfo(routing_rules={"firefox": "2"}))
+
+    main.handle_launcher(ord("f"), loop_state, cfg, WMState(), launcher, provider, main.pending_moves.PendingMovesQueue(), app)
+
+    assert loop_state.focus_id == "2"
+    assert launcher.placement_mode == "T1"
 
 
 def test_apply_launcher_routing_default_falls_back_to_pre_routing_focus_id(tmp_path, monkeypatch):

@@ -17,11 +17,11 @@ import time
 from dataclasses import dataclass
 
 from tuicc.context import RenderContext
-from tuicc.loop_state import push_mode, pop_mode
+from tuicc.loop_state import push_mode, pop_mode, show_toast
 from tuicc.layout_engine import compute_boxes
 from tuicc.navigation import tab_order, resolve_selection, module_of_item
 from tuicc.render import collect_nav_items, PREVIEW_RENDERERS
-from tuicc.wm_config_parser import resolve_workspace_target
+from tuicc.wm_config_parser import resolve_workspace_target, workspace_display_label
 from tuicc import procmon, pending_moves, resize_mode, winrestore
 from tuicc.modules import winrestore as winrestore_mode
 from tuicc.modules import media as media_mode
@@ -131,7 +131,7 @@ def reset_ui_state(loop_state, resize, spawn_picker, help_state, launcher, wifi_
     loop_state.active_module = "sidebar"
 
 
-def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, launcher, moves, tiled_restore, placements) -> FrameResult:
+def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, launcher, moves, tiled_restore) -> FrameResult:
     cfg = app.cfg
     control_colors = app.control_colors
     provider = app.provider
@@ -233,7 +233,8 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         or connectivity_mode.is_scan_blink_guaranteed("bluetooth")
     )
     stdscr.timeout(
-        50 if (moves.entries or action_ctx.restore_queue or status_worker.has_pending()
+        50 if (pending_moves.needs_fast_polling(moves, time.monotonic())
+               or action_ctx.restore_queue or status_worker.has_pending()
                or loop_state.resize_message is not None or agent_has_pending
                or scan_blink_guaranteed)
         else int(media_mode.CAVA_REDRAW_SECONDS * 1000) if cava_reader.is_running()
@@ -248,6 +249,10 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
 
     term_height, term_width = stdscr.getmaxyx()
     boxes = compute_boxes(cfg.layout, term_width, term_height)
+    # Before get_state(): a window that opens and takes the focus between
+    # the two then at least shows up in the state. The other way round
+    # tuicc would have lost the focus to nobody (pending_moves.py).
+    self_focused = provider.self_focused()
     state = provider.get_state()
     # state.focused_region_id is always the bare workspace number
     # (providers/sway.py's parse_tree() — a provider's own truthful
@@ -276,20 +281,23 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         windows_this_frame, loop_state.selected_id, loop_state.resolved_pid_cache, provider, cfg.sysmon_visible_slots,
     ))
 
+    # None: this provider can't tell, so go by what tuicc did itself.
+    has_focus = self_focused if self_focused is not None else not loop_state.dismissed
+    # Good for this one frame only: whatever focus change shows up now is
+    # tuicc taking back what a new window took a frame ago.
+    reclaimed_focus = loop_state.expect_focus_reclaim
+    loop_state.expect_focus_reclaim = False
+
     if resolved_focused_region_id is not None and resolved_focused_region_id != loop_state.last_focused_region_id:
         loop_state.origin_region_id = loop_state.last_focused_region_id
         loop_state.last_focused_region_id = resolved_focused_region_id
-        if loop_state.expect_focus_reclaim:
-            # Self-inflicted (tuicc reclaiming its own focus after a
-            # spawn/restore) — skip the reset below, but still update
-            # origin/last_focused_region_id above.
-            loop_state.expect_focus_reclaim = False
-        else:
-            # A real WM-focus transition (dismissed, workspace
-            # switched, resummoned elsewhere) — force a re-sync via the
-            # still_valid recovery block below, or focus_id/selected_id
-            # stay pinned to a stale context and every launcher spawn
-            # keeps targeting it.
+        if has_focus and not reclaimed_focus:
+            # A real WM-focus transition (tuicc moved or summoned to
+            # another workspace) — force a re-sync via the still_valid
+            # recovery block below, or focus_id/selected_id stay pinned
+            # to a stale context and every launcher spawn keeps
+            # targeting it. While something else has the focus there is
+            # nothing to sync with: tuicc getting it back does that.
             loop_state.selected_id = None
 
     # Independent of the transition-detector above, which only fires
@@ -300,8 +308,10 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     # a real resummon directly instead, whether it went through
     # main.py's own do_dismiss() or (also common) an external WM
     # keybind that never touches tuicc's own code at all.
-    self_focused = provider.self_focused()
-    if self_focused and not loop_state.self_was_focused:
+    # Not when tuicc has merely taken its focus back from a window it
+    # launched: the user never left, and may be typing the next search.
+    had_focus = loop_state.self_was_focused if self_focused is not None else has_focus
+    if self_focused and not loop_state.self_was_focused and not reclaimed_focus:
         reset_ui_state(loop_state, resize, spawn_picker, help_state, launcher, wifi_agent, bluez_agent)
     loop_state.self_was_focused = bool(self_focused)
 
@@ -326,33 +336,34 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     )
 
     if action_ctx.restore_queue:
-        known_ids = {w.id for r in state.regions for w in r.windows}
+        known_ids = {w.id for w in state.all_windows()}
         spawn_failure = pending_moves.promote_restore_queue(
             moves, provider, action_ctx.restore_queue, known_ids, time.monotonic(),
             desktop_apps=launcher_mode.get_apps(),
         )
         if spawn_failure is not None:
-            loop_state.resize_message = spawn_failure
-            loop_state.resize_message_until = time.monotonic() + 5.0
-            loop_state.resize_message_urgent = True
+            show_toast(loop_state, spawn_failure, 5.0, urgent=True)
 
     if moves.entries:
-        current_windows = [w for r in state.regions for w in r.windows]
         result = pending_moves.process(
-            moves, provider, current_windows, loop_state.dismissed, time.monotonic(), cfg.fullscreen_only,
-            own_region_id=loop_state.last_focused_region_id, wm_config=wm_config,
+            moves, provider, state, time.monotonic(), has_focus, had_focus,
+            fullscreen_only=cfg.fullscreen_only, wm_config=wm_config,
         )
-        if result.reclaimed_focus:
-            loop_state.expect_focus_reclaim = True
+        loop_state.expect_focus_reclaim = result.reclaimed_focus
         if result.resolved_target_regions and (loop_state.focus_id is None or loop_state.focus_id == loop_state.last_focused_region_id):
-            # expect_focus_reclaim suppresses the real-transition reset
-            # while a restore/spawn is resolving, so focus_id
-            # (preview.py's own target) never otherwise gets to follow
-            # where it landed. Only auto-follow when nothing was
-            # deliberately selected elsewhere — LOAD-BEARING: without
-            # this the preview stayed permanently blank after a session
-            # restore.
+            # focus_id (preview.py's own target) never otherwise gets to
+            # follow where a restore/spawn landed. Only auto-follow when
+            # nothing was deliberately selected elsewhere — LOAD-BEARING:
+            # without this the preview stayed permanently blank after a
+            # session restore.
             loop_state.focus_id = result.resolved_target_regions[-1]
+        if result.already_open:
+            app_name, region_name = result.already_open[-1]
+            if region_name is None:
+                where = "but hidden"
+            else:
+                where = f"on {region_name if cfg.show_workspace_number else workspace_display_label(region_name)}"
+            show_toast(loop_state, f"{app_name} is already open {where}", 3.0)
         if result.failure_messages:
             # Single-line toast, one at a time — a rare same-frame
             # multi-failure round silently keeps only the last, matching
@@ -361,17 +372,7 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
             # thing too). Longer than the routine 3.0s save/preset
             # toasts (loop_state.py's own doc comment) since a failure
             # is more important to actually notice.
-            loop_state.resize_message = result.failure_messages[-1]
-            loop_state.resize_message_until = time.monotonic() + 5.0
-            loop_state.resize_message_urgent = True
-
-    # Launcher placement-mode picker (CLAUDE/NOTES/design-decisions.md
-    # #launcher-placement-mode) — cheap no-op whenever nothing's
-    # pending. Runs right after process() above so a tag resolved this
-    # very frame gets acted on the same frame, not one frame later —
-    # unlike the tree-builder's tag consumption, there's no ordering
-    # invariant here that needs the extra lag.
-    pending_moves.advance_placements(placements, moves, provider)
+            show_toast(loop_state, result.failure_messages[-1], 5.0, urgent=True)
 
     # A two-level module's expanded state may only be left via Escape
     # or picking an action, never silently by navigating elsewhere —

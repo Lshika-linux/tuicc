@@ -216,7 +216,7 @@ def test_run_state_command_stops_immediately_if_status_matches_nothing(monkeypat
 
 # ---------- _run_detached_detecting_quick_failure ----------
 # Real subprocess spawns (true/false/sleep, via a real shell) rather
-# than mocking spawn_detached/os.waitpid — process lifecycle timing is
+# than mocking spawn_detached — process lifecycle timing is
 # exactly what's under test here, so a real child process is the more
 # trustworthy choice, not excessive. window_seconds is kept tiny so
 # these stay fast.
@@ -253,24 +253,17 @@ def test_output_temp_file_is_not_left_behind(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_survives_child_process_error_from_waitpid(monkeypatch):
-    # Something else reaping the child first (a container's own init,
-    # a subreaper misconfiguration) makes os.waitpid raise
-    # ChildProcessError — must be treated as "can't tell", not crash
-    # the whole toggle. os.getpid() is a real, deterministic way to
-    # trigger this for real (a process is never its own child — same
-    # trick test_pending_moves.py's own _check_quick_exit tests use),
-    # not a mocked exception.
-    monkeypatch.setattr(control, "spawn_detached", lambda *a, **k: os.getpid())
-    control._run_detached_detecting_quick_failure("true", shell_true=True, window_seconds=0.2)
+def test_survives_a_child_somebody_else_has_reaped(monkeypatch):
+    # A container's own init, a subreaper misconfiguration: there's no
+    # telling how it ended, which must not crash the toggle.
+    process = subprocess.Popen(["false"])
+    os.waitpid(process.pid, 0)
+    monkeypatch.setattr(control, "spawn_detached", lambda *a, **k: process)
+    control._run_detached_detecting_quick_failure("false", shell_true=True, window_seconds=0.2)
 
 
-def test_none_pid_from_spawn_detached_raises_runtimeerror_not_typeerror(monkeypatch):
-    # spawn_detached() returns None when subprocess.Popen() itself
-    # raised (see its own docstring) — os.waitpid(None, ...) would
-    # raise TypeError if this weren't checked first, a regression this
-    # function's own documented "raises RuntimeError" contract must not
-    # let slip through as some other, uglier exception instead.
+def test_command_that_could_not_be_started_raises_runtimeerror(monkeypatch):
+    # spawn_detached() returns None then, see its own docstring.
     monkeypatch.setattr(control, "spawn_detached", lambda *a, **k: None)
     with pytest.raises(RuntimeError):
         control._run_detached_detecting_quick_failure("true", shell_true=True, window_seconds=0.2)

@@ -14,6 +14,7 @@ pending_moves.PendingMovesQueue — main.py still owns *when* to read or
 write each field.
 """
 
+import time
 from dataclasses import dataclass, field
 
 
@@ -56,10 +57,9 @@ class LoopState:
     # site for the full reasoning).
     last_focused_region_id: str | None = None
     origin_region_id: str | None = None
-    # True for one frame after pending_moves.process() calls
-    # provider.focus_self() — a self-inflicted transition, not the user
-    # going elsewhere; suppresses the selection reset that would
-    # otherwise follow.
+    # True for the one frame after tuicc has taken the focus back from a
+    # window it launched: neither the user going elsewhere nor being
+    # summoned again, so whatever is selected or being typed stays.
     expect_focus_reclaim: bool = False
     # window_id -> pid (i3 only — sway's Window.pid is already populated).
     resolved_pid_cache: dict = field(default_factory=dict)
@@ -123,3 +123,11 @@ def pop_mode(loop_state: LoopState) -> None:
     """
     if loop_state.mode_stack[-1] != "normal":
         loop_state.mode_stack.pop()
+
+
+def show_toast(loop_state: LoopState, message: str, seconds: float, urgent: bool = False) -> None:
+    """One line at the top of the screen for a while; a newer one
+    replaces it. See resize_message's own comment for what urgent is."""
+    loop_state.resize_message = message
+    loop_state.resize_message_until = time.monotonic() + seconds
+    loop_state.resize_message_urgent = urgent

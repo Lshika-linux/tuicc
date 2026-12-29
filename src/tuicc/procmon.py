@@ -101,11 +101,10 @@ class _ProcSample:
     stime: int  # ticks, this process's own (not children's) kernel-mode time
 
 
-def _read_stat_line(pid: int, proc_path: str = PROC_PATH) -> _ProcSample | None:
-    """One process's own /proc/<pid>/stat fields — None if the process
-    exited between the /proc listdir and this read (a normal race on a
-    live system, not a real I/O failure; see scan_all_processes()'s own
-    docstring for why that distinction matters here).
+def read_stat_fields(pid: int, proc_path: str = PROC_PATH) -> list[str] | None:
+    """/proc/<pid>/stat from field 3 (state) on, so proc(5)'s field N is
+    at index N - 3. None if the process is gone (a normal race on a live
+    system, not a real I/O failure).
 
     comm (field 2) is parenthesized and may itself contain spaces/
     parens ("(some (weird) name)") — found documented in proc(5); the
@@ -120,9 +119,16 @@ def _read_stat_line(pid: int, proc_path: str = PROC_PATH) -> _ProcSample | None:
     rparen = line.rfind(")")
     if rparen == -1:
         return None
-    fields = line[rparen + 2:].split()
-    # fields[0] here is stat's field 3 (state); field 4 (ppid) is
-    # fields[1], field 14/15 (utime/stime) are fields[11]/fields[12].
+    return line[rparen + 2:].split()
+
+
+def _read_stat_line(pid: int, proc_path: str = PROC_PATH) -> _ProcSample | None:
+    """One process's own stat fields, None if it exited between the
+    /proc listdir and this read (see scan_all_processes()'s docstring)."""
+    fields = read_stat_fields(pid, proc_path)
+    if fields is None:
+        return None
+    # field 4 (ppid), 14/15 (utime/stime)
     try:
         ppid = int(fields[1])
         utime = int(fields[11])

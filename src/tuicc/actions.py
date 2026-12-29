@@ -110,9 +110,9 @@ class ActionContext:
 def spawn_detached(cmd, shell_true=False, log_path=None, env=None, cwd=None):
     """Run cmd (shell string or pre-split argv list) as a detached
     background process that survives tuicc exiting. Shared by every
-    spawn site. Returns the spawned pid (exact only for
-    shell_true=False), or None if the process couldn't even be started
-    at all (subprocess.Popen() itself raising OSError — a missing/
+    spawn site. Returns its subprocess.Popen (the pid is the command's
+    own only for shell_true=False), or None if the process couldn't even
+    be started at all (subprocess.Popen() itself raising OSError — a missing/
     unreadable executable, a permission error, or anything else in that
     family) rather than letting that exception propagate: found live,
     a session-restore entry whose saved cmdline pointed at a path that
@@ -126,6 +126,10 @@ def spawn_detached(cmd, shell_true=False, log_path=None, env=None, cwd=None):
     env layers over the current environment except _ALWAYS_LIVE_ENV_KEYS
     — see CLAUDE/NOTES/design-decisions.md#spawn-detached-env-layering.
     cwd that doesn't exist counts as "couldn't be started" too.
+
+    Whoever wants to know how the process ends has to hold on to the
+    Popen: Python collects one that nobody holds itself, exit code and
+    all, as soon as any thread starts the next subprocess.
     """
     if shell_true:
         popen_cmd = cmd
@@ -166,7 +170,7 @@ def spawn_detached(cmd, shell_true=False, log_path=None, env=None, cwd=None):
         return None
     if log_path is not None:
         stdout.close()
-    return process.pid
+    return process
 
 
 def _handle_region(ctx, item, cfg):

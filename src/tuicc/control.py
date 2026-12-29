@@ -17,7 +17,6 @@ and bluez.py): a real failure (missing binary, timeout) must propagate
 to status_worker.StatusWorker's poll wrapper, not vanish silently.
 """
 
-import os
 import shlex
 import subprocess
 import tempfile
@@ -100,37 +99,20 @@ def _run_detached_detecting_quick_failure(
     Raises RuntimeError (with captured stdout+stderr) on a nonzero exit
     within the window. Output goes to an unlinked temp file, not
     subprocess.PIPE, so a long-runner can't block on a full pipe.
-
-    os.waitpid() is expected to always find this exact child — this
-    process is its real, direct parent — but ChildProcessError (no
-    such child) is still caught rather than left to crash the whole
-    toggle: something else reaping it first (a container's own init
-    aggressively reaping children, a subreaper misconfiguration) isn't
-    this function's job to prevent, only to survive. Same tolerance
-    pending_moves.py's own _check_quick_exit() already applies to the
-    identical os.waitpid(pid, os.WNOHANG) pattern there — treated as
-    "can't tell", same as the command still running past the window.
     """
     with tempfile.NamedTemporaryFile(delete=False) as output_file:
         output_path = Path(output_file.name)
     try:
-        pid = spawn_detached(command, shell_true, log_path=output_path)
-        if pid is None:
-            # spawn_detached() itself couldn't start the process at all
-            # (see its own docstring) — os.waitpid(None, ...) below
-            # would raise TypeError, not the RuntimeError this function
-            # already promises on a failure. Same captured-output
+        process = spawn_detached(command, shell_true, log_path=output_path)
+        if process is None:
+            # Couldn't be started at all. Same captured-output
             # convention as the nonzero-exit branch below.
             output_text = output_path.read_text(errors="replace").strip()
             raise RuntimeError(output_text or f"{command!r} could not be started")
         deadline = time.monotonic() + window_seconds
         while time.monotonic() < deadline:
-            try:
-                finished_pid, status = os.waitpid(pid, os.WNOHANG)
-            except ChildProcessError:
-                return
-            if finished_pid == pid:
-                returncode = os.waitstatus_to_exitcode(status)
+            returncode = process.poll()
+            if returncode is not None:
                 if returncode != 0:
                     output_text = output_path.read_text(errors="replace").strip()
                     raise RuntimeError(output_text or f"{command!r} exited with code {returncode}")

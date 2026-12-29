@@ -11,10 +11,12 @@ D-Bus request, ...), not every branch.
 """
 
 import json
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from i3ipc import Con
 
 from tuicc.frame_update import reset_ui_state, update_frame
@@ -25,13 +27,13 @@ from tuicc.modules import sysmon as sysmon_mode
 from tuicc.modules.launcher import LauncherState
 from tuicc.resize_mode import ResizeState, SpawnPickerState, enter_edit_mode
 from tuicc.help_mode import HelpState
-from tuicc.model import WMState, Region
+from tuicc.model import WMState, Region, Window
 from tuicc.actions import ActionContext
 from tuicc.app_setup import AppContext
 from tuicc.procmon import PidFeed
 from tuicc.providers.sway import parse_tree
 from tuicc import pending_moves, winrestore
-from tuicc.pending_moves import PendingMovesQueue, PlacementQueue, MOVE_TIMEOUT_SECONDS
+from tuicc.pending_moves import PendingMovesQueue, queue_launcher_spawn, queue_restore_entry, FAST_POLL_SECONDS, MOVE_TIMEOUT_SECONDS
 from tuicc.winrestore import TiledRestoreState
 from tuicc.wm_config_parser import WmConfigInfo
 from tuicc.connectivity.model import WifiNetwork
@@ -242,6 +244,10 @@ class _FakeProvider:
     def move_window_to_region(self, window_id, region_id):
         self.moved.append((window_id, region_id))
 
+    def place_tiled(self, window_id, region_id, new_group=None):
+        self.moved.append((window_id, region_id))
+        return None
+
     def set_floating_geometry(self, window_id, region_id, rect):
         self.floated.append((window_id, region_id, rect))
 
@@ -345,16 +351,15 @@ def _app(tmp_path, monkeypatch, provider=None, status=None, wifi_agent=None, blu
     )
 
 
-def _frame(app, loop_state, moves=None, resize=None, spawn_picker=None, help_state=None, launcher=None, tiled_restore=None, placements=None):
+def _frame(app, loop_state, moves=None, resize=None, spawn_picker=None, help_state=None, launcher=None, tiled_restore=None, stdscr=None):
     return update_frame(
-        FakeStdscr(), app, loop_state,
+        stdscr if stdscr is not None else FakeStdscr(), app, loop_state,
         resize if resize is not None else ResizeState(),
         spawn_picker if spawn_picker is not None else SpawnPickerState(),
         help_state if help_state is not None else HelpState(),
         launcher if launcher is not None else LauncherState(),
         moves if moves is not None else PendingMovesQueue(),
         tiled_restore if tiled_restore is not None else TiledRestoreState(),
-        placements if placements is not None else PlacementQueue(),
     )
 
 
@@ -386,19 +391,54 @@ def test_focused_region_transition_resets_and_updates_tracking(tmp_path, monkeyp
     assert loop_state.last_focused_region_id == "2"
 
 
-def test_expect_focus_reclaim_suppresses_the_transition_reset(tmp_path, monkeypatch):
+def test_tuicc_coming_to_another_workspace_selects_that_workspace(tmp_path, monkeypatch):
     state = WMState(regions=[Region(id="2", name="2", windows=[], focused=True)], focused_region_id="2")
-    provider = _FakeProvider(state=state)
-    app = _app(tmp_path, monkeypatch, provider=provider)
-    # "sidebar:2" is a genuinely valid selection this frame (matches the
-    # focused region) — chosen so the unrelated stale-selection recovery
-    # block can't accidentally make this test pass for the wrong reason.
-    loop_state = LoopState(selected_id="sidebar:2", last_focused_region_id="1", expect_focus_reclaim=True)
+    app = _app(tmp_path, monkeypatch, provider=_FakeProvider(state=state, self_focused_value=True))
+    loop_state = LoopState(selected_id="sidebar:1", active_module="sidebar", focus_id="1", last_focused_region_id="1", self_was_focused=True)
 
     _frame(app, loop_state)
 
-    assert loop_state.expect_focus_reclaim is False  # consumed
-    assert loop_state.last_focused_region_id == "2"  # still tracked, even though self-inflicted
+    assert loop_state.focus_id == "2"
+
+
+def test_taking_the_focus_back_does_not_touch_the_selection(tmp_path, monkeypatch):
+    # A launched window took the focus and with it the focused workspace.
+    # tuicc has just taken both back.
+    state = WMState(regions=[Region(id="2", name="2", windows=[], focused=True)], focused_region_id="2")
+    app = _app(tmp_path, monkeypatch, provider=_FakeProvider(state=state, self_focused_value=True))
+    loop_state = LoopState(selected_id="sidebar:5", active_module="sidebar", focus_id="5", last_focused_region_id="1", expect_focus_reclaim=True)
+
+    _frame(app, loop_state)
+
+    assert loop_state.focus_id == "5"
+    assert loop_state.last_focused_region_id == "2"  # still tracked
+
+
+def test_focus_moving_on_elsewhere_does_not_touch_the_selection(tmp_path, monkeypatch):
+    # Nothing to sync with yet: when tuicc gets the focus back, it does.
+    state = WMState(regions=[Region(id="2", name="2", windows=[], focused=True)], focused_region_id="2")
+    app = _app(tmp_path, monkeypatch, provider=_FakeProvider(state=state, self_focused_value=False))
+    loop_state = LoopState(selected_id="sidebar:5", active_module="sidebar", focus_id="5", last_focused_region_id="1")
+
+    _frame(app, loop_state)
+
+    assert loop_state.focus_id == "5"
+
+
+def test_expected_focus_change_that_never_shows_up_is_forgotten(tmp_path, monkeypatch):
+    # It would otherwise swallow the next real one: tuicc summoned on
+    # another workspace much later, with the old one still selected.
+    state = WMState(regions=[Region(id="1", name="1", windows=[], focused=True)], focused_region_id="1")
+    provider = _FakeProvider(state=state, self_focused_value=True)
+    app = _app(tmp_path, monkeypatch, provider=provider)
+    loop_state = LoopState(selected_id="sidebar:1", active_module="sidebar", focus_id="1", last_focused_region_id="1", self_was_focused=True,
+                           expect_focus_reclaim=True)
+    _frame(app, loop_state)
+
+    provider.state = WMState(regions=[Region(id="2", name="2", windows=[], focused=True)], focused_region_id="2")
+    _frame(app, loop_state)
+
+    assert loop_state.focus_id == "2"
 
 
 def test_self_focused_transition_triggers_reset_ui_state(tmp_path, monkeypatch):
@@ -422,19 +462,140 @@ def test_self_focused_staying_true_does_not_retrigger_reset(tmp_path, monkeypatc
     assert loop_state.mode_stack == ["normal", "help"]  # untouched — reset_ui_state was not called
 
 
+def _running(pid):
+    """What spawn_detached() returns for a process that doesn't exit."""
+    return SimpleNamespace(pid=pid, poll=lambda: None, returncode=None)
+
+
+def _launched(target="2", app_id="kitty", name=None, seconds_ago=0.0):
+    """One launch in the queue, "started" as this very test process: a
+    pid that is sure to exist and to keep running."""
+    moves = PendingMovesQueue()
+    queue_launcher_spawn(moves, target, set(), _running(os.getpid()), app_id, time.monotonic() - seconds_ago, name=name)
+    return moves
+
+
+def _launched_window(focused=False):
+    return Window(id="7", app_id="kitty", title="", focused=focused, rect=(0, 0, 1, 1), pid=os.getpid())
+
+
+def test_typing_goes_on_when_a_launched_window_steals_the_focus(tmp_path, monkeypatch):
+    # The next app is being typed while the first one's window opens.
+    # Frame 1: it has the focus, tuicc takes it back. Frame 2: tuicc has
+    # it again, which must not count as being summoned.
+    region = Region(id="1", name="1", windows=[_launched_window(focused=True)], focused=True)
+    provider = _FakeProvider(state=WMState(regions=[region], focused_region_id="1"), self_focused_value=False)
+    app = _app(tmp_path, monkeypatch, provider=provider)
+    loop_state = LoopState(mode_stack=["normal", "launcher"], active_module="launcher", focus_id="3",
+                           last_focused_region_id="1", self_was_focused=True)
+    launcher = LauncherState(typing_mode=True, search_query="fire")
+    moves = _launched()
+
+    _frame(app, loop_state, moves=moves, launcher=launcher)
+    assert provider.focus_self_calls == 1
+    region.windows[0].focused = False
+    provider.self_focused_value = True
+    _frame(app, loop_state, moves=moves, launcher=launcher)
+
+    assert loop_state.mode_stack == ["normal", "launcher"]
+    assert launcher.search_query == "fire"
+    assert loop_state.focus_id == "3"
+
+
+def test_window_that_opens_in_the_middle_of_a_frame_does_not_keep_the_focus(tmp_path, monkeypatch):
+    # A frame asks the WM twice, for its windows and for who has the
+    # focus. This one opens and takes it right after the first question.
+    windows = []
+
+    class Provider(_FakeProvider):
+        def _and_then_it_opens(self, answer):
+            if not windows:
+                windows.append(_launched_window(focused=True))
+                self.self_focused_value = False
+            return answer
+
+        def self_focused(self):
+            return self._and_then_it_opens(self.self_focused_value)
+
+        def get_state(self):
+            region = Region(id="1", name="1", windows=list(windows), focused=True)
+            return self._and_then_it_opens(WMState(regions=[region], focused_region_id="1"))
+
+    provider = Provider(self_focused_value=True)
+    app = _app(tmp_path, monkeypatch, provider=provider)
+    loop_state, moves = LoopState(last_focused_region_id="1", self_was_focused=True), _launched()
+
+    _frame(app, loop_state, moves=moves)
+    _frame(app, loop_state, moves=moves)
+
+    assert provider.moved == [("7", "2")]
+    assert provider.focus_self_calls == 1
+
+
+def test_hidden_tuicc_stays_hidden_when_a_launched_window_opens(tmp_path, monkeypatch):
+    # Focusing a window in the scratchpad brings it back.
+    region = Region(id="1", name="1", windows=[_launched_window()], focused=True)
+    provider = _FakeProvider(state=WMState(regions=[region], focused_region_id="1"), self_focused_value=False)
+    app = _app(tmp_path, monkeypatch, provider=provider)
+
+    _frame(app, LoopState(self_was_focused=False, last_focused_region_id="1"), moves=_launched())
+
+    assert provider.moved == [("7", "2")]
+    assert provider.focus_self_calls == 0
+
+
+def test_provider_that_cannot_tell_who_has_the_focus_goes_by_dismissed(tmp_path, monkeypatch):
+    for dismissed, expected in ((False, 1), (True, 0)):
+        region = Region(id="1", name="1", windows=[_launched_window()], focused=True)
+        provider = _FakeProvider(state=WMState(regions=[region], focused_region_id="1"), self_focused_value=None)
+        app = _app(tmp_path, monkeypatch, provider=provider)
+
+        _frame(app, LoopState(dismissed=dismissed, last_focused_region_id="1"), moves=_launched())
+
+        assert provider.focus_self_calls == expected
+
+
+def test_only_a_recent_launch_makes_the_loop_poll_fast(tmp_path, monkeypatch):
+    # A scan started by some other test makes it poll fast for a while too.
+    monkeypatch.setattr(connectivity_mode, "is_scan_blink_guaranteed", lambda section: False)
+    app = _app(tmp_path, monkeypatch)
+    recent, slow = FakeStdscr(), FakeStdscr()
+
+    _frame(app, LoopState(), moves=_launched(), stdscr=recent)
+    _frame(app, LoopState(), moves=_launched(seconds_ago=FAST_POLL_SECONDS + 1), stdscr=slow)
+
+    assert recent.timeout_calls == [50]
+    assert slow.timeout_calls[0] > 50
+
+
 def test_timed_out_pending_move_sets_a_failure_toast(tmp_path, monkeypatch):
     app = _app(tmp_path, monkeypatch)
     loop_state = LoopState()
-    moves = PendingMovesQueue(entries=[{
-        "known_ids": set(), "target_region": "2",
-        "started_at": time.monotonic() - MOVE_TIMEOUT_SECONDS - 1,
-        "pid": 999999, "app_id": "obsidian", "root_pid": 999999, "known_pids": {999999},
-    }])
+    moves = PendingMovesQueue()
+    queue_restore_entry(moves, {"target_region": "2", "app_id": "obsidian"}, set(), None, time.monotonic() - MOVE_TIMEOUT_SECONDS - 1)
 
     _frame(app, loop_state, moves=moves)
 
-    assert loop_state.resize_message is not None
+    assert loop_state.resize_message == "obsidian never opened a window (timed out)"
+    assert loop_state.resize_message_urgent is True
     assert moves.entries == []
+
+
+@pytest.mark.parametrize("region, show_number, shown", [
+    ("3:III", True, "on 3:III"),
+    ("3:III", False, "on III"),  # the way the sidebar names it
+    (None, True, "but hidden"),
+])
+def test_app_that_was_open_already_is_pointed_to(tmp_path, monkeypatch, region, show_number, shown):
+    monkeypatch.setattr(pending_moves, "process", lambda *a, **k: pending_moves.PendingMovesResult(already_open=[("Spotify", region)]))
+    app = _app(tmp_path, monkeypatch)
+    app.cfg.show_workspace_number = show_number
+    loop_state = LoopState()
+
+    _frame(app, loop_state, moves=_launched())
+
+    assert loop_state.resize_message == f"Spotify is already open {shown}"
+    assert loop_state.resize_message_urgent is False
 
 
 def test_restore_queue_spawn_failure_sets_a_failure_toast(tmp_path, monkeypatch):
@@ -471,7 +632,7 @@ def test_pending_layout_regions_drains_into_restore_queue_and_spawns(tmp_path, m
     # needed, see test_pending_layout_regions_tiled_region_waits_before_
     # advancing below for the sequential-with-a-tree case.
     monkeypatch.setattr(pending_moves, "resolve_launch_argv", lambda app_id, desktop_apps: ["kitty"])
-    monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: 4242)
+    monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: _running(4242))
     provider = _FakeProvider()
     action_ctx = ActionContext(
         provider=provider, status=_FakeStatusWorker(),
@@ -499,7 +660,7 @@ def test_pending_layout_regions_tiled_region_waits_before_advancing(tmp_path, mo
     # unmatched by not advancing current_windows past known_ids — see
     # WMState() below).
     monkeypatch.setattr(pending_moves, "resolve_launch_argv", lambda app_id, desktop_apps: ["kitty"])
-    monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: 4242)
+    monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: _running(4242))
     provider = _FakeProvider()
     tree = {"type": "window", "app_id": "kitty"}  # trivial (single-window) — flat "tiled" phase, no TreeBuildState
     action_ctx = ActionContext(

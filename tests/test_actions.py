@@ -124,10 +124,10 @@ def test_spawn_detached_defaults_to_shell_false(monkeypatch):
     assert kwargs["shell"] is False
 
 
-def test_spawn_detached_returns_the_process_pid(monkeypatch):
+def test_spawn_detached_returns_the_process(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", _fake_popen([], pid=1234))
 
-    assert spawn_detached("kitty") == 1234
+    assert spawn_detached("kitty").pid == 1234
 
 
 def test_spawn_detached_accepts_a_presplit_list_unchanged(monkeypatch):
@@ -207,7 +207,7 @@ def test_spawn_detached_writes_the_exception_into_log_path_on_failure(monkeypatc
 def test_spawn_detached_starts_in_the_given_directory(tmp_path):
     log_path = tmp_path / "out.log"
 
-    os.waitpid(spawn_detached(["pwd", "-P"], log_path=log_path, cwd=str(tmp_path)), 0)
+    spawn_detached(["pwd", "-P"], log_path=log_path, cwd=str(tmp_path)).wait()
 
     assert log_path.read_text().strip() == os.path.realpath(tmp_path)
 
