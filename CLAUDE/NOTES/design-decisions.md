@@ -722,7 +722,17 @@ This one check covers all three real cases: a dead tuicc's leftover mark (P no l
 
 **Measured in a headless sway (full tuicc, isolated HOME and system D-Bus):** GET_TREE ~50/s visible and hidden → ~1/s (the safety refresh). Event-to-refresh latency 4–69 ms (new window, kill, scratchpad hide/show). tuicc CPU while hidden 13.2% → 3.4%; visible unchanged (~13%, cava redraw while audio plays).
 
-**Open:** a resummon's first redraw can wait up to the 300 ms idle timeout (the tree itself is re-read within ~70 ms, but the loop is asleep in `getch`). `StatusWorker.pause()`/`resume()` (VISION.md R3 hibernation) are still not wired: pausing also stalls queued actions and leaves data stale until the next poll after resume, a design call, not a mechanical change.
+**Open:** a resummon's first redraw can wait up to the 300 ms idle timeout (the tree itself is re-read within ~70 ms, but the loop is asleep in `getch`).
 
 **Checked on i3 4.25 and swayfx 0.6.1:** all 180 cases of `dev-tools/launcher-live-test` pass with it (2026-12-29).
+
+## A hidden tuicc polls rarely {#hidden-polls-rarely}
+
+**Why:** tuicc spends most of the day in the scratchpad, and there it kept asking everything as often as in front of the user: brightness and volume every second or faster, every toggle, sensors, the journal. On a T480 with two `pgrep` toggles the programs it started took 23 % of a core around the clock (2026-12-29), more than tuicc itself once it stopped reading the tree every frame.
+
+**What:** `update_frame()` calls `status_worker.pause()` while tuicc is in the scratchpad (`self_focused()` is False and it is on no workspace; "can't tell" counts as visible) and `resume()` otherwise. Paused means every domain is polled at most every `PAUSED_POLL_SECONDS`, not never: the first thing seen on a summon would otherwise be hours old. Actions run as always, and a domain that has just been acted on is polled at once, as before. `resume()` makes everything due immediately, and frames follow each other quickly for `CATCH_UP_SECONDS` so each value shows as soon as it is there. The visualizer stops too. A `PushDomain` isn't paused: waiting for events costs nothing, and one that came meanwhile would be missed.
+
+**Measured (headless sway, packaged config, hidden):** tuicc and its programs 13.8 % of a core before, 4.1 % now. With a player playing and eight windows open 16.5 % before, 5.7 % now (43 % before the event-driven tree). A toggle that changed meanwhile showed 0.9 s after the summon.
+
+**Needs actions off the polling thread:** otherwise one queued while hidden would wait for the slower loop.
 

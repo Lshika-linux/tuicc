@@ -19,7 +19,7 @@ import time
 
 import pytest
 
-from tuicc.status_worker import StatusWorker, Domain
+from tuicc.status_worker import StatusWorker, Domain, PAUSED_POLL_SECONDS
 
 
 def _domain(name, poll=None, actions=None, poll_interval=None):
@@ -553,31 +553,91 @@ def test_acting_on_a_domain_forces_an_immediate_repoll_regardless_of_its_own_int
 
 # ---------- pause/resume ----------
 
-def test_paused_worker_does_not_poll():
-    # Asserting an absence — nothing to _wait_until for — so this is
-    # the one bounded sleep left: a couple of the worker's own internal
-    # 0.2s loop ticks worth of runway, long enough that a paused
-    # worker's bug would show up reliably, short enough not to matter.
-    worker = StatusWorker([_domain("wifi", poll=lambda: ["net1"])], poll_interval=0)
+def _counted_polls():
+    polls = []
+    return polls, lambda: polls.append(1) or len(polls)
+
+
+def test_paused_worker_polls_once_and_then_leaves_it():
+    # Started hidden, there has to be something to show on the first
+    # summon; an interval of 0 would otherwise be polled on every turn.
+    polls, poll = _counted_polls()
+    worker = StatusWorker([_domain("wifi", poll=poll)], poll_interval=0)
     worker.pause()
     worker.start()
     try:
-        time.sleep(0.5)
-        assert worker.get("wifi") is None
+        _wait_until(lambda: worker.get("wifi") == 1)
+        worker._wake.set()  # another turn of the loop, not a second later
+        time.sleep(0.2)
+        assert len(polls) == 1
     finally:
         worker.stop()
 
 
-def test_resumed_worker_polls_again():
-    worker = StatusWorker([_domain("wifi", poll=lambda: ["net1"])], poll_interval=0)
+def test_paused_worker_still_polls_now_and_then(monkeypatch):
+    monkeypatch.setattr("tuicc.status_worker.PAUSED_POLL_SECONDS", 0.05)
+    polls, poll = _counted_polls()
+    worker = StatusWorker([_domain("wifi", poll=poll)], poll_interval=0)
     worker.pause()
     worker.start()
     try:
-        time.sleep(0.3)
-        assert worker.get("wifi") is None
-        worker.resume()
-        _wait_until(lambda: worker.get("wifi") is not None)
-        assert worker.get("wifi") == ["net1"]
+        _wait_until(lambda: len(polls) == 1)
+        time.sleep(0.1)
+        worker._wake.set()
+        _wait_until(lambda: len(polls) == 2)
+        assert len(polls) == 2
+    finally:
+        worker.stop()
+
+
+def test_a_domain_polled_more_rarely_than_that_stays_so():
+    worker = StatusWorker([], poll_interval=5)
+    assert worker._interval(_domain("a", poll_interval=900), paused=True) == 900
+    assert worker._interval(_domain("a", poll_interval=1), paused=True) == PAUSED_POLL_SECONDS
+    assert worker._interval(_domain("a"), paused=True) == PAUSED_POLL_SECONDS
+    assert worker._interval(_domain("a"), paused=False) == 5
+
+
+def test_resume_polls_everything_at_once():
+    polls, poll = _counted_polls()
+    worker = StatusWorker([_domain("wifi", poll=poll)], poll_interval=999)
+    worker.pause()
+    worker.start()
+    try:
+        _wait_until(lambda: len(polls) == 1)
+        started = time.monotonic()
+        assert worker.resume() is True
+        _wait_until(lambda: len(polls) == 2)
+        assert len(polls) == 2
+        assert time.monotonic() - started < 0.5  # a paused loop turns once a second
+    finally:
+        worker.stop()
+
+
+def test_resume_says_whether_it_was_paused():
+    # Called every frame: only the first one after a pause is news.
+    worker = StatusWorker([_domain("wifi")])
+    assert worker.resume() is False
+    worker.pause()
+    worker.pause()
+    assert worker.resume() is True
+    assert worker.resume() is False
+
+
+def test_action_runs_while_paused():
+    done = []
+    polls, poll = _counted_polls()
+    worker = StatusWorker(
+        [_domain("wifi", poll=poll, actions={"connect": done.append})], poll_interval=999,
+    )
+    worker.pause()
+    worker.start()
+    try:
+        _wait_until(lambda: len(polls) == 1)
+        worker.request_action("wifi", "connect", "Home")
+        _wait_until(lambda: len(polls) == 2)
+        assert done == ["Home"]
+        assert len(polls) == 2  # and what came of it is known
     finally:
         worker.stop()
 

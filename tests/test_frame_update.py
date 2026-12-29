@@ -37,6 +37,7 @@ from tuicc.pending_moves import PendingMovesQueue, queue_launcher_spawn, queue_r
 from tuicc.winrestore import TiledRestoreState
 from tuicc.wm_config_parser import WmConfigInfo
 from tuicc.connectivity.model import WifiNetwork
+from tuicc.media.model import Player
 
 from _curses_stub import FakeStdscr
 from _fresh_install_helpers import load_packaged_default_config, _AllDomainsExceptWeather
@@ -276,6 +277,7 @@ class _FakeStatusWorker:
         self._pending = pending or set()  # {(domain, key), ...}
         self._action_errors = action_errors or {}
         self.failures = []
+        self.paused = False
 
     def set(self, name, value):
         self._snapshots[name] = value
@@ -297,6 +299,13 @@ class _FakeStatusWorker:
 
     def has_pending(self):
         return bool(self._pending)
+
+    def pause(self):
+        self.paused = True
+
+    def resume(self):
+        was_paused, self.paused = self.paused, False
+        return was_paused
 
     def take_failures(self):
         failures, self.failures = self.failures, []
@@ -885,3 +894,56 @@ def test_cava_cadence_only_while_tuicc_has_focus(tmp_path, monkeypatch):
 
     assert focused.timeout_calls[-1] == 33
     assert hidden.timeout_calls[-1] == 300
+
+
+# ---------- hidden in the scratchpad ----------
+
+def _playing_app(tmp_path, monkeypatch):
+    playing = Player(
+        bus_name="org.mpris.MediaPlayer2.mpv", identity="mpv", desktop_entry="mpv", playback_status="Playing",
+        title="Title", artist="Artist", album="", url="",
+        can_go_next=True, can_go_previous=True, can_pause=True, can_play=True,
+    )
+    status = _FakeStatusWorker(snapshots={"media": [playing]})
+    return _app(tmp_path, monkeypatch, status=status), status
+
+
+def test_hidden_tuicc_polls_rarely_and_stops_the_visualizer(tmp_path, monkeypatch):
+    app, status = _playing_app(tmp_path, monkeypatch)
+    app.tree_refresh = _watching_refresh(WMState(self_region_id="1"), self_focused=True)
+    _frame(app, LoopState(self_was_focused=True))
+    assert status.paused is False
+    assert app.cava_reader.running is True
+
+    app.tree_refresh = _watching_refresh(WMState(self_region_id=None), self_focused=False)
+    _frame(app, LoopState())
+    assert status.paused is True
+    assert app.cava_reader.running is False
+
+
+@pytest.mark.parametrize("self_region_id, self_focused", [
+    ("1", False),   # on a workspace, something else has the focus
+    (None, None),   # can't tell where it is
+])
+def test_tuicc_that_may_be_seen_keeps_polling(tmp_path, monkeypatch, self_region_id, self_focused):
+    app, status = _playing_app(tmp_path, monkeypatch)
+    app.tree_refresh = _watching_refresh(WMState(self_region_id=self_region_id), self_focused=self_focused)
+    _frame(app, LoopState())
+    assert status.paused is False
+    assert app.cava_reader.running is True
+
+
+def test_a_summoned_tuicc_shows_each_new_value_as_it_comes(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    app.status_worker.pause()
+    app.tree_refresh = _watching_refresh(WMState(self_region_id="1"), self_focused=True)
+    loop_state = LoopState(self_was_focused=True)
+    stdscr = FakeStdscr()
+
+    _frame(app, loop_state, stdscr=stdscr)
+    assert app.status_worker.paused is False
+    assert stdscr.timeout_calls[-1] == 50
+
+    loop_state.catching_up_until = time.monotonic() - 0.01
+    _frame(app, loop_state, stdscr=stdscr)
+    assert stdscr.timeout_calls[-1] == 300

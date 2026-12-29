@@ -30,6 +30,11 @@ from tuicc.modules import connectivity as connectivity_mode
 from tuicc.modules import launcher as launcher_mode
 
 
+# How long frames follow each other quickly after a summon: each value
+# polled anew then shows as soon as it is there.
+CATCH_UP_SECONDS = 1.0
+
+
 def _resolve_visible_pids(windows, selected_id, resolved_pid_cache, provider, visible_slots):
     """Fills in `pid` for any procmon.WindowInfo currently missing one
     (i3 has no native pid on its IPC tree — see providers/base.py's
@@ -143,6 +148,24 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     action_ctx = app.action_ctx
     wm_config = app.wm_config
 
+    # Not a fresh GET_TREE every frame: app.tree_refresh re-reads the
+    # tree only after the WM reported a change (see tree_refresh.py).
+    # While a launch or a restore is under way, though, one frame is
+    # compared with the next (pending_moves.py), so each gets its own.
+    now = time.monotonic()
+    if moves.entries or action_ctx.restore_queue or loop_state.expect_focus_reclaim or app.tree_refresh.due(now):
+        app.tree_refresh.refresh(provider, now)
+    state, self_focused = app.tree_refresh.state, app.tree_refresh.self_focused
+
+    # In the scratchpad nobody sees anything, and that is where tuicc
+    # spends most of the day: everything is polled rarely then, and what
+    # is out of date is caught up on when it is shown again.
+    hidden = self_focused is False and state.self_region_id is None
+    if hidden:
+        status_worker.pause()
+    elif status_worker.resume():
+        loop_state.catching_up_until = now + CATCH_UP_SECONDS
+
     # Drives a faster redraw cadence below — the idle 1000ms cadence
     # alone would turn the marquee's smooth 1-char slide into a visible
     # jump.
@@ -153,7 +176,7 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     media_module_present = any(b.name == "media" for b in cfg.layout.boxes)
     media_players = status_worker.get("media") or []
     any_playing = any(p.playback_status == "Playing" for p in media_players)
-    if media_module_present and any_playing:
+    if media_module_present and any_playing and not hidden:
         cava_reader.start()
     else:
         cava_reader.stop()
@@ -239,12 +262,12 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     # in the scratchpad (or behind another window) nobody sees cava or
     # the marquee move, and redrawing 30x a second there was most of
     # tuicc's idle CPU. None (can't tell) counts as visible.
-    animating = app.tree_refresh.self_focused is not False
+    animating = self_focused is not False
     stdscr.timeout(
         50 if (pending_moves.needs_fast_polling(moves, time.monotonic())
                or action_ctx.restore_queue or status_worker.has_pending()
                or loop_state.resize_message is not None or agent_has_pending
-               or scan_blink_guaranteed)
+               or scan_blink_guaranteed or now < loop_state.catching_up_until)
         else int(media_mode.CAVA_REDRAW_SECONDS * 1000) if animating and cava_reader.is_running()
         else int(media_mode.MARQUEE_STEP_SECONDS * 1000) if animating and marquee_active
         # 300, not 1000: draw() reruns unconditionally every frame
@@ -257,14 +280,6 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
 
     term_height, term_width = stdscr.getmaxyx()
     boxes = compute_boxes(cfg.layout, term_width, term_height)
-    # Not a fresh GET_TREE every frame: app.tree_refresh re-reads the
-    # tree only after the WM reported a change (see tree_refresh.py).
-    # While a launch or a restore is under way, though, one frame is
-    # compared with the next (pending_moves.py), so each gets its own.
-    now = time.monotonic()
-    if moves.entries or action_ctx.restore_queue or loop_state.expect_focus_reclaim or app.tree_refresh.due(now):
-        app.tree_refresh.refresh(provider, now)
-    state, self_focused = app.tree_refresh.state, app.tree_refresh.self_focused
     # state.focused_region_id is always the bare workspace number
     # (providers/sway.py's parse_tree() — a provider's own truthful
     # contract, unchanged) — resolved here, once, against wm_config's

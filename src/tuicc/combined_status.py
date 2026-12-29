@@ -72,13 +72,13 @@ class CombinedStatus:
         self._pull.stop()
         self._push.stop()
 
+    # A domain that waits for events costs nothing while tuicc is hidden,
+    # and would miss the ones it isn't told about: only polling pauses.
     def pause(self):
         self._pull.pause()
-        self._push.pause()
 
-    def resume(self):
-        self._pull.resume()
-        self._push.resume()
+    def resume(self) -> bool:
+        return self._pull.resume()
 
     def get(self, domain_name):
         return self._worker_for(domain_name).get(domain_name)

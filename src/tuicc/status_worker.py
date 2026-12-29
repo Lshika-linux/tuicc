@@ -27,6 +27,11 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 
+# How old what is shown first after a summon can be: a hidden tuicc
+# polls everything this rarely (pause()).
+PAUSED_POLL_SECONDS = 30
+
+
 @dataclass
 class Domain:
     """One thing this worker polls and/or acts on — "wifi"/"bluetooth"
@@ -108,19 +113,22 @@ class StatusWorker:
         self._stop.set()
 
     def pause(self):
-        """Architecture for VISION.md's R3 hibernation hook — stops the
-        poll loop from doing any work (actions or polling) while set,
-        without ending the thread or losing queued/pending state.
-        Implementation (actually calling this from main.py while tuicc
-        is dismissed, and resume() on resummon) is deliberately NOT
-        wired up yet — VISION.md calls this out explicitly as
-        "architecture now, implementation later". Exists now so R5/R6's
-        domains don't have to retrofit it later.
+        """Nobody is looking (VISION.md's R3 hibernation hook): poll each
+        domain only every PAUSED_POLL_SECONDS. Not never, or the first
+        thing seen on the next summon would be hours old. Actions run as
+        always. Called every frame, like resume().
         """
         self._paused.set()
 
-    def resume(self):
+    def resume(self) -> bool:
+        """Somebody is looking (again): everything is due right away.
+        Returns whether it was paused."""
+        if not self._paused.is_set():
+            return False
         self._paused.clear()
+        self._last_poll = {name: float("-inf") for name in self._domains}
+        self._wake.set()
+        return True
 
     def domain_names(self) -> set:
         """The set of domain names this worker owns — combined_status.py's
@@ -255,10 +263,6 @@ class StatusWorker:
 
     def _run(self):
         while not self._stop.is_set():
-            if self._paused.is_set():
-                time.sleep(0.2)
-                continue
-
             self._start_actions()
             with self._lock:
                 acted_domain_names, self._acted = self._acted, set()
@@ -270,12 +274,10 @@ class StatusWorker:
             # becomes due on its OWN poll_interval (Domain.poll_interval
             # if set, else this worker's shared default).
             now = time.monotonic()
+            paused = self._paused.is_set()
             due = {
                 name: domain for name, domain in self._domains.items()
-                if name in acted_domain_names
-                or now - self._last_poll[name] > (
-                    domain.poll_interval if domain.poll_interval is not None else self._poll_interval
-                )
+                if name in acted_domain_names or now - self._last_poll[name] > self._interval(domain, paused)
             }
             for name, domain in due.items():
                 try:
@@ -289,5 +291,9 @@ class StatusWorker:
                     self._snapshots[name] = result
                     self._errors[name] = error
 
-            self._wake.wait(0.2)
+            self._wake.wait(1 if paused else 0.2)
             self._wake.clear()
+
+    def _interval(self, domain, paused):
+        interval = domain.poll_interval if domain.poll_interval is not None else self._poll_interval
+        return max(interval, PAUSED_POLL_SECONDS) if paused else interval

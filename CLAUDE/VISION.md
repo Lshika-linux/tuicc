@@ -263,9 +263,9 @@ R5/R6: they register their own domains against the same
 each needing to decide whether to repeat `ConnectivityWorker`'s
 mistake.
 
-Hibernation hook landed as `pause()`/`resume()` on `StatusWorker` —
-exist and work, but nothing calls them from `main.py`'s dismiss/
-resummon path yet, per "architecture now, implementation later" above.
+Hibernation landed as `pause()`/`resume()` on `StatusWorker`: a hidden
+tuicc polls every 30 seconds instead of stopping altogether, see
+`CLAUDE/NOTES/design-decisions.md#hidden-polls-rarely`.
 
 Action failures (e.g. a `connect()` call raising) were left as a known,
 documented gap here — "revisit if it turns out to matter in practice."

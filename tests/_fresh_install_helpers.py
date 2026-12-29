@@ -66,6 +66,12 @@ class FreshInstallStatus:
     def has_pending(self):
         return False
 
+    def pause(self):
+        pass
+
+    def resume(self):
+        return False
+
 
 def load_packaged_default_config(tmp_path, monkeypatch):
     """A real Config, built from the ACTUAL shipped defaults/config.toml

@@ -35,7 +35,8 @@ class _FakeWorker:
         self.paused = True
 
     def resume(self):
-        self.paused = False
+        was_paused, self.paused = self.paused, False
+        return was_paused
 
     def get(self, name):
         self.calls.append(("get", name))
@@ -165,7 +166,7 @@ def test_has_pending_false_if_neither_has_pending():
     assert combined.has_pending() is False
 
 
-# ---------- start/stop/pause/resume: both workers ----------
+# ---------- start/stop: both workers, pause/resume: the polling one ----------
 
 def test_start_starts_both_workers():
     combined, pull, push = _combined()
@@ -181,11 +182,12 @@ def test_stop_stops_both_workers():
     assert push.stopped is True
 
 
-def test_pause_resume_both_workers():
+def test_pause_and_resume_leave_the_event_driven_one_alone():
+    # A charger plugged in while tuicc is hidden is an event it would miss.
     combined, pull, push = _combined()
     combined.pause()
     assert pull.paused is True
-    assert push.paused is True
-    combined.resume()
-    assert pull.paused is False
     assert push.paused is False
+    assert combined.resume() is True
+    assert pull.paused is False
+    assert combined.resume() is False

@@ -151,32 +151,6 @@ def test_watch_itself_raising_surfaces_as_an_error():
         worker.stop()
 
 
-# ---------- pause/resume ----------
-
-def test_paused_consumes_the_event_but_skips_the_refresh():
-    trigger = threading.Event()
-    call_count = {"n": 0}
-
-    def refresh():
-        call_count["n"] += 1
-        return call_count["n"]
-
-    domain = PushDomain(name="battery", watch=_triggerable_watch(trigger), refresh=refresh)
-    worker = PushWorker([domain])
-    worker.start()
-    try:
-        assert _wait_until(lambda: worker.get("battery") == 1)  # initial refresh, unpaused
-        worker.pause()
-        trigger.set()
-        time.sleep(0.1)  # give the (paused) watch loop time to have consumed the event if it were going to refresh
-        assert worker.get("battery") == 1  # unchanged — the pause skipped the refresh
-        worker.resume()
-        trigger.set()
-        assert _wait_until(lambda: worker.get("battery") == 2)
-    finally:
-        worker.stop()
-
-
 # ---------- request_action ----------
 
 def test_request_action_marks_and_clears_pending():

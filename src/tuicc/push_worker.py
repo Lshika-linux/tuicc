@@ -1,7 +1,7 @@
 """PushWorker: event-driven counterpart to StatusWorker (status_worker.py)
 — same external contract (get/get_error/get_action_error/is_pending/
-has_pending/request_action/start/stop/pause/resume), completely
-different internal mechanism.
+has_pending/request_action/start/stop), completely different internal
+mechanism.
 
 Why this exists as a SEPARATE class rather than a mode/flag on
 StatusWorker: StatusWorker's own _run() loop is built entirely around
@@ -56,7 +56,6 @@ class PushWorker:
         self._action_error_keys = {name: None for name in self._domains}
         self._pending = set()
         self._stop = threading.Event()
-        self._paused = threading.Event()
         self._threads = []
 
     def domain_names(self) -> set:
@@ -70,17 +69,6 @@ class PushWorker:
 
     def stop(self):
         self._stop.set()
-
-    def pause(self):
-        """Same architecture-now-implementation-later hook StatusWorker's
-        own pause()/resume() are (see that class's own docstring) —
-        skips acting on a detected change while set, without ending the
-        watcher thread or losing its place in domain.watch()'s own loop.
-        """
-        self._paused.set()
-
-    def resume(self):
-        self._paused.clear()
 
     def _refresh_once(self, domain: PushDomain):
         try:
@@ -99,8 +87,6 @@ class PushWorker:
             for _ in domain.watch(self._stop):
                 if self._stop.is_set():
                     break
-                if self._paused.is_set():
-                    continue  # consume the event, skip the refresh
                 self._refresh_once(domain)
         except Exception as e:
             # domain.watch() itself raising (not domain.refresh(), see

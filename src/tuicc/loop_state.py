@@ -61,6 +61,9 @@ class LoopState:
     # window it launched: neither the user going elsewhere nor being
     # summoned again, so whatever is selected or being typed stays.
     expect_focus_reclaim: bool = False
+    # Until when frames follow each other quickly, because tuicc has just
+    # been summoned and everything is being polled anew.
+    catching_up_until: float = 0.0
     # window_id -> pid (i3 only — sway's Window.pid is already populated).
     resolved_pid_cache: dict = field(default_factory=dict)
 
