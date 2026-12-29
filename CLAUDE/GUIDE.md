@@ -95,9 +95,10 @@ judges the resulting window tree, see
   here", not on the one tuicc runs on: whatever the app's process and
   window are called, however slowly it starts, however many launches
   are under way, and whether or not the workspace exists yet.
-- **A rule in the WM's config aims only its own app.** Afterwards the
-  target is the workspace that was selected before. One picked with
-  Up/Down stays.
+- **A workspace picked with Up/Down is the target**, whatever is typed
+  after it and whatever rule the app has, and it stays the target for
+  the next launch. **A rule in the WM's config** aims only its own app,
+  then it's the workspace that was selected before.
 - **The mode is what was picked.** `tiled`: a tile of its own, never in
   a stack or tabs that were already there. `stacked`/`tabbed`: a new
   group with nobody else in it. `into S1`: that group, whichever was

@@ -517,7 +517,8 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     intentionally_unselected = loop_state.selected_id is None and not any(
         module_of_item(item) == loop_state.active_module for item in ordered
     )
-    if not still_valid and not intentionally_unselected:
+    # While typing it can wait: the launch target would move with it.
+    if not still_valid and not intentionally_unselected and not launcher.typing_mode:
         match = None
         for item in ordered:
             if item.target_kind == "region" and item.focus_target == resolved_focused_region_id:
@@ -534,7 +535,7 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         else:
             loop_state.selected_id = None
         ctx.selected_id = loop_state.selected_id
-        ctx.focus_id = launcher_mode.chosen_target(launcher, loop_state.focus_id)
+        ctx.focus_id = loop_state.focus_id
         ctx.active_module = loop_state.active_module
 
     selected_item = None

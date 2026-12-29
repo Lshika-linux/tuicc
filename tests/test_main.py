@@ -1007,7 +1007,7 @@ def test_handle_launcher_routing_rule_brings_its_target_s_own_groups(tmp_path, m
     monkeypatch.setattr(main.launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty"), ("firefox", "firefox", "firefox")])
     cfg = load_packaged_default_config(tmp_path, monkeypatch)
     provider = _FakeProvider(groups={"2": [{"label": "T1", "container_id": "11"}]})
-    launcher = LauncherState(typing_mode=True, search_query="", pre_routing_focus_id="1")
+    launcher = LauncherState(typing_mode=True, search_query="")
     loop_state = LoopState(focus_id="1")
     app = SimpleNamespace(wm_config=WmConfigInfo(routing_rules={"firefox": "2"}))
 
@@ -1015,17 +1015,6 @@ def test_handle_launcher_routing_rule_brings_its_target_s_own_groups(tmp_path, m
 
     assert launcher.rule_target == "2"
     assert launcher.placement_mode == "T1"
-
-
-def test_apply_launcher_routing_default_falls_back_to_pre_routing_focus_id(tmp_path, monkeypatch):
-    monkeypatch.setattr(main.launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty")])
-    loop_state = LoopState(focus_id="stale")
-    launcher = LauncherState(typing_mode=True, search_query="kitty", search_selected_index=0, pre_routing_focus_id="3")
-    app = SimpleNamespace(wm_config=None)
-
-    main._apply_launcher_routing_default(loop_state, launcher, app)
-
-    assert loop_state.focus_id == "3"  # no routing rule configured (wm_config=None) — reverts to pre-routing target
 
 
 class _Searches:
@@ -1051,7 +1040,8 @@ class _Searches:
         """Instead of what has been typed, or as a new search. Returns
         where name would be launched."""
         if not self.launcher.typing_mode:
-            main.launcher_mode.enter_typing_mode(self.launcher, "sidebar:1", "sidebar", self.loop_state.focus_id)
+            main.launcher_mode.enter_typing_mode(self.launcher, "sidebar:1", "sidebar")
+            main._apply_launcher_routing_default(self.launcher, self.app)
         self.press(*["backspace"] * len(self.launcher.search_query))
         for char in name:
             main.handle_launcher(ord(char), self.loop_state, self.cfg, WMState(), self.launcher, _FakeProvider(), self.moves, self.app)
@@ -1100,13 +1090,31 @@ def test_picked_target_stays_for_the_next_launch(searches, name, picked, how):
     assert searches.type("thunar") == picked
 
 
-def test_picked_target_is_only_for_the_app_it_was_picked_for(searches):
+@pytest.mark.parametrize("typed_before, picked", [("kitty", "2"), ("no such app", "2"), ("", "8")])  # nothing typed: discord is the first
+@pytest.mark.parametrize("name", ["kitty", "thunar", "discord"])
+def test_picked_target_and_mode_hold_for_whatever_is_typed_after_them(searches, typed_before, picked, name):
+    searches.type(typed_before)
+    searches.press("down", "tab")
+
+    assert searches.type(name) == picked
+    searches.press("confirm")
+
+    assert [(entry["target_region"], entry["mode"]) for entry in searches.moves.entries] == [(picked, "stack_new")]
+
+
+def test_picked_target_holds_while_moving_through_the_results(searches):
+    searches.type("")
+    searches.press("up", "right")
+
+    assert main.launcher_mode.selected_app(searches.launcher)[0] == "kitty"
+    assert main._launch_target(searches.loop_state, searches.launcher, WMState()) == "6"
+
+
+def test_rule_counts_again_in_the_next_search(searches):
     searches.type("kitty")
-    searches.press("down")
+    searches.press("down", "confirm")
 
     assert searches.type("discord") == "7"
-    assert searches.type("thunar") == "1"
-    assert searches.type("kitty") == "2"
 
 
 def curses_up():

@@ -570,6 +570,30 @@ def test_target_of_a_rule_is_shown_while_typing_and_not_selected(tmp_path, monke
     assert loop_state.focus_id == "1"
 
 
+def test_the_workspace_with_the_focus_is_selected_when_what_was_selected_goes_away(tmp_path, monkeypatch):
+    # A window that has been closed, for example.
+    app = _app(tmp_path, monkeypatch, provider=_FakeProvider(state=_two_workspaces(), self_focused_value=True))
+    loop_state = LoopState(active_module="preview", selected_id="window:closed", focus_id="2", last_focused_region_id="1", self_was_focused=True)
+
+    ctx = _frame(app, loop_state).ctx
+
+    assert (loop_state.selected_id, loop_state.active_module, loop_state.focus_id) == ("sidebar:1", "sidebar", "1")
+    assert (ctx.selected_id, ctx.active_module, ctx.focus_id) == ("sidebar:1", "sidebar", "1")
+
+
+def test_target_stays_when_what_was_selected_before_typing_goes_away(tmp_path, monkeypatch):
+    # The row of a WiFi network that is out of range now, for example.
+    provider = _FakeProvider(state=_two_workspaces(), self_focused_value=True)
+    app = _app(tmp_path, monkeypatch, provider=provider)
+    loop_state = LoopState(mode_stack=["normal", "launcher"], active_module="launcher", selected_id="connectivity:gone", focus_id="2",
+                           last_focused_region_id="1", self_was_focused=True)
+
+    frame = _frame(app, loop_state, launcher=LauncherState(typing_mode=True, search_query="kitty"))
+
+    assert frame.ctx.focus_id == loop_state.focus_id == "2"
+    assert frame.ctx.active_module == loop_state.active_module == "launcher"
+
+
 def test_window_that_opens_in_the_middle_of_a_frame_does_not_keep_the_focus(tmp_path, monkeypatch):
     # A frame asks the WM twice, for its windows and for who has the
     # focus. This one opens and takes it right after the first question.

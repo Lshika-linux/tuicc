@@ -649,20 +649,11 @@ def do_apply_toast(loop_state, action_ctx):
     action_ctx.toast_urgent = False
 
 
-def _apply_launcher_routing_default(loop_state, launcher, app):
-    """Finds the target of the app that is selected now: the workspace
-    picked for it with Up/Down, else the one a rule in the WM's config
-    sends it to, else the one from before the search. Runs after every key
-    that may have selected another app.
-    """
-    selected = launcher_mode.resolve_selected(launcher)
-    app_id_hint = selected[1] if selected else None
-    if app_id_hint is not None and app_id_hint == launcher.manual_target_app_id:
-        launcher.rule_target = None
-        loop_state.focus_id = launcher.manual_target
-    else:
-        launcher.rule_target = launcher_mode.routed_target(launcher, app.wm_config)
-        loop_state.focus_id = launcher.pre_routing_focus_id
+def _apply_launcher_routing_default(launcher, app):
+    """Finds where a rule in the WM's config sends the app that is
+    selected now. Runs after every key that may have selected another
+    one."""
+    launcher.rule_target = launcher_mode.routed_target(launcher, app.wm_config)
 
 
 def _launch_target(loop_state, launcher, state):
@@ -685,7 +676,7 @@ def _reset_placement_mode_default(loop_state, launcher, state, provider):
     changes while typing, whether by Up/Down or by a routing rule of a
     newly selected app: a group label only means something on the
     workspace it came from, so this is never "sticky" across a region
-    change, unlike manual_target_app_id's own per-app persistence.
+    change.
     """
     launcher.placement_mode = launcher_mode.default_placement_mode(_placement_groups(loop_state, launcher, state, provider))
 
@@ -697,7 +688,8 @@ def _cycle_placement_mode(loop_state, launcher, state, provider, step):
 
 def _shift_launch_target(loop_state, cfg, state, launcher, provider, app, step):
     """Moves the launch target one sidebar slot up/down without leaving
-    typing mode."""
+    typing mode. It is the selected workspace from then on, so the next
+    launch goes there too."""
     current = launcher_mode.chosen_target(launcher, loop_state.focus_id)
     if current is None and state.focused_region_id is not None:
         # A provider always reports the bare workspace number, while
@@ -710,11 +702,7 @@ def _shift_launch_target(loop_state, cfg, state, launcher, provider, app, step):
         state.regions, app.wm_config, cfg.total_workspaces,
         cfg.workspace_mode, cfg.workspace_names,
     )
-    loop_state.focus_id = sidebar_mode.shift_workspace_id(current, ids, step)
-    selected = launcher_mode.resolve_selected(launcher)
-    launcher.manual_target_app_id = selected[1] if selected else None
-    launcher.manual_target = loop_state.focus_id
-    launcher.rule_target = None
+    launcher.manual_target = loop_state.focus_id = sidebar_mode.shift_workspace_id(current, ids, step)
     _reset_placement_mode_default(loop_state, launcher, state, provider)
 
 
@@ -793,7 +781,7 @@ def handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app)
         loop_state.active_module = launcher.saved_active_module
         return False
     target_before = _launch_target(loop_state, launcher, state)
-    _apply_launcher_routing_default(loop_state, launcher, app)
+    _apply_launcher_routing_default(launcher, app)
     if _launch_target(loop_state, launcher, state) != target_before:
         _reset_placement_mode_default(loop_state, launcher, state, provider)
     return True
@@ -1266,14 +1254,14 @@ def main(stdscr):
             elif key in NORMAL_KEY_HANDLERS:
                 NORMAL_KEY_HANDLERS[key]()
             elif cfg.vim_mode and not resize.active and key == cfg.keybinds["insert"]:
-                launcher_mode.enter_typing_mode(launcher, loop_state.selected_id, loop_state.active_module, loop_state.focus_id)
-                _apply_launcher_routing_default(loop_state, launcher, app)
+                launcher_mode.enter_typing_mode(launcher, loop_state.selected_id, loop_state.active_module)
+                _apply_launcher_routing_default(launcher, app)
                 _reset_placement_mode_default(loop_state, launcher, state, provider)
                 push_mode(loop_state, "launcher")
                 loop_state.active_module = "launcher"
             elif not cfg.vim_mode and not resize.active and 32 <= key <= 126:
-                launcher_mode.enter_typing_mode(launcher, loop_state.selected_id, loop_state.active_module, loop_state.focus_id, chr(key))
-                _apply_launcher_routing_default(loop_state, launcher, app)
+                launcher_mode.enter_typing_mode(launcher, loop_state.selected_id, loop_state.active_module, chr(key))
+                _apply_launcher_routing_default(launcher, app)
                 _reset_placement_mode_default(loop_state, launcher, state, provider)
                 push_mode(loop_state, "launcher")
                 loop_state.active_module = "launcher"

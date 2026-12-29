@@ -184,6 +184,26 @@ def cancel_routed(session: Session) -> list[str]:
     return check_next_target(session, HOME)
 
 
+def pick_early(kind: str, session: Session) -> list[str]:
+    """The workspace is picked while the name is half typed and another
+    app is the first result. It's the target for whatever is typed after
+    that, an app with a rule of its own included."""
+    app = apps.APPS[kind]
+    known, before = prepare(session, {3: "one", ROUTED_WORKSPACE: "one"})
+    session.type(app.search[:2], pause=0)
+    session.wait_for(lambda: session.shown_search() == app.search[:2], 5, "half of the search")
+    session.press("down", "down", pause=0)
+    session.wait_for(lambda: session.shown_target() == 3, 5, "workspace 3 as the launch target")
+    session.type(app.search[2:], pause=0)
+    session.wait_for(lambda: session.shown_search() == app.search, 5, "the whole search")
+    session.press("enter")
+    new, _ = session.watch(known, lambda new: new and new[0].workspace().num == 3, app.seconds, settle=1.5)
+    if [name_of(w) for w in new] != [app.window]:
+        return [f"there is {[name_of(w) for w in new]}, not {app.window}"]
+    wrong = check_window(session, new[0].id, 3, "tiled", launched={new[0].id}, before=before) + check_tuicc(session)
+    return wrong + check_next_target(session, 3)
+
+
 def open_parked(session: Session) -> list[str]:
     """An app the WM's own config sends to the scratchpad. It stays the
     WM's, also when it's brought up."""
@@ -220,6 +240,8 @@ def like_the_parked_one(session: Session) -> list[str]:
 CASES["app/routed/by-the-rule"] = Case(partial(open_routed, ROUTED_WORKSPACE))
 CASES["app/routed/overridden"] = Case(partial(open_routed, 3))
 CASES["app/routed/cancelled"] = Case(cancel_routed)
+CASES["app/routed/picked-early"] = Case(partial(pick_early, "routed"))
+CASES["app/simple/picked-early"] = Case(partial(pick_early, "simple"))
 CASES["app/parked/by-the-rule"] = Case(open_parked)
 CASES["app/parked/another-one"] = Case(like_the_parked_one)
 

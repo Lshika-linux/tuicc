@@ -651,6 +651,16 @@ Live-tested the scratch-workspace tree builder above on a real multi-region, rep
 
 **The feature**: the launcher gets a placement-mode picker, cycled with **Tab/Shift+Tab**. Left/Right and Up/Down were already claimed (search results and target workspace), Tab/Shift+Tab did nothing while typing. The choice is shown live in the launcher box and in the sidebar's `" {id} - launching here "` label (`launcher_mode.placement_mode_display()`). Options, cycled circularly: `tiled → stack_new → tab_new → «one entry per existing group on the target» → floating` (`placement_mode_options()`). Default: the target's own first existing group if it has one, else `tiled` (`default_placement_mode()`). It is worked out again every time the target changes while typing, by Up/Down or because a newly selected app has a routing rule, and never carried over to another workspace: a group's label only means something on the workspace it came from. When nothing is selected in the sidebar, the target is the focused workspace, for the picker's groups as well as for the launch.
 
+**Where the launch goes** (`launcher_mode.chosen_target()`), the first of these there is:
+
+1. the workspace picked with Up/Down in this search (`LauncherState.manual_target`)
+2. the one a rule in the WM's config sends the selected app to (`LauncherState.rule_target`)
+3. the one selected in the sidebar (`loop_state.focus_id`), or the focused one if none is
+
+A pick holds until the search ends, whichever app is selected after it, one with a rule included. That is Rafi's decision of 2026-12-29: whoever reaches for the arrows means that workspace. Before, a pick counted only for the app that was the first result when the arrow was pressed, because one made for ffx had once kept discord from its rule's workspace (7eacfbb). It got lost whenever typing on brought up another app, and the window opened where the target had been before. The pick is also the selected workspace from then on, so the next search starts from it, and there a rule counts again.
+
+A rule's target never gets into `focus_id`: every app launched later would go there too. While typing, `frame_update.py` also leaves the selection alone if what was selected has gone away (a closed window, a network out of range). Choosing something else in its place would move the target.
+
 **Which groups are offered**: `tiled_tree.list_container_groups()` returns every stack/tabs on the workspace that directly holds a window, nested ones included, numbered in the same order as the sidebar's own `S1`/`T1` labels, because both come from `tab_info_by_leaf_id()`. It used to look at the workspace's top-level children only. With an autotiling daemon most groups are one level down, so they weren't offered at all, or "into S1" meant a different group than the `S1` in the sidebar.
 
 **Where the choice is applied**: `queue_launcher_spawn()` takes `mode` and, for an existing group, `container_id`, and `pending_moves._place()` puts the window there in the same step that matches it. There used to be a second queue (`PlacementQueue`, keyed by a tag) that corrected the window's place one step after `process()` had tiled it. A picked group is looked up again when the launch is confirmed, and if it has closed by the time the window comes, the window becomes a plain tile.
