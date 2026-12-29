@@ -12,6 +12,7 @@ id" logic without a live WM.
 
 from i3ipc import Con
 
+from tuicc.tab_groups import tab_info_by_leaf_id
 from tuicc.tiled_tree import (
     capture_tiled_tree,
     flatten_leaves,
@@ -273,14 +274,27 @@ def test_list_container_groups_numbers_each_kind_independently():
     assert [g["label"] for g in list_container_groups(workspace)] == ["S1", "S2", "T1"]
 
 
-def test_list_container_groups_does_not_recurse_into_nested_groups():
-    # Documented scoping — only top-level groups are offered as launch
-    # targets, a group nested inside a plain split one level down isn't.
+def test_list_container_groups_finds_groups_inside_splits():
+    # Where they are with an autotiling daemon running.
     workspace = _con(_split(1, "splith", [
-        _split(2, "splitv", [_split(3, "stacked", [_leaf(4, app_id="a"), _leaf(5, app_id="b")])]),
+        _leaf(6, app_id="c"),
+        _split(2, "splitv", [_split(3, "stacked", [_leaf(4, app_id="a"), _leaf(5, app_id="b")]), _leaf(7, app_id="d")]),
     ]))
 
-    assert list_container_groups(workspace) == []
+    assert list_container_groups(workspace) == [{"label": "S1", "container_id": "3"}]
+
+
+def test_list_container_groups_agrees_with_the_group_a_window_is_shown_in():
+    # sidebar.py numbers the groups it meets in Window.tab_group_id, in
+    # window order. "into S1" has to be the S1 one sees there.
+    workspace = _con(_split(1, "splith", [
+        _split(2, "stacked", [_split(3, "tabbed", [_leaf(4, app_id="a"), _leaf(5, app_id="b")]), _leaf(6, app_id="c")]),
+        _split(7, "stacked", [_leaf(8, app_id="d")]),
+    ]))
+    info = tab_info_by_leaf_id(workspace)
+    shown = list(dict.fromkeys(info[leaf.id][0] for leaf in workspace.leaves()))
+
+    assert [g["container_id"] for g in list_container_groups(workspace)] == shown
 
 
 # ---------- move_window_to_group ----------
@@ -295,7 +309,8 @@ def test_move_window_to_group_marks_moves_and_unmarks():
     mark = conn.commands[0].split()[-1]
     assert mark.startswith("_tuicc_group_target_")
     assert conn.commands[0] == f"[con_id=20] mark --add {mark}"
-    assert conn.commands[1] == f"[con_id=10] move window to mark {mark}"
+    # A floating window would only be placed next to the group.
+    assert conn.commands[1] == f"[con_id=10] floating disable, move window to mark {mark}"
     assert conn.commands[2] == f"[con_id=20] unmark {mark}"
 
 

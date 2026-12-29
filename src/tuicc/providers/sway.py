@@ -9,7 +9,7 @@ from tuicc.model import Window, Region, WMState
 from tuicc.providers.base import Provider
 from tuicc.wm_config_parser import get_wm_config, bare_workspace_id
 from tuicc.tab_groups import tab_info_by_leaf_id
-from tuicc import tiled_tree
+from tuicc import tiled_tree, window_placement
 
 
 # The mark mark_self() applies to tuicc's own window, so parse_tree() can
@@ -217,22 +217,10 @@ class SwayProvider(Provider):
         return parse_tree(self.conn.get_tree())
 
     def set_floating_geometry(self, window_id: str, region_id: str, rect: tuple[float, float, float, float]) -> None:
-        # bare_workspace_id(): region_id isn't always guaranteed bare —
-        # see that function's own docstring for the real bug this fixes.
-        workspace = next((w for w in self.conn.get_tree().workspaces() if str(w.num) == bare_workspace_id(region_id)), None)
-        if workspace is None:
-            return
+        window_placement.place_floating(self.conn, window_id, region_id, rect)
 
-        rx, ry, rw, rh = rect
-        x = round(workspace.rect.x + rx * workspace.rect.width)
-        y = round(workspace.rect.y + ry * workspace.rect.height)
-        w = round(rw * workspace.rect.width)
-        h = round(rh * workspace.rect.height)
-
-        self.conn.command(
-            f"[con_id={window_id}] floating enable, "
-            f"resize set {w}px {h}px, move position {x}px {y}px"
-        )
+    def place_tiled(self, window_id: str, region_id: str, new_group: str | None = None) -> str | None:
+        return window_placement.place_tiled(self.conn, window_id, region_id, new_group)
 
     def wm_config(self):
         return get_wm_config(self.conn)

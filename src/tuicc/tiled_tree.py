@@ -53,6 +53,8 @@ groups exist on the same workspace).
 
 import os
 
+from tuicc.tab_groups import tab_info_by_leaf_id
+
 # {"type": "window", "app_id": str}  -- a leaf, one real window
 # {"type": "split", "layout": "splith"|"splitv"|"stacked"|"tabbed",
 #  "children": [Node, ...]}          -- a container, >=1 real child
@@ -185,26 +187,27 @@ def flatten_leaves(tree: dict) -> list[str]:
 
 
 def list_container_groups(workspace) -> list[dict]:
-    """workspace's own TOP-LEVEL stacked/tabbed groups (direct children
-    of workspace only — NOT recursive, unlike capture_tiled_tree()): a
-    group nested deeper than the top level simply isn't offered as a
-    "launch into" target, a documented limitation matching the real,
-    common case (mod4+S on a single focused window always produces a
-    top-level group) rather than a crash or a wrong answer. Each entry
-    is `{"label": "S1"/"S2"/"T1"/..., "container_id": str(node.id)}` —
-    "S" for stacked, "T" for tabbed, numbered independently per kind in
-    on-screen (workspace.nodes) order. An empty list means "no existing
-    group to join" — the launcher's own placement picker then only
-    offers tiled/stack_new/tab_new/floating.
+    """workspace's stacked/tabbed groups as [{"label": "S1", "container_id":
+    "42"}, ...]: "S" for stacked, "T" for tabbed, numbered per kind.
+
+    Which group a window counts to and the order groups are numbered in
+    both come from tab_info_by_leaf_id()/leaves(), the same source the
+    sidebar's own S1/T1 row labels are built from (Window.tab_group_id),
+    so "into S1" always means the S1 the sidebar shows. That includes
+    groups nested inside splits, the normal case with an autotiling
+    daemon running.
     """
+    tab_info = tab_info_by_leaf_id(workspace)
     counters = {"stacked": 0, "tabbed": 0}
     prefixes = {"stacked": "S", "tabbed": "T"}
-    groups = []
-    for node in workspace.nodes:
-        if node.layout in counters:
-            counters[node.layout] += 1
-            groups.append({"label": f"{prefixes[node.layout]}{counters[node.layout]}", "container_id": str(node.id)})
-    return groups
+    groups = {}
+    for leaf in workspace.leaves():
+        group_id, layout, _slot_id, _active = tab_info[leaf.id]
+        if group_id is None or group_id in groups:
+            continue
+        counters[layout] += 1
+        groups[group_id] = f"{prefixes[layout]}{counters[layout]}"
+    return [{"label": label, "container_id": group_id} for group_id, label in groups.items()]
 
 
 _group_mark_counter = 0
@@ -234,6 +237,6 @@ def move_window_to_group(conn, window_id: str, container_id: str) -> bool:
     mark_reply = conn.command(f"[con_id={container_id}] mark --add {mark}")
     if not mark_reply or not mark_reply[0].success:
         return False
-    move_reply = conn.command(f"[con_id={window_id}] move window to mark {mark}")
+    move_reply = conn.command(f"[con_id={window_id}] floating disable, move window to mark {mark}")
     conn.command(f"[con_id={container_id}] unmark {mark}")
-    return bool(move_reply) and move_reply[0].success
+    return bool(move_reply) and all(r.success for r in move_reply)

@@ -10,10 +10,12 @@ tests already use for the identical class of external-tool boundary.
 
 import subprocess
 
+import pytest
 from i3ipc import Con
 
 import tuicc.providers.sway as sway_module
 import tuicc.providers.i3 as i3_module
+from tuicc.providers.base import Provider
 from tuicc.providers.sway import SwayProvider, MARK_PREFIX as SWAY_MARK_PREFIX
 from tuicc.providers.i3 import I3Provider, MARK_PREFIX as I3_MARK_PREFIX
 
@@ -647,7 +649,7 @@ def test_sway_move_window_to_group_delegates_to_tiled_tree():
     assert result is True
     assert len(conn.commands) == 3
     assert conn.commands[0].startswith("[con_id=20] mark --add ")
-    assert conn.commands[1].startswith("[con_id=10] move window to mark ")
+    assert conn.commands[1].startswith("[con_id=10] floating disable, move window to mark ")
 
 
 def test_i3_move_window_to_group_delegates_to_tiled_tree():
@@ -660,60 +662,33 @@ def test_i3_move_window_to_group_delegates_to_tiled_tree():
     assert len(conn.commands) == 3
 
 
-# ---------- set_floating_geometry ----------
-# No prior direct coverage of this method existed — the real, live-
-# reported bug (a launcher spawn's "floating" placement silently doing
-# nothing whenever loop_state.focus_id already held a resolved "N:Name"
-# value) slipped through partly because of that gap; see
-# bare_workspace_id()'s own docstring (wm_config_parser.py) for the
-# root cause and fix.
+# ---------- set_floating_geometry / place_tiled ----------
+# What they send in detail is window_placement.py's business and tested
+# there.
 
-def test_sway_set_floating_geometry_computes_absolute_pixels_from_workspace_rect():
-    tree = _tree_with_workspace(3, [_window_node(50, app_id="firefox")])
-    tree.workspaces()[0].rect.x = 100
-    tree.workspaces()[0].rect.y = 50
-    tree.workspaces()[0].rect.width = 1000
-    tree.workspaces()[0].rect.height = 800
-    conn = FakeConnection(tree=tree)
-    provider = SwayProvider(conn=conn)
+@pytest.mark.parametrize("provider_class", [SwayProvider, I3Provider])
+def test_set_floating_geometry_delegates_to_window_placement(provider_class):
+    conn = FakeConnection(tree=_tree_with_workspace(3, [_window_node(50, app_id="firefox")]))
 
-    provider.set_floating_geometry("50", "3", (0.25, 0.25, 0.5, 0.5))
+    provider_class(conn=conn).set_floating_geometry("50", "3:III", (0.25, 0.25, 0.5, 0.5))
 
-    assert conn.commands == [
-        "[con_id=50] floating enable, resize set 500px 400px, move position 350px 250px"
-    ]
-
-
-def test_sway_set_floating_geometry_accepts_an_already_resolved_region_id():
-    # The actual regression: this used to silently no-op (workspace
-    # lookup returned None, `return` with zero commands issued) whenever
-    # region_id was "3:III" instead of bare "3".
-    tree = _tree_with_workspace(3, [_window_node(50, app_id="firefox")])
-    conn = FakeConnection(tree=tree)
-    provider = SwayProvider(conn=conn)
-
-    provider.set_floating_geometry("50", "3:III", (0.25, 0.25, 0.5, 0.5))
-
-    assert len(conn.commands) == 1
     assert conn.commands[0].startswith("[con_id=50] floating enable")
+    assert conn.commands[1].startswith("[con_id=50] resize set 500px 400px, move absolute position 250px 200px")
 
 
-def test_sway_set_floating_geometry_no_op_for_unknown_region():
-    tree = _tree_with_workspace(3, [_window_node(50, app_id="firefox")])
-    conn = FakeConnection(tree=tree)
-    provider = SwayProvider(conn=conn)
+@pytest.mark.parametrize("provider_class", [SwayProvider, I3Provider])
+def test_place_tiled_delegates_to_window_placement(provider_class):
+    conn = FakeConnection(tree=_tree_with_group(50, 7, "stacked"))
 
-    provider.set_floating_geometry("50", "9", (0.25, 0.25, 0.5, 0.5))
-
-    assert conn.commands == []
+    assert provider_class(conn=conn).place_tiled("50", "3:III", "stacked") == "7"
+    assert conn.commands[0] == "[con_id=50] floating disable, move container to workspace number 3:III"
 
 
-def test_i3_set_floating_geometry_accepts_an_already_resolved_region_id():
-    tree = _tree_with_workspace(3, [_window_node(50, window_class="Firefox")])
-    conn = FakeConnection(tree=tree)
-    provider = I3Provider(conn=conn)
+def test_place_tiled_defaults_to_a_plain_move():
+    class _PlainProvider(SwayProvider):
+        place_tiled = Provider.place_tiled
 
-    provider.set_floating_geometry("50", "3:III", (0.25, 0.25, 0.5, 0.5))
+    conn = FakeConnection()
 
-    assert len(conn.commands) == 1
-    assert conn.commands[0].startswith("[con_id=50] floating enable")
+    assert _PlainProvider(conn=conn).place_tiled("50", "3", "stacked") is None
+    assert conn.commands == ["[con_id=50] move container to workspace number 3"]

@@ -146,14 +146,23 @@ class Provider(ABC):
         return None
 
     def set_floating_geometry(self, window_id: str, region_id: str, rect: tuple[float, float, float, float]) -> None:
-        """Move window_id into floating mode and position/resize it to
-        rect (normalized 0..1, relative to region_id's own dimensions —
-        looked up fresh, not from when the layout was saved). Used by
-        winrestore. Optional, default no-op: sway/i3 both
-        implement it; a WM with no floating concept just leaves the
-        restored window at the WM's own default placement.
+        """Float window_id on region_id at rect (normalized 0..1 within
+        that region), moving it there if it isn't there yet. Optional,
+        default no-op: a WM with no floating concept leaves the window
+        wherever it is.
         """
         pass
+
+    def place_tiled(self, window_id: str, region_id: str, new_group: str | None = None) -> str | None:
+        """Tile window_id on region_id without joining a stack/tabs that
+        are already there. new_group ("stacked"/"tabbed") makes it the
+        only member of a new group and returns that group's id for
+        move_window_to_group(). Optional, the default is a plain
+        move_window_to_region() and None: on a WM without groups there
+        is nothing to stay out of.
+        """
+        self.move_window_to_region(window_id, region_id)
+        return None
 
     def get_tiled_tree(self, region_id: str) -> dict | None:
         """Best-effort tiled/stacked/tabbed layout tree for region_id's
