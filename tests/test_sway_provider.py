@@ -117,6 +117,46 @@ def test_two_different_tuicc_instances_both_get_excluded():
     assert [w.id for w in windows] == ["40"]
 
 
+def _add_scratchpad(tree, floating):
+    tree.nodes.append(Con({
+        "id": 3, "type": "workspace", "num": -1, "name": "__i3_scratch", "rect": {"x": 0, "y": 0, "width": 0, "height": 0},
+        "nodes": [], "floating_nodes": floating,
+    }, tree, None))
+
+
+def test_windows_in_the_scratchpad_are_parked():
+    # Its workspace has no size, and a window there no place.
+    group = {"id": 73, "type": "floating_con", "marks": [], "rect": {"x": 0, "y": 0, "width": 500, "height": 800},
+             "nodes": [_leaf(74), _leaf(75)]}
+    tree = _tree_with_windows(tiled=[_leaf(70)])
+    _add_scratchpad(tree, [_leaf(71, floating_type=True), _leaf(72, floating_type=True, marks=[f"{MARK_PREFIX}111"]), group])
+
+    state = parse_tree(tree)
+
+    assert [w.id for r in state.regions for w in r.windows] == ["70"]
+    assert [w.id for w in state.parked] == ["71", "74", "75"]
+    assert [w.id for w in state.all_windows()] == ["70", "71", "74", "75"]
+
+
+def test_nothing_is_parked_without_a_scratchpad():
+    assert parse_tree(_tree_with_windows(tiled=[_leaf(76)])).parked == []
+
+
+def test_self_region_id_is_the_workspace_with_tuicc_s_own_window():
+    own = f"{MARK_PREFIX}{os.getpid()}"
+    for tree in (_tree_with_windows(tiled=[_leaf(80, marks=[own])]), _tree_with_windows(floating=[_leaf(80, marks=[own], floating_type=True)])):
+        assert parse_tree(tree).self_region_id == "1"
+
+
+def test_self_region_id_is_none_while_tuicc_is_hidden_or_unknown():
+    hidden = _tree_with_windows()
+    _add_scratchpad(hidden, [_leaf(80, marks=[f"{MARK_PREFIX}{os.getpid()}"], floating_type=True)])
+    another_tuicc = _tree_with_windows(tiled=[_leaf(80, marks=[f"{MARK_PREFIX}999999999"])])
+
+    assert parse_tree(hidden).self_region_id is None
+    assert parse_tree(another_tuicc).self_region_id is None
+
+
 # ---------- _stale_self_marks ----------
 
 def test_stale_self_marks_flags_a_mark_on_the_wrong_window():

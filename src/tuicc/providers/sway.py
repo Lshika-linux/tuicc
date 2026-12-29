@@ -29,12 +29,18 @@ from tuicc import tiled_tree, window_placement
 # correctly excludes every OTHER tuicc window too, not just its own.
 MARK_PREFIX = "_tuicc_self_"
 
+# The name of the workspace that holds what is in the scratchpad.
+SCRATCHPAD = "__i3_scratch"
+
 
 def _leaf_to_window(leaf, ws_rect, floating, tab_info=None):
-    x = (leaf.rect.x - ws_rect.x) / ws_rect.width
-    y = (leaf.rect.y - ws_rect.y) / ws_rect.height
-    w = leaf.rect.width / ws_rect.width
-    h = leaf.rect.height / ws_rect.height
+    if ws_rect is None:  # in the scratchpad, on no workspace at all
+        x = y = w = h = 0.0
+    else:
+        x = (leaf.rect.x - ws_rect.x) / ws_rect.width
+        y = (leaf.rect.y - ws_rect.y) / ws_rect.height
+        w = leaf.rect.width / ws_rect.width
+        h = leaf.rect.height / ws_rect.height
 
     group_id, group_layout, slot_id, active = tab_info if tab_info else (None, None, None, False)
     return Window(
@@ -89,29 +95,41 @@ def _stale_self_marks(tree) -> list:
     return stale
 
 
-def _self_focused(tree) -> bool | None:
-    """Whether THIS process's own exact mark (f"{MARK_PREFIX}{os.getpid()}")
-    sits on a currently-focused window — None if that exact mark isn't
-    anywhere in the tree at all (mark_self() hasn't run/found anything
-    yet). Deliberately the exact mark, not _is_tuicc_self()'s broader
-    prefix check — this must never match a DIFFERENT tuicc instance's
-    own mark, only this process's. Same tree-walk shape as
-    _stale_self_marks() above (pure function, no IPC, testable against
-    a recorded/synthetic tree), Provider.self_focused() is the thin
-    IPC-issuing wrapper around it.
-    """
+def _own_window(tree):
+    """The window with THIS process's own exact mark, None if there is
+    none (mark_self() hasn't run or found anything yet). Not
+    _is_tuicc_self()'s broader prefix check: this must never find
+    another tuicc's window."""
     mark = f"{MARK_PREFIX}{os.getpid()}"
+    return next((node for node in tree if mark in node.marks), None)
 
-    def walk(node):
-        if mark in node.marks:
-            return node.focused
-        for child in node.nodes + node.floating_nodes:
-            found = walk(child)
-            if found is not None:
-                return found
-        return None
 
-    return walk(tree)
+def _self_focused(tree) -> bool | None:
+    """Whether tuicc's own window has the focus, None if it isn't in the
+    tree. Provider.self_focused() is the thin IPC-issuing wrapper around
+    it, same shape as i3.py's own."""
+    own = _own_window(tree)
+    return own.focused if own is not None else None
+
+
+def _self_region_id(tree) -> str | None:
+    """The workspace tuicc's own window is on, None while it's in the
+    scratchpad."""
+    own = _own_window(tree)
+    workspace = own.workspace() if own is not None else None
+    return str(workspace.num) if workspace is not None and workspace.name != SCRATCHPAD else None
+
+
+def _parked_windows(tree) -> list[Window]:
+    """What is in the scratchpad right now."""
+    scratchpad = tree.scratchpad()
+    if scratchpad is None:
+        return []
+    return [
+        _leaf_to_window(leaf, ws_rect=None, floating=True)
+        for leaf in scratchpad.descendants()
+        if not leaf.nodes and not _is_tuicc_self(leaf)
+    ]
 
 
 def parse_tree(tree) -> WMState:
@@ -151,7 +169,10 @@ def parse_tree(tree) -> WMState:
         ))
 
     focused_region_id = str(focused_ws_num) if focused_ws_num is not None else None
-    return WMState(regions=regions, focused_region_id=focused_region_id)
+    return WMState(
+        regions=regions, focused_region_id=focused_region_id,
+        self_region_id=_self_region_id(tree), parked=_parked_windows(tree),
+    )
 
 
 class SwayProvider(Provider):

@@ -75,3 +75,14 @@ class Region:
 class WMState:
     regions: list[Region] = field(default_factory=list)
     focused_region_id: str | None = None
+    # Where tuicc's own window is (get_state() leaves it out of
+    # Region.windows). None while it is hidden, or if a provider can't tell.
+    self_region_id: str | None = None
+    # Windows the WM keeps out of sight without closing them: sway's and
+    # i3's scratchpad. Their rect says nothing. Empty for a WM without
+    # such a thing.
+    parked: list[Window] = field(default_factory=list)
+
+    def all_windows(self) -> list[Window]:
+        """Every open window, the parked ones included."""
+        return [w for region in self.regions for w in region.windows] + self.parked
