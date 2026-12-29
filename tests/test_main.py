@@ -448,7 +448,7 @@ def _browsing_cfg():
     return SimpleNamespace(keybinds={
         "confirm": ord("\n"), "scan": ord("s"), "wifi_forget": ord("f"),
         "wifi_connect_hidden": ord("h"), "wifi_power_toggle": ord("p"),
-        "bt_power_toggle": ord("p"), "bt_pairable_toggle": ord("a"),
+        "bt_power_toggle": ord("p"), "bt_pairable_toggle": ord("a"), "bt_trust_toggle": ord("t"),
         "confirm_yes": ord("y"), "confirm_no": ord("n"),
         "wifi_passphrase_visibility_toggle": ord("v"),
     })
@@ -566,6 +566,38 @@ def test_handle_connectivity_browsing_bt_pairable_toggle():
     try:
         main.handle_connectivity_browsing(cfg.keybinds["bt_pairable_toggle"], loop_state, cfg, status, set(), set())
         assert status.action_calls == [("bluetooth", "set_pairable", True, "pairable")]
+    finally:
+        main.connectivity_mode.stop_browsing()
+
+
+@pytest.mark.parametrize("device, requested", [
+    (BluetoothDevice(id="AA", name="Headphones", connected=False), [("AA", True)]),
+    (BluetoothDevice(id="AA", name="Headphones", connected=True, trusted=True), [("AA", False)]),
+    (BluetoothDevice(id="AA", name="Stranger", connected=False, paired=False), []),
+    (None, []),
+])
+def test_handle_connectivity_browsing_trust_goes_to_the_selected_paired_device(device, requested):
+    cfg = _browsing_cfg()
+    other = BluetoothDevice(id="BB", name="Speaker", connected=False)
+    status = _FakeStatusWorker({"bluetooth": [other, *([device] if device else [])]})
+    loop_state = LoopState(selected_id="connectivity:bt:AA")
+    main.connectivity_mode.start_browsing("bluetooth")
+    try:
+        assert main.handle_connectivity_browsing(cfg.keybinds["bt_trust_toggle"], loop_state, cfg, status, set(), set()) is True
+        # Under a key of its own: the device's would blink as if it were connecting.
+        assert status.action_calls == [("bluetooth", "set_trusted", arg, "trust:AA") for arg in requested]
+    finally:
+        main.connectivity_mode.stop_browsing()
+
+
+def test_handle_connectivity_browsing_trust_means_nothing_to_a_network():
+    cfg = _browsing_cfg()
+    status = _FakeStatusWorker({"wifi": [WifiNetwork(ssid="Home", connected=True)]})
+    main.connectivity_mode.start_browsing("wifi")
+    try:
+        main.handle_connectivity_browsing(
+            cfg.keybinds["bt_trust_toggle"], LoopState(selected_id="connectivity:wifi:Home"), cfg, status, set(), set())
+        assert status.action_calls == []
     finally:
         main.connectivity_mode.stop_browsing()
 

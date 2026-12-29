@@ -504,6 +504,20 @@ Follow-on to the preview_data/PREVIEW_RENDERERS registry above, and the very fir
 
 Unlike WiFi (two backends, iwd + NetworkManager — everything doubled), Bluetooth has exactly one backend (`bluez.py`), so this landed with no duplication burden.
 
+## A Bluetooth device connects by itself only once the user trusts it {#bluetooth-trust}
+
+**Why:** bluez lets a paired device connect by itself only when it is `Trusted`. About any other it asks the default agent, which is tuicc (`AuthorizeService`, one call for each service), and tuicc always refused without a word. On the maintainer's laptop a pair of headphones was turned away on 34 days before anybody knew why (bluetoothd's journal, August to December 2026).
+
+**What:** `bt_trust_toggle` (`t` while browsing the devices) sets `Device1.Trusted` of the selected paired device, and a refusal is reported on the top line together with that key (`BluezAgent.take_refused()`, `connectivity.refused_message()`).
+
+**Pairing a device doesn't trust it.** Trusted means every service, unasked, for good. That is the user's decision for each device, and the same key takes it back.
+
+**Nobody is asked Y/N**, unlike when pairing: tuicc is hidden most of the time, and the device gives up within seconds.
+
+**Once per attempt.** A device asks for each of its services separately and tries again 10 to 20 s after it was refused (measured on 184 refusals), so whatever comes within `SAME_ATTEMPT_SECONDS` of the last one belongs to the same attempt. The message waits until tuicc has the focus and nothing else is on the top line. Only paired devices are reported: anybody in range can ask, under any name they like.
+
+**Not covered:** while tuicc isn't running and no other agent is either, bluez refuses the device on its own and nobody says so.
+
 ## Connectivity header Scan/Browse: level-1.5 expand, not a keybind, not simultaneous {#connectivity-header-expand}
 
 Same session as the Bluetooth adapter table above, later on: Rafi's own report — the header's own preview (`_wifi_scan_preview_text`/`_bt_discover_preview_text`) shows the full "Available networks/devices" overview, genuinely useful for finding one entry among many, but there was no way to trigger a scan from level 1 (before browsing) without first committing to Enter (which replaces that same overview with the cramped windowed row list). This used to just work (Enter on the header directly triggered a scan, pre-level-2-browsing) — level-2 browsing repurposed Enter to mean "browse" instead, losing the level-1 scan trigger as a side effect nobody had actually decided to give up.

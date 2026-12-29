@@ -73,8 +73,11 @@ wifi_power_toggle = "p"
 # bt_pairable_toggle: toggle whether the adapter accepts new pairing
 # requests. Discovery uses the shared `scan` key above, not its own —
 # "rescan" already means the same thing in both sections.
+# bt_trust_toggle: let the selected paired device connect by itself,
+# e.g. headphones when you switch them on. Pairing alone doesn't.
 bt_power_toggle = "p"
 bt_pairable_toggle = "a"
+bt_trust_toggle = "t"
 
 # Only live while actually typing a wifi passphrase (the R4 overlay
 # that opens after Enter on an unknown/secured network) — shows/hides

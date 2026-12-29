@@ -358,3 +358,16 @@ class BluezBackend(BluetoothBackend):
             )
         finally:
             connection.close()
+
+    def set_trusted(self, device_id: str, trusted: bool) -> None:
+        connection = open_dbus_connection(bus="SYSTEM")
+        try:
+            device_path = find_device_path_in_objects(_get_managed_objects(connection), device_id)
+            if device_path is None:
+                raise RuntimeError("the device is no longer paired")
+            _call(
+                connection, device_path, "org.freedesktop.DBus.Properties", "Set",
+                "ssv", ("org.bluez.Device1", "Trusted", ("b", trusted)),
+            )
+        finally:
+            connection.close()

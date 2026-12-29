@@ -8,10 +8,13 @@ test_iwd_agent.py tests IwdAgent.stop() — see that file's own module
 docstring for why.
 """
 
-from jeepney import DBusAddress, HeaderFields, new_method_call
+import pytest
+from jeepney import DBusAddress, DBusErrorResponse, HeaderFields, new_error, new_method_call
 
+from tuicc.connectivity import bluez_agent
 from tuicc.connectivity.bluez_agent import (
     REJECTED_ERROR,
+    SAME_ATTEMPT_SECONDS,
     UNKNOWN_METHOD_ERROR,
     BluezAgent,
     PairingRequest,
@@ -135,3 +138,78 @@ def test_stop_with_nothing_pending_sends_no_reply():
     agent.stop()
 
     assert router.sent == []
+
+
+# ---------- a device that wants to connect by itself ----------
+
+HEADPHONES, SPEAKER = "/org/bluez/hci0/dev_AA", "/org/bluez/hci0/dev_BB"
+
+
+@pytest.fixture
+def agent(monkeypatch):
+    """A BluezAgent with .router, .devices (path -> Device1 properties)
+    and a .now that only moves when the test moves it."""
+    agent = BluezAgent()
+    agent.router = agent._router = _StubRouter()
+    agent.devices = {
+        HEADPHONES: {"Address": ("s", "AA"), "Alias": ("s", "Headphones"), "Paired": ("b", True)},
+        SPEAKER: {"Address": ("s", "BB"), "Alias": ("s", "Speaker"), "Paired": ("b", True)},
+    }
+    agent.now = 1000.0
+    monkeypatch.setattr(bluez_agent.time, "monotonic", lambda: agent.now)
+    monkeypatch.setattr(agent, "_device_props", lambda path: agent.devices[path])
+    return agent
+
+
+def _asks_to_connect(agent, path, after=0):
+    """Whether it was refused."""
+    agent.now += after
+    addr = DBusAddress("/org/tuicc/BluetoothAgent", bus_name="org.bluez", interface="org.bluez.Agent1")
+    msg = new_method_call(addr, "AuthorizeService", "os", (path, "0000111e-0000-1000-8000-00805f9b34fb"))
+    agent._answer(msg)
+    reply = agent.router.sent.pop()
+    assert agent.router.sent == [] and reply.header.fields[HeaderFields.reply_serial] == msg.header.serial
+    return HeaderFields.error_name in reply.header.fields
+
+
+def test_a_refused_device_is_reported_once_per_attempt(agent):
+    assert agent.take_refused() is None
+
+    # Hands-free and music at once, then both again: one attempt.
+    for after in (0, 0.3, 15, 0.3):
+        assert _asks_to_connect(agent, HEADPHONES, after)
+    assert agent.take_refused() == ("AA", "Headphones")
+    assert agent.take_refused() is None
+
+    # Still the same one, although it was reported meanwhile.
+    assert _asks_to_connect(agent, HEADPHONES, SAME_ATTEMPT_SECONDS - 1)
+    assert _asks_to_connect(agent, HEADPHONES, SAME_ATTEMPT_SECONDS - 1)
+    assert agent.take_refused() is None
+
+    assert _asks_to_connect(agent, HEADPHONES, SAME_ATTEMPT_SECONDS + 1)
+    assert agent.take_refused() == ("AA", "Headphones")
+
+
+def test_attempts_nobody_was_told_about_do_not_pile_up(agent):
+    for path in (HEADPHONES, SPEAKER, HEADPHONES):
+        assert _asks_to_connect(agent, path, SAME_ATTEMPT_SECONDS + 1)
+
+    assert {agent.take_refused(), agent.take_refused()} == {("AA", "Headphones"), ("BB", "Speaker")}
+    assert agent.take_refused() is None
+
+
+def test_a_stranger_is_refused_without_a_word(agent):
+    agent.devices[HEADPHONES]["Paired"] = ("b", False)
+
+    assert _asks_to_connect(agent, HEADPHONES)
+    assert agent.take_refused() is None
+
+
+def test_a_device_bluez_knows_nothing_about_is_still_refused(agent, monkeypatch):
+    def unknown(path):
+        raise DBusErrorResponse(new_error(_fake_incoming_call(), "org.freedesktop.DBus.Error.UnknownObject"))
+
+    monkeypatch.setattr(agent, "_device_props", unknown)
+
+    assert _asks_to_connect(agent, HEADPHONES)
+    assert agent.take_refused() is None

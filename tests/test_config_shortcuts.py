@@ -195,6 +195,13 @@ def test_scan_keybind_defaults_to_s_when_absent(tmp_path, monkeypatch):
     assert cfg.keybinds["scan"] == resolve_key("s")
 
 
+def test_trust_keybind_defaults_to_t_when_absent(tmp_path, monkeypatch):
+    # Same reasoning again, for every config.toml from before the key.
+    _write_config(tmp_path, monkeypatch, _action_toml("Lock", shortcut=None))
+
+    assert load_config().keybinds["bt_trust_toggle"] == resolve_key("t")
+
+
 def test_scan_keybind_respects_explicit_config_value(tmp_path, monkeypatch):
     user_config = tmp_path / "config.toml"
     user_config.write_text(

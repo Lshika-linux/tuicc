@@ -547,6 +547,22 @@ def toggle_bluetooth(status, device_id: str) -> None:
         status.request_action("bluetooth", "connect", device_id)
 
 
+def refused_message(refused, devices, cfg) -> str | None:
+    """What to say about a device BluezAgent.take_refused() returned,
+    None when it has been trusted since."""
+    if refused is None:
+        return None
+    device_id, name = refused
+    if any(device.id == device_id and device.trusted for device in devices or []):
+        return None
+    key = key_label(cfg.keybinds["bt_trust_toggle"])
+    return f"{name} can't connect by itself, it isn't trusted: [{key}] in the Bluetooth list"
+
+
+def _trust_hint(cfg, trusted: bool) -> str:
+    return f"[{key_label(cfg.keybinds['bt_trust_toggle'])}] {'Untrust' if trusted else 'Trust'}"
+
+
 # ---------- forget confirm: a Y/N sub-state of browsing, not its own mode_stack tier ----------
 # Same shape resize_mode.py's own confirm_delete flag uses (and
 # bluetooth pairing's inline y/n, above) rather than the shared
@@ -955,17 +971,24 @@ def draw(stdscr, box, ctx, module_name):
         draw_centered_lines(stdscr, box, lines)
         return
 
-    # Fallback discoverability for wifi_forget/wifi_connect_hidden,
-    # cut right into the box's own bottom border — only when preview
-    # isn't in the layout at all (its own preview_footer already
-    # covers this otherwise, see _browsing_hint_footer) and only while
-    # actually browsing WiFi (nothing else uses these two keys). See
+    # Fallback discoverability for wifi_forget/wifi_connect_hidden and
+    # bt_trust_toggle, cut right into the box's own bottom border — only
+    # when preview isn't in the layout at all (its own preview_footer
+    # already covers this otherwise, see _browsing_hint_footer) and only
+    # while actually browsing the section that has these keys. See
     # _forget_hidden_hint_segments' own docstring for the full design;
     # _preview_available() is CLAUDE/NOTES/design-decisions.md
     # #module-self-sufficiency-vs-preview's own "mechanism #2", its
     # first real consumer.
-    if not _preview_available(ctx.config) and is_browsing() and browsing_section() == "wifi":
-        hint_segments = _forget_hidden_hint_segments(theme, ctx.config)
+    if not _preview_available(ctx.config) and is_browsing():
+        if browsing_section() == "wifi":
+            hint_segments = _forget_hidden_hint_segments(theme, ctx.config)
+        else:
+            device = selected_browsing_item("bluetooth", ctx.bluetooth_devices or [], ctx.selected_id)
+            hint_segments = (
+                [(_trust_hint(ctx.config, device.trusted), theme.get("urgent", 0))]
+                if device is not None and device.paired else []
+            )
         hint_w = sum(display_width(text) for text, _color in hint_segments)
         hint_x = x + max((w - hint_w) // 2, 1)
         _draw_segments(stdscr, y + h - 1, hint_x, hint_segments, max(w - 2, 0))
@@ -1648,7 +1671,7 @@ def _bt_discover_preview_text(devices, error, theme, discovering=False):
     return lines
 
 
-def _browsing_hint_footer(theme, cfg, section, connected, known=True, has_item=True, powered=True):
+def _browsing_hint_footer(theme, cfg, section, connected, known=True, has_item=True, powered=True, trusted=None):
     """The red "available keys" footer for a network/device's own
     preview — a separate boxed-off preview_footer (see NavItem.
     preview_footer's own docstring), not just another line of
@@ -1692,8 +1715,13 @@ def _browsing_hint_footer(theme, cfg, section, connected, known=True, has_item=T
     separate ones) — see defaults/config.toml's own comment: the
     header row's own "[P]WR" legend needs one shared letter to read
     correctly for both sections.
+
+    trusted: None for anything but a paired bluetooth device. [T] Trust
+    is only offered for those, and also with the radio off, where it
+    works just as well.
     """
     urgent = theme.get("urgent", 0)
+    trust_hint = f"   {_trust_hint(cfg, trusted)}" if trusted is not None else ""
     if not powered:
         power_key = cfg.keybinds["wifi_power_toggle"] if section == "wifi" else cfg.keybinds["bt_power_toggle"]
         # Bluetooth keeps Connect: remembered devices stay listed with
@@ -1701,7 +1729,7 @@ def _browsing_hint_footer(theme, cfg, section, connected, known=True, has_item=T
         # on by itself first. Wifi has no equivalent (no station, no
         # networks listed while off).
         connect_hint = (
-            f"[{key_label(cfg.keybinds['confirm'])}] Connect   "
+            f"[{key_label(cfg.keybinds['confirm'])}] Connect{trust_hint}   "
             if section != "wifi" and has_item else ""
         )
         return [(f"{connect_hint}[{key_label(power_key)}] Power   [Esc] Back", urgent)]
@@ -1713,7 +1741,7 @@ def _browsing_hint_footer(theme, cfg, section, connected, known=True, has_item=T
         # branch above) — found live, Rafi's own report: the "radio is
         # on" hint had no way to turn it back OFF.
         return [
-            (f"{connect_hint}[{key_label(cfg.keybinds['scan'])}] Scan", urgent),
+            (f"{connect_hint}[{key_label(cfg.keybinds['scan'])}] Scan{trust_hint}", urgent),
             (f"[{key_label(cfg.keybinds['bt_pairable_toggle'])}] Pairable   [{key_label(cfg.keybinds['bt_power_toggle'])}] Power   [Esc] Back", urgent),
         ]
     forget_hint = f"   [{key_label(cfg.keybinds['wifi_forget'])}] Forget" if (has_item and known) else ""
@@ -1894,6 +1922,7 @@ def _bt_row_nav_item(device, box, row, theme, status, cfg, adapter_info, discove
         preview_footer=_browsing_hint_footer(
             theme, cfg, "bluetooth", device.connected,
             powered=adapter_info.powered if adapter_info is not None and adapter_info.powered is not None else True,
+            trusted=device.trusted if device.paired else None,
         ),
         # Same reasoning _wifi_row_nav_item's own comment gives — d/n/o
         # (here: p/a) only ever usable from INSIDE browsing, so the

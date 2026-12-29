@@ -659,6 +659,20 @@ def test_bluez_actions_without_an_adapter_or_the_device_say_so(monkeypatch):
         backend.set_powered(True)
     with pytest.raises(RuntimeError, match="no Bluetooth adapter"):
         backend.set_pairable(True)
+    with pytest.raises(RuntimeError, match="no longer paired"):
+        backend.set_trusted("1C:6E:4C:9C:D0:41", True)
+
+
+def test_trusting_a_device_only_sets_its_trusted_flag(monkeypatch):
+    calls = _fake_bluez_dbus(monkeypatch, _objects_with_adapter_powered(False), powered_reads=[])
+
+    BluezBackend().set_trusted("1C:6E:4C:9C:D0:41", True)
+    BluezBackend().set_trusted("1C:6E:4C:9C:D0:41", False)
+
+    assert calls == [
+        ("org.freedesktop.DBus.Properties", "Set", ("org.bluez.Device1", "Trusted", ("b", trusted)))
+        for trusted in (True, False)
+    ]
 
 
 def _iwd(monkeypatch, objects, networks=()):

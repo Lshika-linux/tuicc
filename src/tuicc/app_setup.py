@@ -202,11 +202,14 @@ def build_app(preset_override: int | None = None) -> AppContext:
                 "discover": lambda _arg: bluetooth_backend.start_discovery(),
                 "set_powered": lambda powered: bluetooth_backend.set_powered(powered),
                 "set_pairable": lambda pairable: bluetooth_backend.set_pairable(pairable),
+                # A (device_id, trusted) tuple, as audio's set_volume below.
+                "set_trusted": lambda arg: bluetooth_backend.set_trusted(arg[0], arg[1]),
             },
             announce={
                 "discover": "Bluetooth scan",
                 "set_powered": "Bluetooth power",
                 "set_pairable": "Pairable",
+                "set_trusted": "Bluetooth trust",
             },
         ),
         # Single-object poll (not a list), same shape as "wifi_adapter"

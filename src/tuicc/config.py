@@ -870,6 +870,7 @@ def _build_config(user_data: dict, preset_override: int | None) -> Config:
     # one shared letter to read correctly for both sections at once.
     keybinds.setdefault("bt_power_toggle", resolve_key("p"))
     keybinds.setdefault("bt_pairable_toggle", resolve_key("a"))
+    keybinds.setdefault("bt_trust_toggle", resolve_key("t"))
     # Show/hide the typed characters while entering a wifi passphrase
     # (connectivity.py's R4 overlay). Deliberately Tab, not a plain
     # letter (every printable key typed there becomes part of the

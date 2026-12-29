@@ -165,3 +165,9 @@ class BluetoothBackend(ABC):
     @abstractmethod
     def set_pairable(self, pairable: bool) -> None:
         raise NotImplementedError
+
+    @abstractmethod
+    def set_trusted(self, device_id: str, trusted: bool) -> None:
+        """Whether the device may connect by itself from now on. Doesn't
+        connect or disconnect anything."""
+        raise NotImplementedError

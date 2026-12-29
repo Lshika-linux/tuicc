@@ -13,7 +13,11 @@ import curses
 import re
 from types import SimpleNamespace
 
+import pytest
+
 from tuicc.connectivity.model import WifiNetwork, BluetoothDevice, AdapterInfo, ConnectionDiagnostics, BluetoothAdapterInfo
+from tuicc.context import RenderContext
+from tuicc.model import WMState
 from tuicc.modules import connectivity as connectivity_module
 from tuicc.modules.connectivity import (
     _action_progress_line,
@@ -33,6 +37,7 @@ from tuicc.modules.connectivity import (
     _scanning_dot,
     _status_dot,
     _browsing_hint_footer,
+    _bt_row_nav_item,
     _empty_browsing_nav_item,
     _build_rows,
     connected_first,
@@ -65,6 +70,9 @@ from tuicc.modules.connectivity import (
     required_fh,
 )
 from tuicc.render_utils import display_width
+
+from _curses_stub import FakeStdscr
+from _fresh_install_helpers import FreshInstallStatus, load_packaged_default_config
 
 
 # ---------- required_fh ----------
@@ -550,7 +558,7 @@ def _cfg():
     return SimpleNamespace(keybinds={
         "scan": ord("s"), "confirm": ord("\n"),
         "wifi_forget": ord("f"), "wifi_connect_hidden": ord("h"), "wifi_power_toggle": ord("p"),
-        "bt_power_toggle": ord("p"), "bt_pairable_toggle": ord("a"),
+        "bt_power_toggle": ord("p"), "bt_pairable_toggle": ord("a"), "bt_trust_toggle": ord("t"),
     })
 
 
@@ -1138,6 +1146,50 @@ def test_browsing_hint_footer_bluetooth_device_keeps_connect_when_off():
     footer = _browsing_hint_footer(_theme(), _cfg(), "bluetooth", connected=False, powered=False)
 
     assert footer == [("[Enter] Connect   [P] Power   [Esc] Back", _theme()["urgent"])]
+
+
+@pytest.mark.parametrize("device, powered, first_line", [
+    ({}, True, "[Enter] Connect   [S] Scan   [T] Trust"),
+    ({"trusted": True, "connected": True}, True, "[Enter] Disconnect   [S] Scan   [T] Untrust"),
+    ({"paired": False}, True, "[Enter] Connect   [S] Scan"),
+    # A flag like any other, the radio isn't needed for it.
+    ({}, False, "[Enter] Connect   [T] Trust   [P] Power   [Esc] Back"),
+    ({"paired": False}, False, "[Enter] Connect   [P] Power   [Esc] Back"),
+])
+def test_trust_is_offered_for_paired_devices(device, powered, first_line):
+    device = BluetoothDevice(**{"id": "AA", "name": "Headphones", "connected": False, **device})
+
+    item = _bt_row_nav_item(
+        device, (0, 0, 40, 12), 1, _theme(), None, _cfg(), BluetoothAdapterInfo(powered=powered), discovering=False)
+
+    assert item.preview_footer[0] == (first_line, _theme()["urgent"])
+
+
+@pytest.mark.parametrize("device, on_the_border", [
+    ({}, ["[T] Trust"]),
+    ({"trusted": True}, ["[T] Untrust"]),
+    ({"paired": False}, []),
+])
+@pytest.mark.parametrize("preview", [False, True])
+def test_trust_is_offered_on_the_border_when_there_is_no_preview(tmp_path, monkeypatch, device, on_the_border, preview):
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    if not preview:
+        cfg.layout.boxes = [box for box in cfg.layout.boxes if box.name != "preview"]
+    ctx = RenderContext(
+        state=WMState(), selected_id="connectivity:bt:AA", focus_id=None, theme=_theme(), config=cfg,
+        active_module="connectivity", status=FreshInstallStatus(),
+        bluetooth_devices=[BluetoothDevice(**{"id": "AA", "name": "Headphones", "connected": False, **device})],
+    )
+    stdscr = FakeStdscr()
+
+    connectivity_module.start_browsing("bluetooth")
+    try:
+        connectivity_module.draw(stdscr, (3, 2, 50, 12), ctx, "connectivity")
+    finally:
+        connectivity_module.stop_browsing()
+
+    [_border, *hints] = [text for y, _x, text, _attr in stdscr.calls if y == 2 + 12 - 1]
+    assert hints == ([] if preview else on_the_border)
 
 
 def test_browsing_hint_footer_wifi_omits_forget_when_not_known():

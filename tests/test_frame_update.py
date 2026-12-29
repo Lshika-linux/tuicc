@@ -36,7 +36,7 @@ from tuicc import pending_moves, winrestore
 from tuicc.pending_moves import PendingMovesQueue, queue_launcher_spawn, queue_restore_entry, FAST_POLL_SECONDS, MOVE_TIMEOUT_SECONDS
 from tuicc.winrestore import TiledRestoreState
 from tuicc.wm_config_parser import WmConfigInfo
-from tuicc.connectivity.model import WifiNetwork
+from tuicc.connectivity.model import BluetoothDevice, WifiNetwork
 from tuicc.media.model import Player
 
 from _curses_stub import FakeStdscr
@@ -65,9 +65,13 @@ class _FakeAgent:
         self.cancel_current_calls = 0
         self.mailbox = mailbox if mailbox is not None else _FakeMailbox()
         self._error = error
+        self.refused = []  # what take_refused() is yet to return
 
     def cancel_current(self):
         self.cancel_current_calls += 1
+
+    def take_refused(self):
+        return self.refused.pop(0) if self.refused else None
 
     def get_error(self):
         return self._error
@@ -595,6 +599,63 @@ def test_an_action_that_failed_in_the_background_is_said_out_loud(tmp_path, monk
 
     assert loop_state.resize_message == "Bluetooth scan failed: Bluetooth is off"
     assert loop_state.resize_message_urgent is True
+
+
+HEADPHONES_REFUSED = "Headphones can't connect by itself, it isn't trusted: [T] in the Bluetooth list"
+
+
+def _app_that_refused(tmp_path, monkeypatch, *names, trusted=False):
+    agent = _FakeAgent()
+    agent.refused = [(name, name) for name in names]
+    devices = [BluetoothDevice(id=name, name=name, connected=False, trusted=trusted) for name in names]
+    app = _app(tmp_path, monkeypatch, provider=_FakeProvider(self_focused_value=True),
+               status=_FakeStatusWorker({"bluetooth": devices}), bluez_agent=agent)
+    return app, agent
+
+
+def test_a_refused_bluetooth_device_is_reported(tmp_path, monkeypatch):
+    app, _agent = _app_that_refused(tmp_path, monkeypatch, "Headphones", "Speaker")
+    loop_state = LoopState(self_was_focused=True)
+
+    _frame(app, loop_state)
+    assert loop_state.resize_message == HEADPHONES_REFUSED
+    assert loop_state.resize_message_urgent is True
+
+    _frame(app, loop_state)
+    assert loop_state.resize_message == HEADPHONES_REFUSED  # the other one waits for its turn
+
+    loop_state.resize_message = None
+    _frame(app, loop_state)
+    assert loop_state.resize_message.startswith("Speaker can't connect by itself")
+
+
+@pytest.mark.parametrize("nobody_would_see_it", [
+    lambda app, loop_state, modes: setattr(app.provider, "self_focused_value", False),
+    lambda app, loop_state, modes: setattr(loop_state, "resize_message", "Saved preset 1"),
+    lambda app, loop_state, modes: setattr(modes["resize"], "active", True),
+    lambda app, loop_state, modes: setattr(modes["spawn_picker"], "active", True),
+    lambda app, loop_state, modes: setattr(modes["help_state"], "active", True),
+], ids=["hidden", "another message", "resizing", "spawn picker", "help"])
+def test_a_refused_bluetooth_device_is_reported_only_when_it_can_be_seen(tmp_path, monkeypatch, nobody_would_see_it):
+    app, agent = _app_that_refused(tmp_path, monkeypatch, "Headphones")
+    loop_state = LoopState(self_was_focused=True)
+    modes = {"resize": ResizeState(), "spawn_picker": SpawnPickerState(), "help_state": HelpState()}
+    nobody_would_see_it(app, loop_state, modes)
+
+    _frame(app, loop_state, **modes)
+
+    assert loop_state.resize_message != HEADPHONES_REFUSED
+    assert agent.refused == [("Headphones", "Headphones")]  # still to be told
+
+
+def test_a_device_trusted_since_it_was_refused_is_not_reported(tmp_path, monkeypatch):
+    app, agent = _app_that_refused(tmp_path, monkeypatch, "Headphones", trusted=True)
+    loop_state = LoopState(self_was_focused=True)
+
+    _frame(app, loop_state)
+
+    assert loop_state.resize_message is None
+    assert agent.refused == []
 
 
 def test_timed_out_pending_move_sets_a_failure_toast(tmp_path, monkeypatch):

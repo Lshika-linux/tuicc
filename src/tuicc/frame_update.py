@@ -426,6 +426,15 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     # Read once for the whole frame: another thread replaces these lists,
     # and the selection has to be in the very list that gets drawn.
     networks, devices = status_worker.get("wifi"), status_worker.get("bluetooth")
+
+    # Waits until it can be seen: tuicc has the focus and nothing else
+    # is on the top line.
+    if (bluez_agent is not None and has_focus and loop_state.resize_message is None
+            and not (resize.active or spawn_picker.active or help_state.active)):
+        refused = connectivity_mode.refused_message(bluez_agent.take_refused(), devices, cfg)
+        if refused is not None:
+            show_toast(loop_state, refused, 8.0, urgent=True)
+
     if connectivity_mode.is_browsing():
         section = connectivity_mode.browsing_section()
         shown = connectivity_mode.connected_first(networks if section == "wifi" else devices) or []

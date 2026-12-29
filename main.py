@@ -256,6 +256,13 @@ def handle_connectivity_browsing(key, loop_state, cfg, status_worker, next_item_
             status_worker.request_action("bluetooth", "set_pairable", not adapter.pairable, pending_key="pairable")
             connectivity_mode.flash_header_action(section, "pairable")
         return True
+    if section == "bluetooth" and key == cfg.keybinds["bt_trust_toggle"]:
+        # As with wifi_forget: only offered where it means something. Not
+        # the device's own id as pending_key, that is for connecting.
+        if selected is not None and selected.paired:
+            status_worker.request_action(
+                "bluetooth", "set_trusted", (selected.id, not selected.trusted), pending_key=f"trust:{selected.id}")
+        return True
     if key == cfg.keybinds["confirm"]:
         if selected is not None and section == "wifi":
             connectivity_mode.toggle_wifi(status_worker, selected.ssid)
