@@ -22,6 +22,19 @@ WIDE_BLANK = "\u3000"
 _wide_glyphs: dict[tuple[int, int], str] = {}
 
 
+_CONTROL_CHARACTERS = {code: " " for code in (*range(0x20), *range(0x7F, 0xA0))}
+
+
+def printable(text: str) -> str:
+    """text with a space for every control character. Window titles, song
+    names and the SSIDs of strangers can hold any: a line break goes on
+    outside its box and erases the rest of the row, an escape sequence
+    reaches the terminal, and with a NUL addstr() raises. Everything
+    below that measures, cuts or draws a text starts with this, so there
+    is no need to call it anywhere else."""
+    return text.translate(_CONTROL_CHARACTERS)
+
+
 def display_width(text: str) -> int:
     """Real terminal column width of text — NOT len(text), which counts
     Unicode codepoints, not rendered columns. The two only diverge once
@@ -45,12 +58,9 @@ def display_width(text: str) -> int:
     wcswidth('☀️') correctly reports 2, the real rendered width,
     because it understands the variation-selector SEQUENCE as a unit.
 
-    Returns 0 (never a negative) for a string wcswidth() can't measure
-    (embedded control characters) — same "floor at 0, never guess"
-    discipline centered_x() already had before this existed.
+    A control character counts as the space printable() makes of it.
     """
-    width = wcswidth(text)
-    return width if width is not None and width >= 0 else 0
+    return wcswidth(printable(text))
 
 
 def wc_truncate(text: str, max_width: int) -> str:
@@ -64,6 +74,7 @@ def wc_truncate(text: str, max_width: int) -> str:
     """
     if max_width <= 0:
         return ""
+    text = printable(text)
     result = []
     used = 0
     i = 0
@@ -111,6 +122,7 @@ def draw_width_safe(stdscr, row, col, text, color):
     "38°C". curses gets a WIDE_BLANK instead, which it measures
     correctly, and flush_wide_glyphs() paints the emoji over it.
     """
+    text = printable(text)
     x = col
     run_start = 0
     i = 0
@@ -195,7 +207,7 @@ def draw_box_outline(stdscr, y, x, h, w, color_pair=0, title=None):
 
     try:
         if title:
-            label = f" {title} "
+            label = f" {printable(title)} "
             available = max(w - 2, 0)
             if display_width(label) >= available:
                 top = "┌" + "─" * (w - 2) + "┐"
@@ -561,6 +573,7 @@ def marquee_text(text: str, width: int, now: float) -> str:
     """
     if width <= 0:
         return ""
+    text = printable(text)
     if display_width(text) <= width:
         return text
     gap = "   "
@@ -590,7 +603,7 @@ def wrap_text(text: str, width: int) -> list[str]:
     """
     if width <= 0:
         return [""]
-    words = text.split(" ")
+    words = printable(text).split(" ")
     lines = []
     current = ""
     for word in words:

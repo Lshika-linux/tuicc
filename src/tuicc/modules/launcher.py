@@ -733,12 +733,12 @@ def draw(stdscr, box, ctx, module_name):
     cx = x + 2
     for i in shown:
         name, _cmd, _app_id = results[i]
-        letter = (name.strip()[:1] or "?").upper()
         # .desktop app names can genuinely contain wide/CJK characters
         # or emoji — a 14-CODEPOINT slice could measure well past 14
         # real columns, throwing off every following item's position on
         # this row (see cx's own advance below).
         label = wc_truncate(name, 14)
+        letter = (label.strip()[:1] or "?").upper()
         is_sel = (i == sel)
         badge_color = theme.get("selected", 0) if is_sel else theme.get("accent", 0)
         text_color = theme.get("selected", 0) if is_sel else theme.get("text", 0)
