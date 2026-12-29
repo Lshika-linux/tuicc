@@ -7,6 +7,8 @@ preset), rather than re-testing the collision algorithm in isolation,
 so a change to load_config()'s wiring would actually be caught here.
 """
 
+import tomllib
+
 import pytest
 
 import tuicc.config as config_module
@@ -377,3 +379,22 @@ def test_terminal_command_is_read_from_config(tmp_path, monkeypatch):
 def test_a_terminal_command_that_cannot_be_split_is_refused_at_load_time(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="terminal_command"):
         _load_with_extra(tmp_path, monkeypatch, "\n[launcher]\nterminal_command = \"foot -T 'my\"\n")
+
+
+# ---------- which file is wrong ----------
+
+@pytest.mark.parametrize("file, content, reason", [
+    ("config.toml", "[layout]\npreset = one\n", tomllib.TOMLDecodeError),
+    ("config.toml", "[theme]\naccent = 'cyan'\n", KeyError),  # nothing but a theme
+    ("presets/1.toml", "[[box]]\nname = sidebar\n", tomllib.TOMLDecodeError),
+    ("presets/1.toml", "[[box]]\nname = 'sidebar'\nx = 0.0\nw = 1.0\nh = 1.0\n", KeyError),
+    ("presets/1.toml", "[[box]]\nname = 'sidebar'\nx = 0.0\ny = 0.0\nh = 1.0\n", ValueError),
+])
+def test_an_error_in_a_settings_file_says_which_one(tmp_path, monkeypatch, file, content, reason):
+    _write_config(tmp_path, monkeypatch, _action_toml("Lock"))
+    (tmp_path / file).write_text(content)
+
+    with pytest.raises(reason) as error:
+        load_config()
+
+    assert error.value.__notes__ == [f"in {tmp_path / file}"]

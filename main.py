@@ -9,9 +9,12 @@ import contextlib
 import curses
 import dataclasses
 import errno
+import functools
 import os
 import shlex
 import sys
+import termios
+import threading
 import time
 import traceback
 
@@ -95,6 +98,39 @@ def file_errors_shown(loop_state, failed, help_state=None):
         show_toast(loop_state, message, 5.0, urgent=True)
         if help_state is not None:
             help_state.color_message = message
+
+
+def write_crash_log(error: BaseException) -> Path | None:
+    """What went wrong, for later: the terminal is gone or drawn over by
+    then. None if the log can't be written either."""
+    path = pending_moves.SPAWN_LOG_DIR / f"crash_{int(time.time())}.log"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(traceback.format_exception(error)), encoding="utf-8", errors="backslashreplace")
+    except OSError:
+        return None
+    return path
+
+
+def background_thread_failed(failed, loop_state):
+    """In place of Python's own handling, which prints the traceback
+    across whatever is on the screen."""
+    crash_log = write_crash_log(failed.exc_value)
+    show_toast(loop_state, f"Internal error: {crash_log or failed.exc_value}", 10.0, urgent=True)
+
+
+def show_why_it_ended(error: Exception, crash_log: Path | None):
+    """Started by a key of the window manager, tuicc has the terminal
+    window to itself, and that closes as soon as tuicc is gone. So the
+    window waits until the reason has been read."""
+    if not sys.stdin.isatty():
+        return
+    print("tuicc stopped:\n\n" + "".join(traceback.format_exception_only(error)))
+    if crash_log is not None:
+        print(f"Details: {crash_log}\n")
+    termios.tcflush(sys.stdin, termios.TCIFLUSH)  # a key pressed before is no answer
+    with contextlib.suppress(EOFError, KeyboardInterrupt):
+        input("Press Enter to close ")
 
 
 # Module-level, not closures (CLAUDE/NOTES/design-decisions.md
@@ -881,6 +917,7 @@ def main(stdscr):
         theme_pairs=app.theme_pairs,
         active_module=cfg.layout.boxes[0].name if cfg.layout.boxes else None,
     )
+    threading.excepthook = functools.partial(background_thread_failed, loop_state=loop_state)
     # build_app() stays deliberately stdscr-free (see its own docstring)
     # — the "background" role's own fill can only be applied here, the
     # first point main() actually has both theme_pairs and stdscr
@@ -1277,20 +1314,8 @@ if __name__ == "__main__":
         curses.wrapper(main)
     except KeyboardInterrupt:
         pass
-    except Exception:
-        # curses.wrapper's own try/finally already restored the
-        # terminal before this — the problem this catches is that the
-        # traceback which follows can still be lost completely: launched
-        # via a WM keybind/toggle script, the terminal window itself
-        # commonly closes the instant this process exits, taking
-        # whatever just printed to stderr down with it. Same
-        # no-silent-failure reasoning pending_moves.SPAWN_LOG_DIR
-        # already applies to a SPAWNED app's crash, extended to tuicc's
-        # own. Re-raised after logging — still shows/exits normally for
-        # anyone watching an interactive terminal, this is a durable
-        # copy, not a replacement.
-        crash_log = pending_moves.SPAWN_LOG_DIR / f"crash_{int(time.time())}.log"
-        crash_log.parent.mkdir(parents=True, exist_ok=True)
-        with open(crash_log, "w") as f:
-            traceback.print_exc(file=f)
+    except Exception as e:
+        # curses.wrapper's own try/finally already restored the terminal.
+        # Raised again for whoever started tuicc from a shell.
+        show_why_it_ended(e, write_crash_log(e))
         raise

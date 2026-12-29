@@ -1028,3 +1028,56 @@ def test_handle_resize_editing_ordinary_key_falls_through_to_the_editor(tmp_path
     assert still_claiming is False
     assert resize.editing is False
     assert resize.active is True
+
+
+# ---------- errors nothing else catches ----------
+
+def _an_error():
+    try:
+        raise RuntimeError("the bus is gone \udcff")
+    except RuntimeError as e:
+        return e
+
+
+def test_the_crash_log_has_the_whole_traceback(tmp_path, monkeypatch):
+    monkeypatch.setattr(main.pending_moves, "SPAWN_LOG_DIR", tmp_path / "logs")
+
+    text = main.write_crash_log(_an_error()).read_text()
+
+    assert "_an_error" in text
+    assert "RuntimeError: the bus is gone" in text
+
+
+def test_a_crash_log_that_cant_be_written_is_no_second_error(tmp_path, monkeypatch):
+    (tmp_path / "logs").write_text("a file, not a folder")
+    monkeypatch.setattr(main.pending_moves, "SPAWN_LOG_DIR", tmp_path / "logs")
+
+    assert main.write_crash_log(_an_error()) is None
+
+
+def test_a_background_thread_that_fails_is_a_message_not_a_traceback_on_the_screen(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(main.pending_moves, "SPAWN_LOG_DIR", tmp_path)
+    loop_state = LoopState(theme_pairs={})
+    monkeypatch.setattr(
+        main.threading, "excepthook", main.functools.partial(main.background_thread_failed, loop_state=loop_state)
+    )
+
+    def _fail():
+        raise RuntimeError("the bus is gone")
+
+    thread = main.threading.Thread(target=_fail)
+    thread.start()
+    thread.join()
+
+    (log,) = tmp_path.glob("crash_*.log")
+    assert loop_state.resize_message == f"Internal error: {log}"
+    assert "the bus is gone" in log.read_text()
+    assert capsys.readouterr() == ("", "")
+
+
+def test_nobody_is_asked_to_press_a_key_without_a_terminal(monkeypatch, capsys):
+    monkeypatch.setattr(main.sys, "stdin", SimpleNamespace(isatty=lambda: False))
+
+    main.show_why_it_ended(_an_error(), None)
+
+    assert capsys.readouterr().out == ""

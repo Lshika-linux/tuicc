@@ -29,6 +29,7 @@ Beyond layout, this also resolves [theme] colors (via theme.py) and
 values — config.py is where raw TOML becomes the objects/numbers
 the rest of tuicc actually consumes.
 """
+import contextlib
 import re
 import shlex
 import shutil
@@ -164,15 +165,30 @@ def ensure_all_packaged_presets_exist() -> None:
         ensure_preset_exists(preset_number)
 
 
+@contextlib.contextmanager
+def _named_in_errors(path: Path):
+    """Whatever is wrong with a settings file, the error says which one
+    it is. The parser only knows the line, a missing key not even that."""
+    try:
+        yield
+    except (KeyError, TypeError, ValueError) as e:
+        if not hasattr(e, "__notes__"):  # said by an inner one, about its own file
+            e.add_note(f"in {path}")
+        raise
+
+
 def load_toml(path: Path) -> dict:
-    with open(path, "rb") as f:
+    with _named_in_errors(path), open(path, "rb") as f:
         return tomllib.load(f)
 
 
 def build_layout_from_preset(preset_number: int) -> Layout:
     preset_path = ensure_preset_exists(preset_number)
-    data = load_toml(preset_path)
+    with _named_in_errors(preset_path):
+        return _build_layout(load_toml(preset_path), preset_number)
 
+
+def _build_layout(data: dict, preset_number: int) -> Layout:
     boxes = []
     for box_data in data["box"]:
         w = box_data.get("w")
@@ -774,9 +790,11 @@ def load_config(preset_override: int | None = None) -> Config:
     """
     ensure_user_config_exists()
     ensure_all_packaged_presets_exist()
+    with _named_in_errors(USER_CONFIG_PATH):
+        return _build_config(load_toml(USER_CONFIG_PATH), preset_override)
 
-    user_data = load_toml(USER_CONFIG_PATH)
 
+def _build_config(user_data: dict, preset_override: int | None) -> Config:
     preset_number = preset_override if preset_override is not None else user_data["layout"]["preset"]
     layout = build_layout_from_preset(preset_number)
 
