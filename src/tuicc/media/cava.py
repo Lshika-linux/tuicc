@@ -20,6 +20,7 @@ if the box width doesn't match exactly.
 
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 CONFIG_PATH = Path.home() / ".config" / "tuicc" / "cava.conf"
@@ -32,6 +33,10 @@ CONFIG_PATH = Path.home() / ".config" / "tuicc" / "cava.conf"
 # resolution is available that frame. 64 gives headroom for up to 8
 # rows of 8-level resolution each — more sinks than any realistic setup.
 ASCII_MAX_RANGE = 64
+
+# How long a cava that ended on its own is left alone. start() is called
+# on every frame, so it would be started thirty times a second otherwise.
+RETRY_SECONDS = 30.0
 
 # method = pipewire, not left to cava's own auto-detection order — every
 # current sway/i3 desktop this project targets runs PipeWire (same
@@ -85,23 +90,25 @@ class CavaReader:
         # to fail identically every single time, for as long as
         # anything plays — cheap insurance, not a correctness issue.
         self._binary_missing = False
+        self._not_before = 0.0  # time.monotonic() of the next try, see RETRY_SECONDS
 
     def is_running(self) -> bool:
         return self._process is not None and self._process.poll() is None
 
     def start(self):
-        """No-op if already running, or if a previous attempt already
-        found the binary missing — main.py calls this every frame
-        something's playing rather than tracking "did I already try
-        this" itself, same convenience stop() gives below.
+        """No-op if already running, if a previous attempt already
+        found the binary missing, or shortly after one that failed —
+        main.py calls this every frame something's playing rather than
+        tracking "did I already try this" itself, same convenience
+        stop() gives below.
         """
-        if self.is_running() or self._binary_missing:
+        if self.is_running() or self._binary_missing or time.monotonic() < self._not_before:
             return
-        self._write_config()
+        self._not_before = time.monotonic() + RETRY_SECONDS
         with self._lock:
-            self._error = None
             self._frame = None
         try:
+            self._write_config()
             self._process = subprocess.Popen(
                 ["cava", "-p", str(CONFIG_PATH)],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -118,6 +125,10 @@ class CavaReader:
             self._binary_missing = True
             self._process = None
             return
+        except OSError as e:
+            with self._lock:
+                self._error = f"cava: {e.strerror}"
+            return
         self._thread = threading.Thread(target=self._read_loop, daemon=True)
         self._thread.start()
 
@@ -128,18 +139,20 @@ class CavaReader:
         to hang, just cheap insurance against a background thread never
         rejoining and leaking a real audio-capture process.
         """
-        if self._process is None:
-            return
-        self._process.terminate()
-        try:
-            self._process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            self._process.kill()
-            self._process.wait()
-        self._process = None
-        self._thread = None
+        self._not_before = 0.0
+        # Before it ends, or _read_loop() takes that for a failure.
+        process, self._process = self._process, None
+        if process is not None:
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            self._thread = None
         with self._lock:
             self._frame = None
+            self._error = None
 
     def get_frame(self):
         """The latest parsed line of bar heights, or None if cava isn't
@@ -182,6 +195,7 @@ class CavaReader:
                 heights = parse_cava_line(line)
                 with self._lock:
                     self._frame = heights
+                    self._error = None  # of the try before
         except Exception as e:
             with self._lock:
                 self._error = str(e) or type(e).__name__

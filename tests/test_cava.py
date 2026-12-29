@@ -1,11 +1,12 @@
 """Tests for the cava visualizer reader's pure logic (parse_cava_line)
-plus the parts of CavaReader that don't need a real cava subprocess —
-same split test_media.py uses for mpris.py's D-Bus side: what's tested
-here is the pure data-shaping and the synchronous start()-failure path,
-not the background thread's actual streaming behavior.
+plus CavaReader's start()/stop(), the latter with small shell scripts in
+cava's place where a process is needed.
 """
 
+import errno
+import os
 import subprocess
+import time
 
 import pytest
 
@@ -123,6 +124,108 @@ def test_start_is_a_noop_if_already_running(monkeypatch, tmp_path):
     reader.start()
 
     assert calls == []  # Popen never called again
+
+
+# ---------- a cava that doesn't work ----------
+
+@pytest.fixture
+def cava_script(monkeypatch, tmp_path):
+    """cava_script(body) puts a cava with that body on the PATH, and
+    counts how many times it ran in the file it returns."""
+    monkeypatch.setattr(cava_module, "CONFIG_PATH", tmp_path / "cava.conf")
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    runs = tmp_path / "runs"
+    runs.touch()
+
+    def write(body):
+        script = tmp_path / "cava"
+        script.write_text(f"#!/bin/sh\necho >> {runs}\n{body}\n")
+        script.chmod(0o755)
+        return runs
+
+    return write
+
+
+def _until(condition):
+    deadline = time.monotonic() + 5
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def _runs(runs):
+    return len(runs.read_text())
+
+
+def test_a_cava_that_ends_at_once_is_not_started_on_every_frame(cava_script):
+    runs = cava_script("echo 'no audio device' >&2; exit 1")
+    reader = CavaReader()
+
+    reader.start()
+    _until(lambda: reader.get_error() is not None)
+    for _frame in range(5):
+        reader.start()
+
+    assert reader.get_error() == "no audio device"
+    assert _runs(runs) == 1
+
+
+def test_it_gets_another_try_later_and_its_error_goes_when_it_works(cava_script, monkeypatch):
+    runs = cava_script("exit 1")
+    reader = CavaReader()
+    reader.start()
+    _until(lambda: reader.get_error() is not None)
+
+    cava_script("echo '1;2;3'; exec sleep 30")
+    now = time.monotonic()
+    monkeypatch.setattr(cava_module.time, "monotonic", lambda: now + cava_module.RETRY_SECONDS + 1)
+    reader.start()
+    monkeypatch.undo()
+    _until(lambda: reader.get_frame() == [1, 2, 3])
+
+    assert _runs(runs) == 2
+    assert reader.get_error() is None
+    reader.stop()
+
+
+def test_music_that_is_paused_and_goes_on_starts_it_right_away(cava_script):
+    runs = cava_script("echo '1;2;3'; exec sleep 30")
+    reader = CavaReader()
+
+    for _song in range(2):
+        reader.start()
+        _until(lambda: reader.get_frame() == [1, 2, 3])
+        reader.stop()
+
+    assert _runs(runs) == 2
+
+
+def test_stopping_it_is_not_an_error(cava_script):
+    # Its output ends while stop() still waits for it.
+    cava_script("trap 'exec 1>&-; sleep 0.2; exit' TERM; echo '1;2;3'; while :; do sleep 0.02; done")
+    reader = CavaReader()
+    reader.start()
+    _until(lambda: reader.get_frame() is not None)
+    thread = reader._thread
+    reader.stop()
+    thread.join(timeout=5)
+
+    assert reader.get_error() is None
+
+
+def test_a_config_that_cant_be_written_is_an_error(cava_script, monkeypatch):
+    runs = cava_script("exec sleep 30")
+
+    def refuse(self):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    monkeypatch.setattr(CavaReader, "_write_config", refuse)
+    reader = CavaReader()
+
+    reader.start()
+
+    assert reader.get_error() == "cava: No space left on device"
+    assert _runs(runs) == 0
 
 
 # ---------- config file generation ----------
