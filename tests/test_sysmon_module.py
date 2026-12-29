@@ -101,21 +101,21 @@ def test_handle_nice_key_escape_cancels_and_returns_false():
     assert is_editing_nice() is False
 
 
-def test_apply_nice_edit_success_calls_setpriority(monkeypatch):
+def test_apply_nice_edit_changes_the_process_and_closes(monkeypatch):
     _reset_module_state()
     calls = []
-    monkeypatch.setattr(sysmon_module.os, "setpriority", lambda which, pid, value: calls.append((which, pid, value)))
+    monkeypatch.setattr(sysmon_module, "renice", lambda pid, value: calls.append((pid, value)))
     start_nice_edit("1", pid=100, current=None)
     handle_nice_key(ord("7"))
     result = apply_nice_edit()
     assert result == ("1", 7)
-    assert calls == [(sysmon_module.os.PRIO_PROCESS, 100, 7)]
+    assert calls == [(100, 7)]
     assert is_editing_nice() is False
 
 
 def test_apply_nice_edit_out_of_range_keeps_editing_open(monkeypatch):
     _reset_module_state()
-    monkeypatch.setattr(sysmon_module.os, "setpriority", lambda *a: (_ for _ in ()).throw(AssertionError("should not be called")))
+    monkeypatch.setattr(sysmon_module, "renice", lambda *a: (_ for _ in ()).throw(AssertionError("should not be called")))
     start_nice_edit("1", pid=100, current=None)
     handle_nice_key(ord("9"))
     handle_nice_key(ord("9"))  # "99" -> out of 0..19 range

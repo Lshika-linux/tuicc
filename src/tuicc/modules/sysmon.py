@@ -21,6 +21,7 @@ import os
 from tuicc.keybinds import key_label
 from tuicc.modules import launcher as launcher_mode
 from tuicc.navigation import NavItem
+from tuicc.procmon import renice
 from tuicc.render_utils import draw_box_outline, draw_centered_lines, display_width, wc_truncate
 from tuicc.sensors import describe_sensor
 from tuicc.windowed_list import VISIBLE_SLOTS, header_with_count, section_nav_indices, section_rows, window_start
@@ -97,13 +98,12 @@ def handle_nice_key(key: int) -> bool:
 
 
 def apply_nice_edit() -> tuple[str, int] | None:
-    """(window_id, applied_value) on success. Applies immediately via
-    os.setpriority — no confirm dialog on top (NICE is safe enough not
-    to need one, unlike KILL). None (edit stays open) when the typed
-    value is empty, unparseable, or outside 0..19. A real setpriority
-    permission failure is deliberately not caught here — it propagates,
-    same no-silent-failure stance as elsewhere, unlike "out of range"
-    which is just correctable user input.
+    """(window_id, applied_value) on success. Applies immediately, no
+    confirm dialog on top (NICE is safe enough not to need one, unlike
+    KILL). None (edit stays open) when the typed value is empty,
+    unparseable, or outside 0..19. A real failure closes the edit and
+    raises OSError, for main.py to show: a normal user can only raise
+    the value, and the process may be gone by now.
     """
     global _nice_target, _nice_input
     if _nice_target is None:
@@ -116,9 +116,9 @@ def apply_nice_edit() -> tuple[str, int] | None:
         return None
     window_id = _nice_target["window_id"]
     pid = _nice_target["pid"]
-    os.setpriority(os.PRIO_PROCESS, pid, value)
     _nice_target = None
     _nice_input = ""
+    renice(pid, value)
     return window_id, value
 
 

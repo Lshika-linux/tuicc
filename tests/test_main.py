@@ -15,6 +15,8 @@ idempotent), and main(stdscr) itself never runs (guarded by
 `if __name__ == "__main__":`).
 """
 
+import errno
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -284,24 +286,50 @@ def test_handle_winrestore_naming_escape_cancels_without_writing(monkeypatch):
     assert cfg.winrestore_names[1] == "Slot 1"
 
 
-def test_handle_sysmon_nice_confirm_applies(monkeypatch):
-    monkeypatch.setattr("os.setpriority", lambda *a: None)
+def _edit_nice(typed, monkeypatch, renice):
+    """Types a nice value for pid 1234 and presses Enter."""
+    monkeypatch.setattr(main.sysmon_mode, "renice", renice)
     cfg = SimpleNamespace(keybinds={"confirm": ord("\n")})
+    loop_state = LoopState()
     main.sysmon_mode.start_nice_edit("w1", pid=1234, current=0)
-    try:
-        main.handle_sysmon_nice(ord("5"), cfg)
-        still_claiming = main.handle_sysmon_nice(cfg.keybinds["confirm"], cfg)
-        assert still_claiming is False
-        assert main.sysmon_mode.is_editing_nice() is False
-    finally:
-        main.sysmon_mode.handle_nice_key(27)
+    for char in typed:
+        main.handle_sysmon_nice(ord(char), loop_state, cfg)
+    return main.handle_sysmon_nice(cfg.keybinds["confirm"], loop_state, cfg), loop_state
+
+
+def test_handle_sysmon_nice_confirm_applies(monkeypatch):
+    calls = []
+
+    still_claiming, loop_state = _edit_nice("5", monkeypatch, lambda *args: calls.append(args))
+
+    assert calls == [(1234, 5)]
+    assert still_claiming is False
+    assert main.sysmon_mode.is_editing_nice() is False
+    assert loop_state.resize_message is None
+
+
+@pytest.mark.parametrize("error, reason", [
+    (errno.EACCES, "only root can lower it"),
+    (errno.ESRCH, "the process is gone"),
+    (errno.EPERM, "Operation not permitted"),
+])
+def test_handle_sysmon_nice_says_why_it_did_not_work(monkeypatch, error, reason):
+    def fail(pid, value):
+        raise OSError(error, os.strerror(error))
+
+    still_claiming, loop_state = _edit_nice("5", monkeypatch, fail)
+
+    assert still_claiming is False
+    assert main.sysmon_mode.is_editing_nice() is False
+    assert loop_state.resize_message == f"Nice value not changed: {reason}"
+    assert loop_state.resize_message_urgent is True
 
 
 def test_handle_sysmon_nice_escape_cancels():
     cfg = SimpleNamespace(keybinds={"confirm": ord("\n")})
     main.sysmon_mode.start_nice_edit("w1", pid=1234, current=0)
 
-    still_claiming = main.handle_sysmon_nice(27, cfg)
+    still_claiming = main.handle_sysmon_nice(27, LoopState(), cfg)
 
     assert still_claiming is False
     assert main.sysmon_mode.is_editing_nice() is False

@@ -4,8 +4,15 @@ internals" pattern battery.py's own tests already established (see
 that file's own docstring). Real /proc/<pid>/stat's exact field
 layout (comm parenthesized, ppid at field 4, utime/stime at 14/15) is
 reproduced by hand in _write_proc below, not just guessed — verified
-against proc(5).
+against proc(5). Only the renice() tests start real processes.
 """
+
+import os
+import signal
+import subprocess
+import sys
+
+import pytest
 
 from tuicc import procmon
 from tuicc.procmon import (
@@ -187,6 +194,67 @@ def test_pid_feed_get_returns_a_copy_not_the_live_list():
     got = feed.get()
     got.append(WindowInfo(window_id="w2", app_id="x", title="X", pid=None))
     assert len(feed.get()) == 1  # mutation of the returned list didn't leak back in
+
+
+# ---------- renice ----------
+
+APP_WITH_THREADS_AND_A_CHILD = """
+import subprocess, threading, time
+for _ in range(2):
+    threading.Thread(target=time.sleep, args=(20,), daemon=True).start()
+child = subprocess.Popen(["sleep", "20"])
+print(child.pid, flush=True)
+child.wait()
+"""
+
+
+def _nice_values(pid):
+    return {os.getpriority(os.PRIO_PROCESS, int(thread)) for thread in os.listdir(f"/proc/{pid}/task")}
+
+
+def test_renice_reaches_every_thread_and_child():
+    # os.setpriority() with the app's pid alone leaves the others at 0.
+    app = subprocess.Popen([sys.executable, "-c", APP_WITH_THREADS_AND_A_CHILD], stdout=subprocess.PIPE, text=True)
+    child = int(app.stdout.readline())
+    try:
+        assert len(os.listdir(f"/proc/{app.pid}/task")) == 3
+
+        procmon.renice(app.pid, 19)
+
+        assert _nice_values(app.pid) == {19}
+        assert _nice_values(child) == {19}
+    finally:
+        os.kill(child, signal.SIGKILL)
+        app.wait()
+
+
+def test_renice_of_a_process_that_is_gone_raises():
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+
+    with pytest.raises(ProcessLookupError):
+        procmon.renice(gone.pid, 5)
+
+
+@pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
+def test_renice_goes_on_after_a_thread_it_cannot_change(tmp_path, monkeypatch, error):
+    _write_proc(tmp_path, pid=100, ppid=1)
+    _write_proc(tmp_path, pid=200, ppid=100)
+    for pid, threads in ((100, (100, 101)), (200, (200,))):
+        for thread in threads:
+            (tmp_path / str(pid) / "task" / str(thread)).mkdir(parents=True)
+    changed = []
+
+    def setpriority(which, thread, value):
+        if thread == 101:
+            raise error
+        changed.append((thread, value))
+
+    monkeypatch.setattr(procmon.os, "setpriority", setpriority)
+
+    procmon.renice(100, 7, str(tmp_path))
+
+    assert set(changed) == {(100, 7), (200, 7)}
 
 
 # ---------- flatten_windows ----------

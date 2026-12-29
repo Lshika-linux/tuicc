@@ -199,6 +199,28 @@ def subtree_pids(root_pid: int, children_map: dict[int, list[int]]) -> list[int]
     return result
 
 
+def renice(root_pid: int, value: int, proc_path: str = PROC_PATH) -> None:
+    """Gives root_pid and everything it started this nice value. To
+    Linux it belongs to a thread, and os.setpriority() with a process'
+    pid only reaches the main one, so it is set for each.
+
+    Raises OSError if root_pid itself can't get it. A process or thread
+    below it that is gone meanwhile, or that has given itself a higher
+    value (only root can lower one), stays as it is.
+    """
+    os.setpriority(os.PRIO_PROCESS, root_pid, value)
+    for pid in subtree_pids(root_pid, build_children_map(scan_all_processes(proc_path))):
+        try:
+            threads = os.listdir(f"{proc_path}/{pid}/task")
+        except OSError:
+            continue
+        for thread in threads:
+            try:
+                os.setpriority(os.PRIO_PROCESS, int(thread), value)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
 def _read_rss_kb(pid: int, proc_path: str = PROC_PATH) -> int | None:
     """This one process's own resident memory, in kB, from
     /proc/<pid>/status's VmRSS line — None if it can't be read (see

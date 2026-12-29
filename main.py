@@ -7,6 +7,7 @@ CLAUDE/NOTES/*.md files — check there before re-deriving a "why".
 
 import curses
 import dataclasses
+import errno
 import os
 import shlex
 import sys
@@ -93,10 +94,14 @@ def handle_winrestore_naming(key, cfg):
     return winrestore_mode.handle_naming_key(key)
 
 
-def handle_sysmon_nice(key, cfg):
+def handle_sysmon_nice(key, loop_state, cfg):
     if key == cfg.keybinds["confirm"]:
-        result = sysmon_mode.apply_nice_edit()
-        return result is None
+        try:
+            return sysmon_mode.apply_nice_edit() is None
+        except OSError as e:
+            reason = {errno.EACCES: "only root can lower it", errno.ESRCH: "the process is gone"}.get(e.errno, e.strerror)
+            show_toast(loop_state, f"Nice value not changed: {reason}", 3.0, urgent=True)
+            return False
     return sysmon_mode.handle_nice_key(key)
 
 
@@ -892,7 +897,7 @@ def main(stdscr):
 
     MODE_HANDLERS = {
         "winrestore_naming": lambda key: handle_winrestore_naming(key, cfg),
-        "sysmon_nice": lambda key: handle_sysmon_nice(key, cfg),
+        "sysmon_nice": lambda key: handle_sysmon_nice(key, loop_state, cfg),
         "connectivity_passphrase": lambda key: handle_connectivity_passphrase(key, cfg, wifi_agent),
         "connectivity_pairing": lambda key: handle_connectivity_pairing(key, cfg, bluez_agent),
         "connectivity_browsing": lambda key: handle_connectivity_browsing(
