@@ -252,7 +252,7 @@ def draw(stdscr, box, ctx, module_name):
 
     # A stacked/tabbed group's own member rows/tabs — see
     # _place_tab_group()'s own docstring for which members get one.
-    for member, (bar_x, bar_y, bar_w, bar_h), is_active, corner_label in tab_group_bars:
+    for member, (bar_x, bar_y, bar_w, bar_h), is_active, corner_label in _bars_to_draw(tab_group_bars, ctx.selected_id):
         is_selected = f"preview:{member.id}" == ctx.selected_id
         _draw_tab_bar(stdscr, member, bar_x, bar_y, bar_w, bar_h, is_active, is_selected, corner_label, theme, ctx.config)
 
@@ -411,6 +411,15 @@ class _TabGroupUnit:
         self.rect = None
 
 
+def _bounding_rect(windows):
+    """The smallest rect around all of these windows."""
+    left = min(w.rect[0] for w in windows)
+    top = min(w.rect[1] for w in windows)
+    right = max(w.rect[0] + w.rect[2] for w in windows)
+    bottom = max(w.rect[1] + w.rect[3] for w in windows)
+    return (left, top, right - left, bottom - top)
+
+
 def _group_tiled_windows(windows):
     """Collapse windows sharing a tab_group_id into one _TabGroupUnit
     each (in first-occurrence order), so _partition_windows() sees one
@@ -470,8 +479,8 @@ def _group_tiled_windows(windows):
         if gid in group_units:
             continue  # this window's own slot is already inside the unit built below
         unit = _TabGroupUnit(gid, window.tab_group_layout)
-        unit.rect = window.rect  # identical across every real slot
         unit.slots = [slot_windows[(gid, sid)] for sid in slot_order[gid]]
+        unit.rect = _bounding_rect(unit.slots[0])  # every slot fills the whole group
         group_units[gid] = unit
         units.append(unit)
 
@@ -542,13 +551,11 @@ def _place_tab_group(unit, win_x, win_y, win_w, win_h, result, tab_group_bars, c
 
     Both layouts show EVERY slot — the active one included — in the
     list/strip (matched live, 2026-08-31): the whole membership/order
-    is visible at a glance, one row/tab per slot using that slot's own
-    FIRST window as its representative for the label (see
-    _group_corner_labels()' own docstring — a hidden, inactive slot
-    that happens to itself hold more than one window is a real but
-    rare case, and only gets this one representative's name; the
-    ACTIVE slot's own real content, by contrast, is never simplified
-    this way — see _place_slot_content()'s own docstring). The active
+    is visible at a glance, one row/tab per slot. A hidden slot can hold
+    several windows, and that row/tab is the only place they have: each
+    of them gets a bar entry there, at the same rect, and
+    _bars_to_draw() picks the one to show. The active slot's bar only
+    names its first window, the others are in the content box. The active
     slot ALSO still gets its normal content placement, same as any
     other window(s), written into `result` so draw()'s existing
     tiled_rects loop renders it with no special-casing. Yes, that
@@ -583,8 +590,9 @@ def _place_tab_group(unit, win_x, win_y, win_w, win_h, result, tab_group_bars, c
     window the way a lone one would be.
     """
     active_slot = next((slot for slot in unit.slots if slot[0].tab_active), unit.slots[0])
-    representatives = [slot[0] for slot in unit.slots]
-    labels = _group_corner_labels(representatives, cfg)
+    has_content = win_h > (1 if unit.layout == "tabbed" else len(unit.slots))
+    on_bar = [slot[:1] if slot is active_slot and has_content else slot for slot in unit.slots]
+    labels = _group_corner_labels([window for windows in on_bar for window in windows], cfg)
     active_id = active_slot[0].id if len(active_slot) == 1 else None
 
     if unit.layout == "tabbed":
@@ -594,9 +602,9 @@ def _place_tab_group(unit, win_x, win_y, win_w, win_h, result, tab_group_bars, c
         if strip_h:
             widths = _allocate_axis([1.0] * n, win_w, gap=1)
             offset = 0
-            for slot, width in zip(unit.slots, widths):
-                rep = slot[0]
-                tab_group_bars.append((rep, (win_x + offset, win_y, width, 1), slot is active_slot, labels[rep.id]))
+            for slot, windows, width in zip(unit.slots, on_bar, widths):
+                for window in windows:
+                    tab_group_bars.append((window, (win_x + offset, win_y, width, 1), slot is active_slot, labels[window.id]))
                 offset += width + 1
         _place_slot_content(
             active_slot, win_x, win_y + strip_h, win_w, content_h,
@@ -612,15 +620,32 @@ def _place_tab_group(unit, win_x, win_y, win_w, win_h, result, tab_group_bars, c
     n = len(unit.slots)
     bars_h = min(n, win_h) if win_h > 0 else 0
     content_h = max(win_h - bars_h, 0)
-    for i, slot in enumerate(unit.slots):
+    for i, (slot, windows) in enumerate(zip(unit.slots, on_bar)):
         row = min(i, bars_h - 1) if bars_h > 0 else 0
-        rep = slot[0]
-        tab_group_bars.append((rep, (win_x, win_y + row, win_w, 1), slot is active_slot, labels[rep.id]))
+        for window in windows:
+            tab_group_bars.append((window, (win_x, win_y + row, win_w, 1), slot is active_slot, labels[window.id]))
     _place_slot_content(
         active_slot, win_x, win_y + bars_h, win_w, content_h,
         result, tab_group_bars, cfg, too_small_groups, group_frames, group_active_ids,
     )
     return active_id
+
+
+def _bars_to_draw(tab_group_bars, selected_id):
+    """Pure logic: one bar per row/tab of the screen. Of the windows that
+    share one (see _place_tab_group()) the selected one is shown, so that
+    stepping through them with Tab can be seen, else the group's active
+    one, else the first."""
+    def rank(bar):
+        window, _rect, is_active, _label = bar
+        return (f"preview:{window.id}" == selected_id, is_active)
+
+    shown = {}
+    for bar in tab_group_bars:
+        rect = bar[1]
+        if rect not in shown or rank(bar) > rank(shown[rect]):
+            shown[rect] = bar
+    return list(shown.values())
 
 
 def _partition_windows(windows, x0, x1, y0, y1):

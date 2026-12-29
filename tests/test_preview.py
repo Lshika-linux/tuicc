@@ -12,12 +12,15 @@ draw()), but all three pure functions here are genuinely testable.
 import random
 from types import SimpleNamespace
 
+import pytest
+
 from tuicc.model import Region, Window, WMState
 from tuicc.modules.preview import (
     _corner_label, _corner_positions, _window_label, _window_screen_rect,
     _allocate_axis, _layout_tiled_windows, _partition_windows, _detail_tier,
     _group_tiled_windows, _place_tab_group, _TabGroupUnit, _group_corner_labels,
     _place_slot_content, _focused_region, _resolved_target_id, _clamped_edges,
+    _bars_to_draw,
 )
 from tuicc.wm_config_parser import WmConfigInfo
 
@@ -982,6 +985,77 @@ def test_place_tab_group_active_slot_with_multiple_windows_renders_both_side_by_
     # _place_tab_group()'s own docstring: a multi-window slot renders
     # as an ordinary nested split, no single one of them is special.
     assert active_id is None
+
+
+def _hidden_split(layout):
+    """A group with a split of two windows in its hidden first slot and
+    one window in the active second one."""
+    left = _tab_window("left", (0.0, 0.0, 0.25, 1.0), "g", layout, active=False, slot_id="hidden")
+    right = _tab_window("right", (0.25, 0.0, 0.25, 1.0), "g", layout, active=False, slot_id="hidden")
+    front = _tab_window("front", (0.0, 0.0, 0.5, 1.0), "g", layout, active=True, slot_id="front")
+    return left, right, front
+
+
+@pytest.mark.parametrize("layout", ["stacked", "tabbed"])
+def test_windows_of_a_hidden_slot_stay_on_its_bar(layout):
+    # They used to be drawn at the place they'd have if they were visible:
+    # on top of the active slot's window.
+    windows = _hidden_split(layout)
+
+    rects, _groups, bars, _frames, _active_ids = _layout_tiled_windows(windows, 0, 0, 62, 24)
+
+    assert set(rects) == {"front"}
+    bar_rects = {member.id: rect for member, rect, _is_active, _label in bars}
+    assert bar_rects["left"] == bar_rects["right"] != bar_rects["front"]
+
+
+@pytest.mark.parametrize("layout", ["stacked", "tabbed"])
+def test_a_group_takes_its_whole_share_even_when_its_first_slot_is_split(layout):
+    beside = _tab_window("beside", (0.5, 0.0, 0.5, 1.0))
+
+    rects, _groups, _bars, frames, _active_ids = _layout_tiled_windows([*_hidden_split(layout), beside], 0, 0, 63, 24)
+
+    [(_x, _y, group_w, _h)] = frames
+    assert group_w == rects["beside"][2]
+
+
+@pytest.mark.parametrize("layout", ["stacked", "tabbed"])
+def test_an_active_slot_without_room_for_its_windows_leaves_them_on_its_bar(layout):
+    code = _tab_window("code", (0.0, 0.0, 0.5, 1.0), "g", layout, active=True, slot_id="front")
+    kitty = _tab_window("kitty", (0.5, 0.0, 0.5, 1.0), "g", layout, active=True, slot_id="front")
+    firefox = _tab_window("firefox", (0.0, 0.0, 1.0, 1.0), "g", layout, active=False)
+    unit = _TabGroupUnit("g", layout)
+    unit.slots = [[firefox], [code, kitty]]
+
+    result, bars = {}, []
+    _place_tab_group(unit, win_x=0, win_y=0, win_w=30, win_h=1, result=result, tab_group_bars=bars, cfg=None,
+                     too_small_groups=[], group_frames=[], group_active_ids=set())
+
+    assert result == {}
+    assert {m.id for m, _rect, _is_active, _label in bars} == {"firefox", "code", "kitty"}
+
+
+def test_bars_to_draw_shows_the_selected_window_of_a_shared_bar():
+    a, b, c = (_tab_window(name, (0, 0, 1, 1)) for name in "abc")
+    shared, own = (0, 0, 20, 1), (0, 1, 20, 1)
+    bars = [(a, shared, False, "[A]"), (b, shared, False, "[B]"), (c, own, True, "[C]")]
+
+    def shown(selected_id):
+        return [member.id for member, _rect, _is_active, _label in _bars_to_draw(bars, selected_id)]
+
+    assert shown(None) == ["a", "c"]
+    assert shown("preview:b") == ["b", "c"]
+    assert shown("preview:c") == ["a", "c"]
+
+
+def test_bars_to_draw_prefers_the_active_window_when_rows_run_out():
+    # More slots than rows: the last ones share one, see _place_tab_group().
+    first, active, last = (_tab_window(name, (0, 0, 1, 1)) for name in ("first", "active", "last"))
+    row = (0, 0, 20, 1)
+    bars = [(first, row, False, "[F]"), (active, row, True, "[A]"), (last, row, False, "[L]")]
+
+    assert [member.id for member, *_ in _bars_to_draw(bars, "sidebar:1")] == ["active"]
+    assert [member.id for member, *_ in _bars_to_draw(bars, "preview:last")] == ["last"]
 
 
 def test_place_slot_content_single_window_slot_unchanged():
