@@ -10,10 +10,14 @@ container one level down) — see chat history for the real
 swaymsg -t get_tree dumps these are modeled on.
 """
 
+from types import SimpleNamespace
+
 from i3ipc import Con
 
+from tuicc.modules.sidebar import _grouped_window_rows
 from tuicc.providers.sway import parse_tree
 from tuicc.tab_groups import tab_info_by_leaf_id
+from tuicc.tiled_tree import list_container_groups
 
 
 def _leaf(id_, app_id="kitty", name="w"):
@@ -34,7 +38,7 @@ def _con(id_, layout, focus, nodes):
     }
 
 
-def _workspace(id_, name, nodes, focus=None):
+def _workspace(id_, name, nodes, focus=None, floating_nodes=None):
     return Con({
         "id": id_, "type": "root",
         "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080},
@@ -42,7 +46,7 @@ def _workspace(id_, name, nodes, focus=None):
             "id": id_ + 1, "type": "workspace", "num": int(name), "name": name,
             "rect": {"x": 6, "y": 6, "width": 1908, "height": 1041},
             "focus": focus or [],
-            "nodes": nodes, "floating_nodes": [],
+            "nodes": nodes, "floating_nodes": floating_nodes or [],
         }],
     }, None, None)
 
@@ -209,3 +213,40 @@ def test_parse_tree_ordinary_window_has_no_tab_group():
     assert window.tab_group_layout is None
     assert window.tab_active is False
     assert window.tab_slot_id is None
+
+
+# ---------- the order of the windows ----------
+
+def test_parse_tree_lists_windows_as_they_are_on_the_screen():
+    # A stack whose first bar is a split of two, next to a plain window.
+    split = _con(20, "splith", [21], [_leaf(21, app_id="first"), _leaf(22, app_id="second")])
+    stacked = _con(10, "stacked", [20, 11], [split, _leaf(11, app_id="third")])
+    state = parse_tree(_workspace(1, "1", [stacked, _leaf(30, app_id="fourth")]))
+
+    assert [w.app_id for w in state.regions[0].windows] == ["first", "second", "third", "fourth"]
+
+
+def test_a_floating_split_is_its_windows():
+    # What `focus parent, floating enable` makes of two windows.
+    split = {**_con(20, "splith", [21], [_leaf(21, app_id="left"), _leaf(22, app_id="right")]), "type": "floating_con"}
+    state = parse_tree(_workspace(1, "1", [_leaf(10, app_id="tiled")], floating_nodes=[split]))
+
+    assert [(w.app_id, w.floating) for w in state.regions[0].windows] == [
+        ("tiled", False), ("left", True), ("right", True),
+    ]
+
+
+def test_groups_are_numbered_the_way_the_sidebar_shows_them():
+    # "into S1" has to be the S1 one sees there.
+    inner = _con(20, "stacked", [21], [_leaf(21, app_id="a"), _leaf(22, app_id="b")])
+    column = _con(10, "splitv", [20], [inner, _leaf(11, app_id="c")])
+    beside = _con(30, "stacked", [31], [_leaf(31, app_id="d"), _leaf(32, app_id="e")])
+    floating = {**_con(40, "stacked", [41], [_leaf(41, app_id="f"), _leaf(42, app_id="g")]), "type": "floating_con"}
+    tree = _workspace(1, "1", [column, beside], floating_nodes=[floating])
+
+    rows = _grouped_window_rows(parse_tree(tree).regions[0].windows, SimpleNamespace(terminal_apps=(), browser_apps=()))
+    shown = {app_id: label for app_id, _detail, _count, label in rows}
+    offered = {group["container_id"]: group["label"] for group in list_container_groups(tree.workspaces()[0])}
+
+    assert (shown["a"], shown["d"], shown["f"]) == ("S1", "S2", "S3")
+    assert offered == {"20": "S1", "30": "S2", "40": "S3"}

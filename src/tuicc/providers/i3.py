@@ -10,7 +10,7 @@ from Xlib import display, X
 from tuicc.model import Window, Region, WMState
 from tuicc.providers.base import Provider
 from tuicc.wm_config_parser import get_wm_config, bare_workspace_id
-from tuicc.tab_groups import tab_info_by_leaf_id
+from tuicc.tab_groups import tab_info_by_leaf_id, windows_in_order
 from tuicc import tiled_tree, window_placement
 
 
@@ -65,17 +65,6 @@ MARK_PREFIX = "_tuicc_self_"
 
 # The name of the workspace that holds what is in the scratchpad.
 SCRATCHPAD = "__i3_scratch"
-
-
-def _unwrap_floating(node):
-    """i3 wraps every floating window in a floating_con container that
-    carries no window properties of its own — the real window is its
-    single child. Sway flattens this away; i3 does not, so we undo it
-    here to keep the rest of the parsing code identical to sway's.
-    """
-    if node.type == "floating_con" and node.nodes:
-        return node.nodes[0]
-    return node
 
 
 def _leaf_to_window(leaf, rect, ws_rect, floating, tab_info=None):
@@ -203,25 +192,17 @@ def parse_tree(tree) -> WMState:
         ws_rect = workspace.rect
         tab_info = tab_info_by_leaf_id(workspace)
 
-        # i3's workspace.leaves() includes floating windows as well as
-        # tiled ones, unlike sway's. Resolve floating windows first so we
-        # can skip them when walking leaves(), avoiding double-counting.
-        floating_leaves = [(_unwrap_floating(n), n.rect) for n in workspace.floating_nodes]
-        floating_ids = {leaf.id for leaf, _ in floating_leaves}
-
-        for leaf in workspace.leaves():
-            if leaf.id in floating_ids:
-                continue
+        for leaf, container in windows_in_order(workspace):
             if _is_tuicc_self(leaf):
                 continue
-            windows.append(_leaf_to_window(leaf, leaf.rect, ws_rect, floating=False, tab_info=tab_info.get(leaf.id)))
-
-        # The container's rect: i3 brings the window's own up to date only
-        # once its workspace is on a screen.
-        for leaf, rect in floating_leaves:
-            if _is_tuicc_self(leaf):
-                continue
-            windows.append(_leaf_to_window(leaf, rect, ws_rect, floating=True, tab_info=tab_info.get(leaf.id)))
+            # i3 puts every floating window into a container of its own,
+            # and brings the window's own rect up to date only once its
+            # workspace is on a screen. The container's is always right.
+            alone = container is not None and container.nodes[:1] == [leaf]
+            windows.append(_leaf_to_window(
+                leaf, container.rect if alone else leaf.rect, ws_rect,
+                floating=container is not None, tab_info=tab_info.get(leaf.id),
+            ))
 
         regions.append(Region(
             id=str(workspace.num),
@@ -342,9 +323,8 @@ class I3Provider(Provider):
     def get_tiled_tree(self, region_id: str) -> dict | None:
         # workspace.nodes structurally excludes floating windows already
         # (they live in .floating_nodes, a separate array, same wire
-        # format sway shares) — no _unwrap_floating() needed here, that
-        # only matters for iterating .floating_nodes itself, which
-        # tiled_tree.capture_tiled_tree() never touches.
+        # format sway shares), and tiled_tree.capture_tiled_tree() never
+        # touches those.
         workspace = next((w for w in self.conn.get_tree().workspaces() if str(w.num) == bare_workspace_id(region_id)), None)
         if workspace is None:
             return None

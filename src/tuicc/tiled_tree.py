@@ -53,7 +53,7 @@ groups exist on the same workspace).
 
 import os
 
-from tuicc.tab_groups import tab_info_by_leaf_id
+from tuicc.tab_groups import tab_info_by_leaf_id, windows_in_order
 
 # {"type": "window", "app_id": str}  -- a leaf, one real window
 # {"type": "split", "layout": "splith"|"splitv"|"stacked"|"tabbed",
@@ -191,17 +191,17 @@ def list_container_groups(workspace) -> list[dict]:
     "42"}, ...]: "S" for stacked, "T" for tabbed, numbered per kind.
 
     Which group a window counts to and the order groups are numbered in
-    both come from tab_info_by_leaf_id()/leaves(), the same source the
-    sidebar's own S1/T1 row labels are built from (Window.tab_group_id),
-    so "into S1" always means the S1 the sidebar shows. That includes
-    groups nested inside splits, the normal case with an autotiling
-    daemon running.
+    both come from tab_info_by_leaf_id()/windows_in_order(), the same
+    source the sidebar's own S1/T1 row labels are built from
+    (Region.windows), so "into S1" always means the S1 the sidebar shows.
+    That includes groups nested inside splits, the normal case with an
+    autotiling daemon running.
     """
     tab_info = tab_info_by_leaf_id(workspace)
     counters = {"stacked": 0, "tabbed": 0}
     prefixes = {"stacked": "S", "tabbed": "T"}
     groups = {}
-    for leaf in workspace.leaves():
+    for leaf, _container in windows_in_order(workspace):
         group_id, layout, _slot_id, _active = tab_info[leaf.id]
         if group_id is None or group_id in groups:
             continue

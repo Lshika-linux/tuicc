@@ -8,6 +8,30 @@ uses for get_config().
 """
 
 
+def _leaves_in_order(con) -> list:
+    found = []
+    for child in con.nodes:
+        found += _leaves_in_order(child) if child.nodes else [child]
+    return found
+
+
+def windows_in_order(workspace) -> list[tuple]:
+    """(window, the floating container it is in or None) for all windows
+    of a workspace: the tiled ones in the order they are on the screen,
+    then the floating ones.
+
+    Not workspace.leaves(), which goes level by level: a window that
+    shares its place with another one comes after everything beside it,
+    so a stack whose first bar is a split would be listed with that bar
+    last. A floating container is usually one window, but a whole split
+    can float too.
+    """
+    windows = [(leaf, None) for leaf in _leaves_in_order(workspace)]
+    for container in workspace.floating_nodes:
+        windows += [(leaf, container) for leaf in _leaves_in_order(container) or [container]]
+    return windows
+
+
 def tab_info_by_leaf_id(node, group_id=None, group_layout=None, slot_id=None, active=True, out=None) -> dict:
     """id(int) -> (tab_group_id, tab_group_layout, tab_slot_id, tab_active)
     for every leaf reachable under node — see Window.tab_group_id's own
@@ -54,7 +78,7 @@ def tab_info_by_leaf_id(node, group_id=None, group_layout=None, slot_id=None, ac
     — it's just another non-stacked/non-tabbed node to recurse through
     like any other, so the real leaf underneath still ends up keyed by
     its own id, matching what each provider's own _leaf_to_window()
-    already expects (i3.py's _unwrap_floating() unwraps the same way).
+    already expects (windows_in_order() looks inside it the same way).
     """
     if out is None:
         out = {}

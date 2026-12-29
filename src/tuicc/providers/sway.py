@@ -8,7 +8,7 @@ from i3ipc import Connection
 from tuicc.model import Window, Region, WMState
 from tuicc.providers.base import Provider
 from tuicc.wm_config_parser import get_wm_config, bare_workspace_id
-from tuicc.tab_groups import tab_info_by_leaf_id
+from tuicc.tab_groups import tab_info_by_leaf_id, windows_in_order
 from tuicc import tiled_tree, window_placement
 
 
@@ -151,15 +151,10 @@ def parse_tree(tree) -> WMState:
         ws_rect = workspace.rect
         tab_info = tab_info_by_leaf_id(workspace)
 
-        for leaf in workspace.leaves():
+        for leaf, container in windows_in_order(workspace):
             if _is_tuicc_self(leaf):
                 continue
-            windows.append(_leaf_to_window(leaf, ws_rect, floating=False, tab_info=tab_info.get(leaf.id)))
-
-        for leaf in workspace.floating_nodes:
-            if _is_tuicc_self(leaf):
-                continue
-            windows.append(_leaf_to_window(leaf, ws_rect, floating=True, tab_info=tab_info.get(leaf.id)))
+            windows.append(_leaf_to_window(leaf, ws_rect, floating=container is not None, tab_info=tab_info.get(leaf.id)))
 
         regions.append(Region(
             id=str(workspace.num),

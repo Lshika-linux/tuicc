@@ -12,7 +12,6 @@ id" logic without a live WM.
 
 from i3ipc import Con
 
-from tuicc.tab_groups import tab_info_by_leaf_id
 from tuicc.tiled_tree import (
     capture_tiled_tree,
     flatten_leaves,
@@ -282,19 +281,6 @@ def test_list_container_groups_finds_groups_inside_splits():
     ]))
 
     assert list_container_groups(workspace) == [{"label": "S1", "container_id": "3"}]
-
-
-def test_list_container_groups_agrees_with_the_group_a_window_is_shown_in():
-    # sidebar.py numbers the groups it meets in Window.tab_group_id, in
-    # window order. "into S1" has to be the S1 one sees there.
-    workspace = _con(_split(1, "splith", [
-        _split(2, "stacked", [_split(3, "tabbed", [_leaf(4, app_id="a"), _leaf(5, app_id="b")]), _leaf(6, app_id="c")]),
-        _split(7, "stacked", [_leaf(8, app_id="d")]),
-    ]))
-    info = tab_info_by_leaf_id(workspace)
-    shown = list(dict.fromkeys(info[leaf.id][0] for leaf in workspace.leaves()))
-
-    assert [g["container_id"] for g in list_container_groups(workspace)] == shown
 
 
 # ---------- move_window_to_group ----------

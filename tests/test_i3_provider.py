@@ -105,8 +105,7 @@ def _tiled_leaf(id_, marks=(), focused=False):
 def _floating_leaf(id_, marks=(), focused=False):
     # i3 wraps every floating window in a floating_con container that
     # carries none of the window's own properties — the real window (with
-    # its marks) is the single nested child, same shape _unwrap_floating()
-    # expects in the real provider code.
+    # its marks) is the single nested child.
     return {
         "id": id_ * 100, "type": "floating_con", "marks": [],
         "rect": {"x": 0, "y": 0, "width": 500, "height": 800},

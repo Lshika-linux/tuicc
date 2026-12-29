@@ -35,11 +35,9 @@ def _con(id_, layout, focus, nodes):
 
 def _floating_wrapper(id_, leaf):
     # i3 wraps every floating window in a floating_con container that
-    # carries none of the window's own properties — see
-    # providers/i3.py's _unwrap_floating(). tab_info_by_leaf_id() has to
-    # see through this the same way _unwrap_floating() does, without any
-    # i3-specific code of its own — that's exactly what this test file
-    # exists to confirm.
+    # carries none of the window's own properties. tab_info_by_leaf_id()
+    # has to see through this without any i3-specific code of its own —
+    # that's exactly what this test file exists to confirm.
     return {
         "id": id_, "type": "floating_con", "marks": [],
         "rect": leaf["rect"],
@@ -141,3 +139,22 @@ def test_floating_window_inside_a_stacked_workspace_is_unaffected():
     assert windows["Code"].tab_group_id == "144"
     assert windows["pavucontrol"].tab_group_id is None
     assert windows["pavucontrol"].floating is True
+
+
+def test_parse_tree_lists_windows_as_they_are_on_the_screen():
+    split = _con(20, "splith", [21], [_leaf(21, window_class="first"), _leaf(22, window_class="second")])
+    stacked = _con(10, "stacked", [20, 11], [split, _leaf(11, window_class="third")])
+    state = parse_tree(_workspace(1, "1", [stacked, _leaf(30, window_class="fourth")]))
+
+    assert [w.app_id for w in state.regions[0].windows] == ["first", "second", "third", "fourth"]
+
+
+def test_a_floating_split_is_its_windows_each_at_its_own_place():
+    left = {**_leaf(21, window_class="left"), "rect": {"x": 6, "y": 6, "width": 477, "height": 500}}
+    right = {**_leaf(22, window_class="right"), "rect": {"x": 483, "y": 6, "width": 477, "height": 500}}
+    wrapper = _floating_wrapper(500, {**_con(20, "splith", [21], [left, right]), "rect": left["rect"]})
+    state = parse_tree(_workspace(1, "1", [], floating_nodes=[wrapper]))
+
+    assert [(w.app_id, w.floating, round(w.rect[0], 2)) for w in state.regions[0].windows] == [
+        ("left", True, 0.0), ("right", True, 0.25),
+    ]
