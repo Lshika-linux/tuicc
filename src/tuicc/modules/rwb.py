@@ -15,7 +15,7 @@ import curses
 from datetime import datetime
 
 from tuicc.navigation import NavItem
-from tuicc.render_utils import draw_box_outline, centered_x, display_width, draw_width_safe
+from tuicc.render_utils import draw_box_outline, centered_x, display_width, draw_width_safe, wc_truncate
 
 
 def _icon_gap(icon: str) -> str:
@@ -147,6 +147,11 @@ def draw(stdscr, box, ctx, module_name):
     date_str = now.strftime(ctx.config.rwb_date_format)
 
     inner_w = w - 2
+    # Truncated to the box: an overlong line would otherwise run past
+    # the right border, and at the terminal's right edge curses wraps
+    # the rest onto the next row at column 0.
+    time_str = wc_truncate(time_str, max(inner_w, 0))
+    date_str = wc_truncate(date_str, max(inner_w, 0))
     time_x = x + 1 + centered_x(0, inner_w, time_str)
     date_x = x + 1 + centered_x(0, inner_w, date_str)
 
@@ -171,7 +176,7 @@ def draw(stdscr, box, ctx, module_name):
         # itself hints that this exists rather than only README/
         # config.toml's own comments. Deliberately dim, not the
         # accent/text colors real content uses — a hint, not a value.
-        hint = "cfg: weather"
+        hint = wc_truncate("cfg: weather", max(inner_w, 0))
         hint_x = x + 1 + centered_x(0, inner_w, hint)
         try:
             stdscr.addstr(y + 3, hint_x, hint, theme.get("text", 0) | curses.A_DIM)

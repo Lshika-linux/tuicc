@@ -1040,13 +1040,16 @@ def draw(stdscr, box, ctx, module_name):
             # status_segments' own construction) already supplies the
             # visual gap between the two, no separate margin needed here.
             status_w = sum(display_width(text) for text, _color in status_segments)
-            status_x = x + w - 1 - status_w
+            # Clamped to the content area: hints wider than the whole
+            # box get cut at its right border instead of starting left
+            # of it, inside the neighbor box.
+            status_x = max(x + w - 1 - status_w, x + 2)
             clipped_label = wc_truncate(header_text, max(status_x - (x + 2), 0))
             try:
                 stdscr.addstr(row, x + 2, clipped_label, header_color | curses.A_BOLD)
             except curses.error:
                 pass
-            _draw_segments(stdscr, row, status_x, status_segments, status_w)
+            _draw_segments(stdscr, row, status_x, status_segments, max(x + w - 1 - status_x, 0))
 
         elif kind == "error":
             # No-silent-failure (VISION.md, R3): distinct from "empty"

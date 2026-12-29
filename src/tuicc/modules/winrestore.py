@@ -94,9 +94,14 @@ def _action_positions(x: int, w: int) -> list[tuple[str, int]]:
     """
     labels = [action.upper() for action in ACTIONS]
     total_width = sum(len(label) for label in labels) + (len(labels) - 1)
-    cx = x + w - 1 - total_width
+    # Never left of the box's own content area: a box narrower than the
+    # whole block keeps the leading actions and drops the ones that no
+    # longer fit, rather than drawing into the neighbor on its left.
+    cx = max(x + w - 1 - total_width, x + 1)
     positions = []
     for action, label in zip(ACTIONS, labels):
+        if cx + len(label) > x + w - 1:
+            break
         positions.append((action, cx))
         cx += len(label) + 1
     return positions
