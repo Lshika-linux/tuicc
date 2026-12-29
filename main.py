@@ -67,7 +67,7 @@ from tuicc.terminal import terminal_argv
 from tuicc.theme import resolve_color
 from tuicc.theme_setup import reassign_theme_pairs, apply_background, assign_control_toggle_pairs
 from tuicc.theme_presets import preset_cycle_list, next_preset
-from tuicc import app_setup, frame_update, resize_mode, help_mode, old_logs, pending_moves, winrestore
+from tuicc import app_setup, frame_update, resize_mode, help_mode, launch_counts, old_logs, pending_moves, winrestore
 from tuicc.modules import launcher as launcher_mode
 from tuicc.modules import winrestore as winrestore_mode
 from tuicc.modules import media as media_mode
@@ -79,7 +79,7 @@ from tuicc.modules import sidebar as sidebar_mode
 def _what_is_wrong(error) -> str:
     """What to say about a settings file that can't be read or written."""
     if isinstance(error, OSError) and error.strerror:
-        # It's written as <name>.tmp first, see config._write_atomically().
+        # It's written as <name>.tmp first, see config.write_atomically().
         name = Path(error.filename).name.removesuffix(".tmp") if error.filename else None
         return f"{name}: {error.strerror}" if name else error.strerror
     return f"{error} is missing" if isinstance(error, KeyError) else str(error)
@@ -740,6 +740,9 @@ def _launch(selected, loop_state, cfg, state, launcher, provider, moves):
         moves, _launch_target(loop_state, launcher, state), known_ids, process, app_id_hint, time.monotonic(), log_path,
         name=name, window_names=launcher_mode.window_names(selected), mode=mode, container_id=container_id,
     )
+    if cfg.launcher_most_used_first:
+        with file_errors_shown(loop_state, "Launch not counted"):
+            launcher.launches = launch_counts.add(details.desktop_id)
 
 
 def handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app):
@@ -913,6 +916,9 @@ def main(stdscr):
     spawn_picker = resize_mode.SpawnPickerState()
     help_state = help_mode.HelpState()
     launcher = launcher_mode.LauncherState()
+    if cfg.launcher_most_used_first:
+        with file_errors_shown(loop_state, "Launches not read"):
+            launcher.launches = launch_counts.load()
     moves = pending_moves.PendingMovesQueue()
     tiled_restore = winrestore.TiledRestoreState()
 

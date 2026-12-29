@@ -134,6 +134,73 @@ def test_filter_apps_preserves_command_and_app_id_alongside_name():
     assert result == [("Firefox", "firefox --private-window", "firefox")]
 
 
+def _apps(*names):
+    return [(name, name.lower(), name.lower()) for name in names]
+
+
+def _found(query, apps, **kwargs):
+    return [name for name, _cmd, _app_id in filter_apps(query, apps, **kwargs)]
+
+
+def test_the_name_typed_in_full_comes_first_then_words_then_the_middle_then_loose_letters():
+    apps = _apps("Codium", "Cool Desk", "Supercoder", "Visual Studio Code", "Code")
+
+    # "Cool Desk" has c, o, d, e right at the front, but nobody who types
+    # "code" means that one.
+    assert _found("code", apps) == ["Code", "Visual Studio Code", "Supercoder", "Cool Desk"]
+
+
+def test_a_match_further_in_front_wins_if_nothing_else_does():
+    assert _found("v", _apps("Document Viewer", "Image Viewer", "Vim")) == ["Vim", "Image Viewer", "Document Viewer"]
+
+
+@pytest.mark.parametrize("query", ["c++", "(old", "[", "\\"])
+def test_special_characters_in_a_search_are_just_characters(query):
+    assert _found(query, _apps("C++ Reference (old) [\\]", "Cc")) == ["C++ Reference (old) [\\]"]
+
+
+def test_an_app_that_is_started_more_often_comes_first():
+    apps = _apps("Files", "Firefox", "Foot")
+
+    assert _found("f", apps) == ["Files", "Firefox", "Foot"]
+    assert _found("f", apps, launches={"firefox": 2, "foot": 9}) == ["Foot", "Firefox", "Files"]
+
+
+def test_how_often_only_decides_between_equally_good_matches():
+    apps = _apps("Discord", "Micro", "Visual Studio Code", "Code", "Code Browser")
+    launches = {"discord": 100, "micro": 50, "code browser": 10, "visual studio code": 20}
+
+    assert _found("co", apps, launches=launches) == ["Visual Studio Code", "Code Browser", "Code", "Discord", "Micro"]
+    # Or there'd be no typing the way to it.
+    assert _found("code", apps, launches=launches)[0] == "Code"
+
+
+def test_how_often_also_decides_between_matches_on_extra_terms():
+    apps = firefox, librewolf, browserpass = _apps("Firefox", "LibreWolf", "Browserpass")
+    terms = {firefox: ("Web Browser",), librewolf: ("browser",)}
+
+    assert _found("browser", apps, terms=terms, launches={"firefox": 5}) == ["Browserpass", "Firefox", "LibreWolf"]
+
+
+def test_without_a_search_the_most_used_apps_are_on_top_and_the_rest_in_alphabetical_order():
+    apps = _apps("Anki", "Discord", "kitty", "Steam")
+
+    assert _found("", apps, launches={"steam": 3, "kitty": 8}) == ["kitty", "Steam", "Anki", "Discord"]
+
+
+def test_launches_are_counted_by_the_desktop_file_not_by_the_window_s_name(monkeypatch):
+    code, codium = ("VS Code", "code", "Code"), ("VS Codium", "codium", "Code")
+    monkeypatch.setattr(launcher, "_apps_details", {code: launcher.AppDetails("code"), codium: launcher.AppDetails("codium")})
+
+    assert _found("vs", [code, codium], launches={"codium": 1}) == ["VS Codium", "VS Code"]
+
+
+def test_enter_starts_the_app_that_is_shown_first(monkeypatch):
+    monkeypatch.setattr(launcher, "_apps_cache", _apps("Files", "Firefox"))
+
+    assert launcher.selected_app(LauncherState(typing_mode=True, search_query="fi", launches={"firefox": 1}))[0] == "Firefox"
+
+
 # ---------- scan_desktop_apps: app_id extraction ----------
 
 def _write_desktop_file(d, filename, *, name, exec_cmd, wm_class=None, no_display=False):

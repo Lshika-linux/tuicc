@@ -388,6 +388,21 @@ def test_a_terminal_command_that_cannot_be_split_is_refused_at_load_time(tmp_pat
         _load_with_extra(tmp_path, monkeypatch, "\n[launcher]\nterminal_command = \"foot -T 'my\"\n")
 
 
+@pytest.mark.parametrize("extra, expected", [
+    ("", True),  # a config.toml from before the setting
+    ("\n[launcher]\nmost_used_first = true\n", True),
+    ("\n[launcher]\nmost_used_first = false\n", False),
+])
+def test_the_most_used_apps_come_first_unless_that_is_turned_off(tmp_path, monkeypatch, extra, expected):
+    assert _load_with_extra(tmp_path, monkeypatch, extra).launcher_most_used_first is expected
+
+
+def test_a_word_instead_of_true_or_false_is_refused_at_load_time(tmp_path, monkeypatch):
+    # "false" would count as true.
+    with pytest.raises(ValueError, match="most_used_first"):
+        _load_with_extra(tmp_path, monkeypatch, '\n[launcher]\nmost_used_first = "false"\n')
+
+
 # ---------- [logs] delete_after_days ----------
 
 def test_logs_are_deleted_after_30_days_when_the_section_is_absent(tmp_path, monkeypatch):

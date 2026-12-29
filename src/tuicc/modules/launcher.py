@@ -20,7 +20,7 @@ import re
 import shlex
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from tuicc.navigation import NavItem
@@ -56,9 +56,6 @@ _apps_details = {}
 # changes, so apps installed while tuicc keeps running show up without
 # a restart. None = nothing scanned yet (or the cache was set by hand).
 _apps_stamp = None
-# A match on one of _apps_terms instead of the Name= itself still counts,
-# but always ranks below every direct name match.
-TERM_MATCH_PENALTY = 1000
 
 
 class AppDetails(NamedTuple):
@@ -263,25 +260,45 @@ def _fuzzy_score(query, target):
     return span + positions[0]
 
 
-def filter_apps(query, apps, terms=None):
-    """Fuzzy-filter apps by Name=, falling back to their extra search
-    terms (see _apps_terms) — a term match ranks below any name match.
+def _match(query, text):
+    """How well query matches text, lower is better, None if it doesn't:
+    (kind, _fuzzy_score()). kind is 0 if a word in text starts with it, 1
+    if it's inside of one, 2 if its letters are only there in that order.
     """
-    if not query:
-        return apps
+    score = _fuzzy_score(query, text)
+    if score is None:
+        return None
+    query, text = query.lower(), text.lower()
+    if re.search(r"\b" + re.escape(query), text):
+        return 0, score
+    return (1 if query in text else 2), score
+
+
+def filter_apps(query, apps, terms=None, launches=None):
+    """The apps query finds, best ones first. launches says how often each
+    was started, by AppDetails.desktop_id.
+
+    How well the name matches comes first (typed in full, else see
+    _match()), or a much used app would be in the way of every other one.
+    Among equal matches the app that's started more often wins. Apps that
+    are only found by one of their extra search terms (see _apps_terms)
+    follow after all of those, ordered the same way. Where nothing makes
+    a difference, they stay as they are in apps: in alphabetical order.
+    """
     terms = terms or {}
-    scored = []
+    launches = launches or {}
+    ranked = []
     for app in apps:
-        name, cmd, app_id = app
-        score = _fuzzy_score(query, name)
-        if score is None:
-            term_scores = [t for t in (_fuzzy_score(query, term) for term in terms.get(app, ())) if t is not None]
-            if term_scores:
-                score = TERM_MATCH_PENALTY + min(term_scores)
-        if score is not None:
-            scored.append((score, name, cmd, app_id))
-    scored.sort(key=lambda t: (t[0], t[1].lower()))
-    return [(name, cmd, app_id) for _score, name, cmd, app_id in scored]
+        match = _match(query, app[0])
+        by_name = match is not None
+        if not by_name:
+            match = min((m for m in (_match(query, term) for term in terms.get(app, ())) if m is not None), default=None)
+        if match is not None:
+            kind, score = match
+            used = launches.get(app_details(app).desktop_id, 0)
+            ranked.append(((not by_name, app[0].lower() != query.lower(), kind, -used, score), app))
+    ranked.sort(key=lambda entry: entry[0])
+    return [app for _rank, app in ranked]
 
 
 @dataclass
@@ -324,6 +341,9 @@ class LauncherState:
     # was picked for, see chosen_mode().
     manual_mode: str | None = None
     manual_mode_target: str | None = None
+    # How often each app was started, see filter_apps() and
+    # launch_counts.py. Empty with most_used_first = false.
+    launches: dict = field(default_factory=dict)
 
 
 def selected_app(state: LauncherState):
@@ -335,7 +355,7 @@ def selected_app(state: LauncherState):
     is what pending_moves.py recognizes the app's window by when its
     process doesn't say where it comes from.
     """
-    results = filter_apps(state.search_query, _get_apps(), _get_terms())
+    results = filter_apps(state.search_query, _get_apps(), _get_terms(), state.launches)
     if not results:
         return None
     return results[min(state.search_selected_index, len(results) - 1)]
@@ -661,7 +681,7 @@ def draw(stdscr, box, ctx, module_name):
     except curses.error:
         pass
 
-    results = filter_apps(ctx.search_query, _get_apps(), _get_terms())
+    results = filter_apps(ctx.search_query, _get_apps(), _get_terms(), ctx.launches)
     sel = min(ctx.search_selected_index, len(results) - 1) if results else None
     sel_app_id = results[sel][2] if sel is not None else None
 

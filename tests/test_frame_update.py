@@ -981,6 +981,14 @@ def test_launcher_placement_options_empty_and_no_ipc_call_when_not_typing(tmp_pa
     assert provider.list_container_groups_calls == []
 
 
+def test_the_launcher_draws_with_the_same_launch_counts_enter_goes_by(tmp_path, monkeypatch):
+    launcher = LauncherState(typing_mode=True, launches={"firefox": 3})
+
+    frame = _frame(_app(tmp_path, monkeypatch), LoopState(focus_id="2"), launcher=launcher)
+
+    assert frame.ctx.launches == {"firefox": 3}
+
+
 # ---------- tree_refresh + idle cadence ----------
 
 def _watching_refresh(state, self_focused):

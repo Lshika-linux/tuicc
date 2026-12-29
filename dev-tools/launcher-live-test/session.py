@@ -130,6 +130,10 @@ class Session:
         self.wait_for(lambda: self._kitty_socket.exists() and "Launcher" in self.screen(), 20, "tuicc's first screen")
         time.sleep(0.4)
 
+    def quit_tuicc(self) -> None:
+        self.wm_command(f'[{self.criterion}="{SELF_APP_ID}"] kill')
+        self.wait_for(lambda: self.tuicc_window() is None, 5, "tuicc to be gone")
+
     def _kitty(self, *command: str) -> str:
         done = subprocess.run(["kitty", "@", "--to", f"unix:{self._kitty_socket}", *command],
                               capture_output=True, text=True, timeout=10)
@@ -181,6 +185,12 @@ class Session:
     def shown_search(self) -> str | None:
         match = re.search(r"│\s*> (\S*)", self.screen())
         return match.group(1) if match else None
+
+    def shown_results(self) -> list[str]:
+        """The apps found, best one first, as far as there's room."""
+        lines = self.screen().splitlines()
+        modes = next((i for i, line in enumerate(lines) if "[Tab]" in line), None)
+        return re.findall(r"\[.\] (.+?)  ", lines[modes + 1]) if modes is not None else []
 
     def launch(self, search: str, workspace: int, mode: str) -> None:
         """Types a search, picks workspace and mode, presses Enter. Waits

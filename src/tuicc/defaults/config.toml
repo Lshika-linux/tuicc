@@ -343,6 +343,9 @@ browser_title_names = ["librewolf", "mozilla firefox", "firefox", "chromium"]
 # "-e" is added to a single word; if yours wants something else, write
 # the whole thing, e.g. "gnome-terminal --".
 terminal_command = ""
+# Apps you start more often come first in the results. tuicc counts that
+# in ~/.config/tuicc/launches.toml. false = don't count.
+most_used_first = true
 
 [logs]
 # Every app you start leaves a file with what it prints in

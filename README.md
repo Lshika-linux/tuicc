@@ -15,7 +15,8 @@ Summon TUICC with a key-combo, and get modules that help you see and control the
 - a live overview of what's on screen (preview.py);
 - an integrated app launcher, with a placement-mode picker (tiled, a new
   stack/tab, an existing named group, or floating — cycled with Tab/Shift+Tab)
-  for exactly where and how the launched app lands (launcher.py);
+  for exactly where and how the launched app lands. The apps you start most
+  often come first (launcher.py);
 - which wifi/BT devices are connected, and connecting to new ones (connectivity.py);
 - saving a window layout across workspaces (winrestore.py) — **restore is
   currently disabled**, see the SESSIONS note below;
@@ -371,6 +372,7 @@ src/tuicc/
 ├── window_placement.py                      # a tile, group or floating spot of its own for a launched window,
 │                                          #   shared by providers/sway.py and providers/i3.py
 ├── terminal.py                              # which terminal runs an app that has no window of its own (htop, vim)
+├── launch_counts.py                         # how often each app was started, the launcher sorts its results by it
 ├── old_logs.py                              # deletes logs older than [logs] delete_after_days when tuicc starts
 ├── tab_groups.py                             # stacked/tabbed container detection, shared by providers/sway.py
 │                                          #   and providers/i3.py (con.layout/con.focus are WM-agnostic)

@@ -490,6 +490,7 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         typing_mode=launcher.typing_mode,
         search_query=launcher.search_query,
         search_selected_index=launcher.search_selected_index,
+        launches=launcher.launches,
         launcher_placement_mode=launcher.placement_mode,
         launcher_placement_options=launcher_placement_options,
         wifi_networks=networks,

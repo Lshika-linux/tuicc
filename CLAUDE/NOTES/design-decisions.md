@@ -127,6 +127,19 @@ On sway the window floats while it has its turn:
 - An app that a rule in the WM's config opens on another workspace isn't put in line there, so another window on that workspace has the focus. tuicc would have to fetch it first.
 - With `fullscreen_only = false` a new window takes the focus while it's still a tile. Normally it's moved in the same moment. If it's only recognized seconds later (`#pid-grace-seconds`), had opened inside a nested split and goes to another workspace, that split is next here.
 
+## The order of the launcher's results {#launcher-result-order}
+
+How well the name matches comes first, how often the app was started second (`filter_apps()`). The other way round a much used app would be in the way of all the others: whoever writes a lot would get LibreOffice Writer for "ter", ahead of every terminal.
+
+For the number of launches to decide anything, many matches have to count as equally good. The fuzzy score is almost never the same twice, so there are only three kinds of match: a word of the name starts with the search, the search is inside of a word, its letters are only there in that order. The score is what's left to decide between apps started equally often. Two things come before the kinds: a name typed in full is always first, and apps found only by an extra search term (`GenericName=`, `Keywords=`) follow after all those found by name.
+
+**Plain counts**, as rofi, fuzzel and wofi keep them, in `~/.config/tuicc/launches.toml`. The user can read the file and understand the order, and take a line out of it. Weighing recent launches more would need dates, and nobody could tell from the file why an app is where it is.
+
+- A launch counts as soon as the process has started, not when a window opens. An app that is open already may not open another one, and the user was looking for it all the same.
+- The file is read again before each write. A second tuicc or the user may have changed it since.
+- A file with a mistake in it is never written to. The app still starts, and a toast says what is wrong and that the launch wasn't counted.
+- `[launcher] most_used_first = false` turns off both the counting and the order. Without the key it's on.
+
 ## Battery percent is energy-weighted, not a plain average across packs {#battery-energy-weighted-percent}
 
 `battery.aggregate()` computes overall percent as `sum(energy_now)/sum(energy_full)*100` when every pack reports both fields — the real combined charge, not skewed by packs of different physical capacity. Concrete case that motivated this: a two-pack machine with BAT0 at 6%/22.62Wh full and BAT1 at 15%/68.7Wh full — a plain percent average reads ~10-11%, the energy-weighted combined charge is ~13%, a real, non-trivial difference given BAT1 holds triple BAT0's capacity. Falls back to a plain percent average only when any pack is missing `energy_now`/`energy_full` (some drivers only expose `charge_*`/`capacity`).

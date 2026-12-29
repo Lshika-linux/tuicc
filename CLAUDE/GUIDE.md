@@ -118,6 +118,9 @@ judges the resulting window tree, see
   workspace, it stays where it is; the window is still placed.
 - **When no window comes, tuicc says so**: the exit code and the log's
   name, or where the app is open already.
+- **The app started most often comes first** among those the search fits
+  equally well, also after a restart of tuicc. With nothing typed yet
+  that is all of them.
 
 Worth a look by hand, because no script sees it: `Tab`/`Shift+Tab`
 cycle the modes in both directions while Left/Right (results) and

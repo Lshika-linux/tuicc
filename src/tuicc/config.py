@@ -114,6 +114,7 @@ class Config:
     media_visible_slots: int
     connectivity_visible_slots: int
     launcher_terminal_command: str
+    launcher_most_used_first: bool
     delete_logs_after_days: int
 
 def ensure_user_config_exists() -> None:
@@ -237,7 +238,7 @@ def _build_layout(data: dict, preset_number: int) -> Layout:
     return Layout(boxes=boxes)
 
 
-def _write_atomically(path: Path, text: str) -> None:
+def write_atomically(path: Path, text: str) -> None:
     """Replaces what is in path in one step: a crash or a full disk can't
     leave half a file behind. Where path is a symlink, as in a config kept
     in a dotfiles repository, it stays one, and the file it leads to is
@@ -309,7 +310,7 @@ def save_new_theme_preset(theme_values: dict) -> int:
     """
     preset_number = next_free_theme_preset_number()
     USER_THEME_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
-    _write_atomically(USER_THEME_PRESETS_DIR / f"{preset_number}.toml", tomli_w.dumps({"theme": theme_values}))
+    write_atomically(USER_THEME_PRESETS_DIR / f"{preset_number}.toml", tomli_w.dumps({"theme": theme_values}))
     return preset_number
 
 
@@ -362,7 +363,7 @@ def save_layout_to_preset(layout: Layout, preset_number: int) -> None:
     USER_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
     path = USER_PRESETS_DIR / f"{preset_number}.toml"
     others = load_toml(path) if path.exists() else {}
-    _write_atomically(path, tomli_w.dumps({**others, **boxes_to_toml_data(layout.boxes)}))
+    write_atomically(path, tomli_w.dumps({**others, **boxes_to_toml_data(layout.boxes)}))
 
 
 def pick_preset_for_size(cols: int, rows: int) -> int | None:
@@ -477,7 +478,7 @@ def _patch_config_line(section: str, key: str, replacement_line: str) -> None:
 
     text = "".join(lines)
     tomllib.loads(text)
-    _write_atomically(USER_CONFIG_PATH, text)
+    write_atomically(USER_CONFIG_PATH, text)
 
 
 def set_active_preset(preset_number: int) -> None:
@@ -988,6 +989,10 @@ def _build_config(user_data: dict, preset_override: int | None) -> Config:
     except ValueError as e:
         raise ValueError(f"[launcher] terminal_command {launcher_terminal_command!r} is not valid shell syntax: {e}") from e
 
+    launcher_most_used_first = user_data.get("launcher", {}).get("most_used_first", True)
+    if not isinstance(launcher_most_used_first, bool):
+        raise ValueError(f"[launcher] most_used_first must be true or false, got {launcher_most_used_first!r}")
+
     delete_logs_after_days = user_data.get("logs", {}).get("delete_after_days", 30)
     # Not isinstance(): true counts as an int, and would mean one day.
     if type(delete_logs_after_days) is not int or delete_logs_after_days < 0:
@@ -1034,5 +1039,6 @@ def _build_config(user_data: dict, preset_override: int | None) -> Config:
         media_visible_slots=media_visible_slots,
         connectivity_visible_slots=connectivity_visible_slots,
         launcher_terminal_command=launcher_terminal_command,
+        launcher_most_used_first=launcher_most_used_first,
         delete_logs_after_days=delete_logs_after_days,
     )

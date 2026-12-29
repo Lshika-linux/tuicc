@@ -235,14 +235,14 @@ def _no_colors_needed(monkeypatch):
 
 def _config_dir_is_read_only(monkeypatch, only=None):
     """only: the name of the one file that can't be written."""
-    write = tuicc.config._write_atomically
+    write = tuicc.config.write_atomically
 
     def refuse(path, text):
         if only is not None and path.name != only:
             return write(path, text)
         raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(path))
 
-    monkeypatch.setattr(tuicc.config, "_write_atomically", refuse)
+    monkeypatch.setattr(tuicc.config, "write_atomically", refuse)
 
 
 def _cycle_theme(loop_state, cfg, resize, help_state):
@@ -765,10 +765,7 @@ def _launched(pid):
 def test_handle_launcher_confirm_spawns_and_queues_a_move(tmp_path, monkeypatch):
     monkeypatch.setattr(main.launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty")])
     monkeypatch.setattr(main, "spawn_detached", lambda *a, **k: _launched(4242))
-    cfg = SimpleNamespace(keybinds={
-        "confirm": ord("\n"), "up": curses_up(), "down": curses_down(),
-        "tab": 9, "previous": 353,
-    })
+    cfg = _launcher_cfg()
     provider = _FakeProvider()
     moves = main.pending_moves.PendingMovesQueue()
     app = SimpleNamespace(wm_config=None)
@@ -789,10 +786,7 @@ def test_handle_launcher_confirm_spawns_and_queues_a_move(tmp_path, monkeypatch)
 def test_handle_launcher_confirm_when_spawn_fails_shows_a_toast(tmp_path, monkeypatch):
     monkeypatch.setattr(main.launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty")])
     monkeypatch.setattr(main, "spawn_detached", lambda *a, **k: None)
-    cfg = SimpleNamespace(keybinds={
-        "confirm": ord("\n"), "up": curses_up(), "down": curses_down(),
-        "tab": 9, "previous": 353,
-    })
+    cfg = _launcher_cfg()
     provider = _FakeProvider()
     moves = main.pending_moves.PendingMovesQueue()
     app = SimpleNamespace(wm_config=None)
@@ -806,8 +800,8 @@ def test_handle_launcher_confirm_when_spawn_fails_shows_a_toast(tmp_path, monkey
     assert loop_state.resize_message_urgent is True
 
 
-def _launcher_cfg(launcher_terminal_command=""):
-    return SimpleNamespace(launcher_terminal_command=launcher_terminal_command, keybinds={
+def _launcher_cfg(launcher_terminal_command="", most_used_first=False):
+    return SimpleNamespace(launcher_terminal_command=launcher_terminal_command, launcher_most_used_first=most_used_first, keybinds={
         "confirm": ord("\n"), "up": curses_up(), "down": curses_down(),
         "tab": 9, "previous": 353,
     })
@@ -965,6 +959,51 @@ def test_handle_launcher_confirm_without_any_terminal_says_what_to_do(monkeypatc
     assert moves.entries == []
     assert "terminal_command" in loop_state.resize_message
     assert loop_state.resize_message_urgent is True
+
+
+# ---------- counting launches ----------
+
+@pytest.fixture
+def launches_path(tmp_path, monkeypatch):
+    path = tmp_path / "launches.toml"
+    monkeypatch.setattr(main.launch_counts, "LAUNCHES_PATH", path)
+    return path
+
+
+def test_a_launch_is_counted_and_moves_the_app_up_right_away(monkeypatch, launches_path):
+    files, firefox = ("Files", "files", "files"), ("Firefox", "firefox", "firefox-default")
+    monkeypatch.setattr(main.launcher_mode, "_apps_cache", [files, firefox])
+    monkeypatch.setattr(main.launcher_mode, "_apps_details", {firefox: main.launcher_mode.AppDetails("firefox")})
+    monkeypatch.setattr(main, "spawn_detached", lambda cmd, **k: _launched(4242))
+    cfg, loop_state, launcher = _launcher_cfg(most_used_first=True), LoopState(focus_id="2"), LauncherState(typing_mode=True, search_query="firefox")
+
+    main.handle_launcher(ord("\n"), loop_state, cfg, WMState(), launcher, _FakeProvider(), main.pending_moves.PendingMovesQueue(), SimpleNamespace(wm_config=None))
+
+    assert main.launch_counts.load() == {"firefox": 1}
+    launcher.search_query = "fi"
+    assert main.launcher_mode.selected_app(launcher) == firefox
+
+
+@pytest.mark.parametrize("started, most_used_first", [(False, True), (True, False)], ids=["it didn't start", "it's turned off"])
+def test_a_launch_is_not_counted_if(monkeypatch, launches_path, started, most_used_first):
+    monkeypatch.setattr(main.launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty")])
+    monkeypatch.setattr(main, "spawn_detached", lambda cmd, **k: _launched(4242) if started else None)
+
+    main.handle_launcher(ord("\n"), LoopState(focus_id="2"), _launcher_cfg(most_used_first=most_used_first), WMState(), LauncherState(typing_mode=True, search_query="kitty"),
+                         _FakeProvider(), main.pending_moves.PendingMovesQueue(), SimpleNamespace(wm_config=None))
+
+    assert not launches_path.exists()
+
+
+def test_a_launch_that_cannot_be_counted_is_one_all_the_same(monkeypatch, launches_path):
+    launches_path.write_text("kitty = \n")
+
+    commands, moves, loop_state = _confirm_launch(monkeypatch, cfg=_launcher_cfg(most_used_first=True))
+
+    assert commands == ["kitty"]
+    assert len(moves.entries) == 1
+    assert loop_state.resize_message.startswith("Launch not counted: launches.toml: ")
+    assert launches_path.read_text() == "kitty = \n"
 
 
 @pytest.mark.parametrize("focus_id", ["2", None])

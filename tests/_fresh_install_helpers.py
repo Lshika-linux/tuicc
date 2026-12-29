@@ -9,7 +9,7 @@ docstring for why it needs this too).
 
 import shutil
 
-from tuicc import config as config_module
+from tuicc import config as config_module, launch_counts
 
 
 class _AllDomainsExceptWeather:
@@ -87,4 +87,5 @@ def load_packaged_default_config(tmp_path, monkeypatch):
     monkeypatch.setattr(config_module, "USER_CONFIG_PATH", user_config)
     monkeypatch.setattr(config_module, "USER_PRESETS_DIR", tmp_path / "presets")
     monkeypatch.setattr(config_module, "USER_THEME_PRESETS_DIR", tmp_path / "theme_presets")
+    monkeypatch.setattr(launch_counts, "LAUNCHES_PATH", tmp_path / "launches.toml")
     return config_module.load_config()

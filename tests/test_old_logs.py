@@ -126,8 +126,8 @@ def test_every_log_tuicc_writes_is_one_it_deletes_later(tmp_path, monkeypatch):
     moves = pending_moves.PendingMovesQueue()
     main.write_crash_log(RuntimeError("the bus is gone"))
     main._launch(
-        ("App", "true", "org.example.App"), LoopState(focus_id="2"), SimpleNamespace(launcher_terminal_command=""),
-        WMState(), LauncherState(), provider, moves,
+        ("App", "true", "org.example.App"), LoopState(focus_id="2"),
+        SimpleNamespace(launcher_terminal_command="", launcher_most_used_first=False), WMState(), LauncherState(), provider, moves,
     )
     pending_moves.promote_restore_queue(
         moves, provider, [{"target_region": "2", "app_id": "app", "floating": False}], known_ids=set(),

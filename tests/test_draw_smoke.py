@@ -350,6 +350,22 @@ def test_no_module_draws_outside_its_box_at_common_terminal_sizes(tmp_path, monk
         assert _stray_writes(cfg, state, *size) == [], size
 
 
+# ---------- launcher: which app comes first ----------
+
+def test_launcher_shows_the_most_used_app_first(tmp_path, monkeypatch):
+    # The one Enter starts, see launcher.selected_app().
+    monkeypatch.setattr(launcher_mode, "_get_apps", lambda: [("Files", "files", "files"), ("Firefox", "firefox", "firefox")])
+    monkeypatch.setattr(launcher_mode, "_get_terms", lambda: {})
+    ctx = _ctx(load_packaged_default_config(tmp_path, monkeypatch), focus_id=None, active_module="launcher")
+    ctx.typing_mode, ctx.search_query, ctx.launches = True, "f", {"firefox": 1}
+    stdscr = _FakeStdscr()
+
+    launcher_mode.draw(stdscr, (0, 0, 100, 8), ctx, "launcher")
+
+    names = sorted((col, text) for _row, col, text, *_ in stdscr.calls if text in ("Files", "Firefox"))
+    assert [text for _col, text in names] == ["Firefox", "Files"]
+
+
 # ---------- launcher: the routing hint ----------
 
 @pytest.mark.parametrize("focus_id, hint", [

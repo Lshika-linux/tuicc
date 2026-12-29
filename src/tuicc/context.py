@@ -22,6 +22,7 @@ class RenderContext:
     typing_mode: bool = False
     search_query: str = ""
     search_selected_index: int = 0
+    launches: dict = field(default_factory=dict)  # launcher.LauncherState.launches
     # launcher.LauncherState.placement_mode's own raw label ("tiled",
     # "stack_new"/"tab_new", an existing group's own "S1"/"T1"/..., or
     # "floating") — sidebar.py's own "launching here (...)" label calls

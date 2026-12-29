@@ -517,6 +517,28 @@ for fullscreen in (True, False):
 CASES["focus/keep-focus-pushy-app/fullscreen"] = Case(partial(keep_focus, "wants-focus"))
 
 
+# ---------- what is found first
+
+def most_used_first(session: Session) -> list[str]:
+    """Among apps that match just as well, the ones launched most often
+    come first, right away and in a tuicc started later."""
+    prepare(session, {})
+    for search in ("zzsimple", "zzother", "zzother"):
+        session.launch(search, 3, "tiled")
+    for tuicc in ("same", "next"):
+        if tuicc == "next":
+            session.quit_tuicc()
+            session.start_tuicc()
+        session.search("zz")
+        first = session.wait_for(session.shown_results, 5, "the results")[:3]
+        if first != ["ZZOTHER", "ZZSIMPLE", "ZZANOTHER"]:
+            return [f"the first ones found by the {tuicc} tuicc are {first}"]
+    return []
+
+
+CASES["search/most-used-first"] = Case(most_used_first)
+
+
 # ---------- what it says
 
 def message(kinds: list[str], expected: str, session: Session) -> list[str]:
