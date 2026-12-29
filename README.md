@@ -364,8 +364,12 @@ src/tuicc/
 │                                          #   the provider supports it (modules/winrestore.py's backend)
 ├── tiled_tree.py                             # tiled/stacked/tabbed tree capture + set_container_layout(), shared
 │                                          #   by providers/sway.py and providers/i3.py
-├── pending_moves.py                         # PendingMovesQueue — matches a spawned/restored window to its
-│                                          #   target region once it maps, staggered, with a timeout
+├── pending_moves.py                         # PendingMovesQueue — recognizes the windows of a launched/restored
+│                                          #   app once they map and puts them where they were sent
+├── launch_trace.py                          # what tells a launch's processes apart: session, log file, TUICC_LAUNCH
+├── window_placement.py                      # a tile, group or floating spot of its own for a launched window,
+│                                          #   shared by providers/sway.py and providers/i3.py
+├── terminal.py                              # which terminal runs an app that has no window of its own (htop, vim)
 ├── tab_groups.py                             # stacked/tabbed container detection, shared by providers/sway.py
 │                                          #   and providers/i3.py (con.layout/con.focus are WM-agnostic)
 ├── wm_config_parser.py                        # best-effort workspace identity from the WM's own config text
