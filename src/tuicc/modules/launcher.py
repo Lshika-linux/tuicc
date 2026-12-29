@@ -26,6 +26,7 @@ from typing import NamedTuple
 from tuicc.navigation import NavItem
 from tuicc.render_utils import draw_box_outline, display_width, wc_truncate
 from tuicc.keybinds import key_label
+from tuicc.wm_config_parser import bare_workspace_id
 
 
 # The user's own first: the first file of a given name wins, and people
@@ -676,14 +677,12 @@ def draw(stdscr, box, ctx, module_name):
     # handle_launcher() comment), so the hint just names the key that
     # already does this. ctx.focus_id, by the time draw() runs this
     # frame, already reflects whatever main.py's handle_launcher() just
-    # decided (its own auto-default, or the user's manual Up/Down
-    # override) — showing it directly here, rather than re-deriving the
-    # same precedence logic a second time, keeps this a pure "what will
-    # actually happen" readout.
-    routing_target = None
-    if sel_app_id is not None and ctx.wm_config and sel_app_id in ctx.wm_config.routing_rules:
-        routing_target = ctx.focus_id if ctx.focus_id is not None else ctx.state.focused_region_id
-    routing_hint = f'Routing rule — ws "{routing_target}"' if routing_target is not None else None
+    # decided. If that is another workspace than the rule's, the user
+    # picked it with Up/Down and the rule has no say in it.
+    rule = ctx.wm_config.routing_rules.get(sel_app_id) if ctx.wm_config else None
+    routing_hint = None
+    if rule is not None and ctx.focus_id is not None and bare_workspace_id(rule) == bare_workspace_id(ctx.focus_id):
+        routing_hint = f'Routing rule — ws "{ctx.focus_id}"'
 
     # Placement-mode row (CLAUDE/NOTES/design-decisions.md
     # #launcher-placement-mode) — its own dedicated row, right under
