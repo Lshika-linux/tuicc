@@ -465,6 +465,7 @@ def test_handle_connectivity_browsing_scan_requests_a_wifi_scan():
         assert status.action_calls == [("wifi", "scan", None, None)]
     finally:
         main.connectivity_mode.stop_browsing()
+        main.connectivity_mode._scan_guarantee_until.clear()
 
 
 def test_handle_connectivity_browsing_forget_request_then_confirm_yes():
