@@ -32,7 +32,7 @@ from tuicc.wm_config_parser import WmConfigInfo
 
 class _FakeConfig:
     """Just enough of Config to exercise handle_typing_key's key lookups."""
-    keybinds = {"left": 1001, "right": 1002}
+    keybinds = {"left": 1001, "right": 1002, "up": 1003, "down": 1004}
 
 
 _cfg = _FakeConfig()
@@ -369,8 +369,23 @@ def two_apps(tmp_path, monkeypatch):
 
 
 def test_app_details(two_apps):
-    assert launcher.app_details(two_apps["htop"]) == ("htop", True, None)
-    assert launcher.app_details(two_apps["code"]) == ("codium", False, "/srv/my code")
+    assert launcher.app_details(two_apps["htop"]) == ("htop", True, None, "")
+    assert launcher.app_details(two_apps["code"]) == ("codium", False, "/srv/my code", "")
+
+
+@pytest.mark.parametrize("lines, description", [
+    ("GenericName=Web Browser\nComment=Browse the web\nComment[cs]=Prohlížeč", "Web Browser"),
+    ("Comment=Browse\\sthe web", "Browse the web"),
+    ("GenericName=\nComment=Browse the web", "Browse the web"),
+    ("", ""),
+])
+def test_description_says_what_the_app_is(tmp_path, monkeypatch, lines, description):
+    (tmp_path / "browser.desktop").write_text(f"[Desktop Entry]\nName=Browser\nExec=browser\n{lines}\n[Desktop Action new]\nComment=no\n")
+    monkeypatch.setattr(launcher, "DESKTOP_DIRS", [str(tmp_path)])
+
+    (app,), _terms, details = launcher._scan_desktop_entries()
+
+    assert details[app].description == description
 
 
 def test_window_names(two_apps):
@@ -419,6 +434,7 @@ def test_get_apps_keeps_a_hand_set_cache(monkeypatch):
 
 
 # ---------- handle_typing_key ----------
+# The arrows are in test_launcher_list.py.
 
 def test_handle_typing_key_escape_clears_and_exits_typing_mode():
     state = LauncherState(typing_mode=True, search_query="firefo", search_selected_index=2)
@@ -444,61 +460,24 @@ def test_handle_typing_key_backspace_on_empty_query_exits_typing_mode():
     assert (state.search_query, state.search_selected_index, state.typing_mode) == ("", 0, False)
 
 
-def test_handle_typing_key_left_moves_selection_down():
-    state = LauncherState(typing_mode=True, search_query="fire", search_selected_index=2)
-
-    handle_typing_key(state, _cfg.keybinds["left"], _cfg)
-
-    assert (state.search_query, state.search_selected_index, state.typing_mode) == ("fire", 1, True)
-
-
-def test_handle_typing_key_left_does_not_go_below_zero():
-    state = LauncherState(typing_mode=True, search_query="fire", search_selected_index=0)
-
-    handle_typing_key(state, _cfg.keybinds["left"], _cfg)
-
-    assert (state.search_query, state.search_selected_index, state.typing_mode) == ("fire", 0, True)
-
-
-_THREE_FIRES = [(name, name.lower(), name.lower()) for name in ("Fire A", "Fire B", "Fire C")]
-
-
-def test_handle_typing_key_right_moves_selection_up(monkeypatch):
-    monkeypatch.setattr(launcher, "_apps_cache", _THREE_FIRES)
-    state = LauncherState(typing_mode=True, search_query="fire", search_selected_index=1)
-
-    handle_typing_key(state, _cfg.keybinds["right"], _cfg)
-
-    assert (state.search_query, state.search_selected_index, state.typing_mode) == ("fire", 2, True)
-
-
-def test_right_pressed_too_often_does_not_have_to_be_taken_back(monkeypatch):
-    monkeypatch.setattr(launcher, "_apps_cache", _THREE_FIRES)
-    state = LauncherState(typing_mode=True, search_query="fire")
-
-    for _ in range(10):
-        handle_typing_key(state, _cfg.keybinds["right"], _cfg)
-    assert launcher.selected_app(state)[0] == "Fire C"
-
-    handle_typing_key(state, _cfg.keybinds["left"], _cfg)
-    assert launcher.selected_app(state)[0] == "Fire B"
-
-
-def test_right_without_any_result_does_not_skip_the_first_one_found_later(monkeypatch):
-    monkeypatch.setattr(launcher, "_apps_cache", _THREE_FIRES)
-    state = LauncherState(typing_mode=True, search_query="zzz")
-
-    handle_typing_key(state, _cfg.keybinds["right"], _cfg)
-
-    assert state.search_selected_index == 0
-
-
 def test_handle_typing_key_printable_char_appends_and_resets_index():
     state = LauncherState(typing_mode=True, search_query="fire", search_selected_index=3)
 
     handle_typing_key(state, ord("x"), _cfg)
 
     assert (state.search_query, state.search_selected_index, state.typing_mode) == ("firex", 0, True)
+
+
+@pytest.mark.parametrize("typed, search", [(" ", ""), ("  f", "f"), ("fire x", "fire x")])
+def test_a_space_counts_only_inside_of_a_search(typed, search):
+    # On its own it finds every app, not the ones with a space in the name.
+    state = LauncherState()
+
+    enter_typing_mode(state, "sidebar:1", "sidebar", typed[0])
+    for char in typed[1:]:
+        handle_typing_key(state, ord(char), _cfg)
+
+    assert state.search_query == search
 
 
 def test_handle_typing_key_unhandled_key_leaves_state_unchanged():

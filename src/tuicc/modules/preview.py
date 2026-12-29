@@ -24,6 +24,7 @@ items are — the core never guesses a module's internal layout.
 
 import curses
 
+from tuicc.keybinds import key_label
 from tuicc.navigation import NavItem, module_of_item
 from tuicc.render_utils import draw_box_outline, draw_corner_marks, draw_filled_box, draw_centered_lines, centered_x, display_width, wc_truncate, wrap_text
 from tuicc.title_condense import condense_title
@@ -75,20 +76,7 @@ def draw(stdscr, box, ctx, module_name):
     theme = ctx.theme or {}
 
     is_active = module_name == ctx.active_module
-    # Ambient typing (VISION.md's own "start typing from anywhere"
-    # identity commitment) always overrides whatever was selected
-    # elsewhere before it started — found live, 2026-08-16: a WiFi row
-    # (its own real preview_text/preview_data) stayed selected while
-    # typing_mode claimed input for the launcher, so preview kept
-    # showing stale WiFi diagnostics instead of the one thing actually
-    # relevant right now — sidebar.py's own "launching here" label
-    # already tracks ctx.focus_id for exactly this reason (see its own
-    # comment), preview.py just wasn't reading the same signal.
-    # Falling through to the window-preview branch below shows that
-    # target workspace instead, the same as no item being selected at
-    # all — the stale item's own preview content simply isn't reached
-    # while typing, regardless of what it is.
-    showing_preview = not ctx.typing_mode and ctx.selected_item is not None and (
+    showing_preview = ctx.selected_item is not None and (
         ctx.selected_item.preview_text is not None
         or ctx.selected_item.preview_data is not None
     )
@@ -176,6 +164,24 @@ def draw(stdscr, box, ctx, module_name):
         else:
             draw_centered_lines(stdscr, (x, content_y, w, content_h), ctx.selected_item.preview_text)
         return
+
+    _draw_workspace(stdscr, box, ctx)
+
+    if ctx.launcher_target_name is not None:
+        # A search shows the workspace while the user picks it. The keys
+        # for that are on the border, next to its name.
+        keys = ctx.config.keybinds
+        previous, following = key_label(keys["launcher_previous_workspace"]), key_label(keys["launcher_next_workspace"])
+        heading = wc_truncate(f" {previous} {ctx.launcher_target_name} {following} ", w - 2)
+        try:
+            stdscr.addstr(y, centered_x(x, w, heading), heading, theme.get("accent", 0) | curses.A_BOLD)
+        except curses.error:
+            pass
+
+
+def _draw_workspace(stdscr, box, ctx):
+    x, y, w, h = box
+    theme = ctx.theme or {}
 
     focused_region = _focused_region(ctx)
 

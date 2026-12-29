@@ -202,6 +202,14 @@ def test_trust_keybind_defaults_to_t_when_absent(tmp_path, monkeypatch):
     assert load_config().keybinds["bt_trust_toggle"] == resolve_key("t")
 
 
+def test_keys_for_the_launch_target_when_absent(tmp_path, monkeypatch):
+    _write_config(tmp_path, monkeypatch, _action_toml("Lock", shortcut=None))
+
+    keybinds = load_config().keybinds
+
+    assert (keybinds["launcher_previous_workspace"], keybinds["launcher_next_workspace"]) == (resolve_key("PgUp"), resolve_key("PgDn"))
+
+
 def test_scan_keybind_respects_explicit_config_value(tmp_path, monkeypatch):
     user_config = tmp_path / "config.toml"
     user_config.write_text(

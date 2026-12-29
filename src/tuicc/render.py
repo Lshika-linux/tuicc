@@ -75,6 +75,7 @@ NAV_PROVIDERS = {
 
 PREVIEW_RENDERERS = {
     "connectivity": connectivity.draw_preview,
+    "launcher": launcher.draw_preview,
 }
 
 AUTO_FH_PROVIDERS = {

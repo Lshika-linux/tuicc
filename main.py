@@ -672,7 +672,7 @@ def _placement_groups(loop_state, launcher, state, provider):
 def _update_placement_mode(loop_state, launcher, state, provider):
     """Works out how a launch to the current target places the window.
     Runs when typing starts and every time the target changes, whether by
-    Up/Down or by a rule for a newly selected app."""
+    PgUp/PgDn or by a rule for a newly selected app."""
     launcher.placement_mode = launcher_mode.chosen_mode(
         launcher, _launch_target(loop_state, launcher, state), _placement_groups(loop_state, launcher, state, provider),
     )
@@ -682,6 +682,7 @@ def _cycle_placement_mode(loop_state, launcher, state, provider, step):
     options = launcher_mode.placement_mode_options(_placement_groups(loop_state, launcher, state, provider))
     launcher.placement_mode = launcher.manual_mode = launcher_mode.cycle_placement_mode(launcher.placement_mode, options, step)
     launcher.manual_mode_target = _launch_target(loop_state, launcher, state)
+    launcher.shows_workspace = True
 
 
 def _shift_launch_target(loop_state, cfg, state, launcher, provider, app, step):
@@ -702,6 +703,7 @@ def _shift_launch_target(loop_state, cfg, state, launcher, provider, app, step):
     )
     launcher.manual_target = loop_state.focus_id = sidebar_mode.shift_workspace_id(current, ids, step)
     _update_placement_mode(loop_state, launcher, state, provider)
+    launcher.shows_workspace = True
 
 
 def _launch(selected, loop_state, cfg, state, launcher, provider, moves):
@@ -746,22 +748,19 @@ def _launch(selected, loop_state, cfg, state, launcher, provider, moves):
 
 
 def handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app):
-    # Tab/Shift+Tab and Up/Down are inert during ordinary typing
-    # (handle_typing_key() never reacts to them), so they steer the
-    # launch instead: how the window is placed, and where. Left/Right
-    # stay with handle_typing_key (they move the selected search
-    # result) — arrow keys never collide with typed chars, including
-    # vim's own j/k (a separate keybind).
+    # Tab/Shift+Tab and PgUp/PgDn steer the launch: how the window is
+    # placed, and where. The arrows stay with handle_typing_key, they move
+    # among the apps found.
     if key == cfg.keybinds["tab"]:
         _cycle_placement_mode(loop_state, launcher, state, provider, 1)
         return True
     if key == cfg.keybinds["previous"]:
         _cycle_placement_mode(loop_state, launcher, state, provider, -1)
         return True
-    if key == cfg.keybinds["up"]:
+    if key == cfg.keybinds["launcher_previous_workspace"]:
         _shift_launch_target(loop_state, cfg, state, launcher, provider, app, -1)
         return True
-    if key == cfg.keybinds["down"]:
+    if key == cfg.keybinds["launcher_next_workspace"]:
         _shift_launch_target(loop_state, cfg, state, launcher, provider, app, 1)
         return True
     if key == cfg.keybinds["confirm"]:
@@ -1062,9 +1061,10 @@ def main(stdscr):
                 # one confirmed corrupting transition and there's no
                 # reason to force even a cheap resend on frames nothing
                 # relevant changed.
+                shown_item = ctx.selected_item
                 current_preview_line_count = (
-                    len(selected_item.preview_text)
-                    if selected_item is not None and selected_item.preview_text is not None
+                    len(shown_item.preview_text)
+                    if shown_item is not None and shown_item.preview_text is not None
                     else 0
                 )
                 if current_preview_line_count != loop_state.last_preview_line_count:

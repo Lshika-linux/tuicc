@@ -39,6 +39,12 @@ class RenderContext:
     # queries it then) — modules/launcher.py's own draw() already
     # returns before ever reading this in that case.
     launcher_placement_options: list = field(default_factory=list)
+    # The workspace the launch goes to, as the sidebar calls it. None
+    # while not typing.
+    launcher_target_name: str | None = None
+    # launcher.LauncherState.list_rows: 0 means the launcher's own box is
+    # the only place there is to show the apps found.
+    launcher_list_rows: int = 0
     # None (not just an empty list) is a real value here, not just the
     # unset default — see status_worker.py's StatusWorker.get() and
     # modules/connectivity.py's _build_rows: it means the last poll for

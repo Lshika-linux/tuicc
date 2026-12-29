@@ -37,6 +37,8 @@ SPECIAL_KEYS = {
     "Escape": 27,
     "Space": ord(" "),
     "Delete": curses.KEY_DC,
+    "PgUp": curses.KEY_PPAGE,
+    "PgDn": curses.KEY_NPAGE,
     # F-keys: their own namespace, separate from both Ctrl+ (reserved
     # for power_menu-style global system actions) and plain characters
     # (reserved for the launcher's "start typing from anywhere"

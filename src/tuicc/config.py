@@ -894,6 +894,10 @@ def _build_config(user_data: dict, preset_override: int | None) -> Config:
     # new) exists outside the Colors page on purpose — see
     # theme_presets.py's own module docstring.
     keybinds.setdefault("cycle_theme_preset", resolve_key("F7"))
+    # Same reasoning again. They took this over from Up/Down, which move
+    # among the apps now.
+    keybinds.setdefault("launcher_previous_workspace", resolve_key("PgUp"))
+    keybinds.setdefault("launcher_next_workspace", resolve_key("PgDn"))
 
     quick_actions = []
     for action_data in user_data["quick_actions"]["action"]:

@@ -472,12 +472,18 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     # either" restraint status_worker-fed fields on this same
     # RenderContext already follow.
     launcher_placement_options = []
+    launcher_target_name = None
     if launcher.typing_mode:
+        launcher.list_rows = launcher_mode.list_rows(boxes.get("preview"))
         target_region = launcher_mode.chosen_target(launcher, loop_state.focus_id)
         if target_region is None:
             target_region = state.focused_region_id
         groups = provider.list_container_groups(target_region) if target_region is not None else []
         launcher_placement_options = launcher_mode.placement_mode_options(groups)
+        if target_region is not None:
+            launcher_target_name = resolve_workspace_target(target_region, wm_config.workspace_names if wm_config is not None else None)
+            if not cfg.show_workspace_number:
+                launcher_target_name = workspace_display_label(launcher_target_name)
 
     ctx = RenderContext(
         state=state,
@@ -493,6 +499,8 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         launches=launcher.launches,
         launcher_placement_mode=launcher.placement_mode,
         launcher_placement_options=launcher_placement_options,
+        launcher_target_name=launcher_target_name,
+        launcher_list_rows=launcher.list_rows,
         wifi_networks=networks,
         bluetooth_devices=devices,
         # Poll failure (backend unreachable) takes priority over an
@@ -544,7 +552,9 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         if item.id == loop_state.selected_id:
             selected_item = item
             break
-    ctx.selected_item = selected_item
+    # What the preview is about. During a search that is the launch, not
+    # whatever was selected before it.
+    ctx.selected_item = launcher_mode.preview_item(launcher) if launcher.typing_mode else selected_item
 
     return FrameResult(
         ctx=ctx, boxes=boxes, term_width=term_width, term_height=term_height,

@@ -4,7 +4,7 @@ Launches apps through the real tuicc in a real sway or i3 and checks
 that each window ends up where it was sent: on the right workspace, as
 a tile of its own, in a stack or tabs of its own, in an existing group,
 or floating in the right spot, with the other windows left alone, the
-focus back on tuicc, and the app next in line for it. 206 cases, four to
+focus back on tuicc, and the app next in line for it. 208 cases, four to
 five minutes on 8 cores.
 
 ```bash
@@ -52,7 +52,7 @@ again with `--only` before believing it.
 | `app/KIND/MODE` | the ways real apps go about opening a window: from another process, after an updater, through a copy that is already running, two at once, with a size of their own, sent somewhere by the WM's rules |
 | `queue/…` | several launches in a row without waiting |
 | `focus/…` | what the user does meanwhile: hides tuicc, goes to another workspace, types the next search; who has the focus after any way out of tuicc; with a fullscreen tuicc and with a plain window |
-| `search/…` | which apps are found first |
+| `search/…` | which apps are found first, and the list of them in the preview |
 | `message/…` | what tuicc says when no window is coming |
 
 An app that misbehaves in real life is worth a new kind: describe in

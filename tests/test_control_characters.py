@@ -136,6 +136,18 @@ def test_the_apps_a_launcher_search_finds(drawn, monkeypatch):
     _assert_clean(texts)
 
 
+def test_the_apps_a_launcher_search_finds_in_the_preview(drawn, monkeypatch):
+    app = (f"\0{NASTY}", NASTY, NASTY)
+    monkeypatch.setattr(launcher, "_get_apps", lambda: [app])
+    monkeypatch.setattr(launcher, "_apps_details", {app: launcher.AppDetails(NASTY, description=NASTY)})
+    item = launcher.preview_item(launcher.LauncherState(typing_mode=True))
+    texts, _ = drawn("preview", typing_mode=True, selected_item=item)
+    assert len([text for text in texts if text.strip()]) > 2
+    _assert_clean(texts)
+    _assert_clean(drawn("launcher", typing_mode=True, launcher_list_rows=1, launcher_target_name=NASTY)[0])
+    _assert_clean(drawn("preview", typing_mode=True, launcher_target_name=NASTY)[0])
+
+
 @pytest.mark.parametrize("section", ["wifi", "bluetooth"])
 def test_browsing_networks_and_devices(drawn, section):
     connectivity.start_browsing(section)

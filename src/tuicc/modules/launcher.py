@@ -1,7 +1,8 @@
 """Launcher module: fuzzy-search .desktop apps by typing from anywhere,
-launch the selection on the workspace currently shown in the sidebar
-and preview (ctx.focus_id). Also the future home of saved workspace
-layouts (save/overwrite/run) — not built yet.
+launch the selected one on the workspace the sidebar marks for it
+(ctx.focus_id). Meanwhile the preview lists all of those found, see
+draw_preview(), or the launcher's own box a row of them if the layout
+has no preview.
 
 LauncherState and the functions below it are the typing-mode session
 layer — what main.py's loop used to hold as five loose local variables
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from tuicc.navigation import NavItem
-from tuicc.render_utils import draw_box_outline, display_width, wc_truncate
+from tuicc.render_utils import draw_box_outline, draw_width_safe, display_width, printable, wc_truncate
 from tuicc.keybinds import key_label
 from tuicc.wm_config_parser import bare_workspace_id
 
@@ -63,6 +64,7 @@ class AppDetails(NamedTuple):
     desktop_id: str               # the file's own name
     in_terminal: bool = False     # Terminal=true: no window of its own, see terminal.py
     directory: str | None = None  # Path=: where it wants to be started
+    description: str = ""         # GenericName=, else Comment=
 
 
 def desktop_dirs_stamp():
@@ -144,6 +146,7 @@ def _scan_desktop_entries():
             directory = None
             wm_class = None
             generic_name = None
+            comment = None
             keywords = []
             try:
                 with open(os.path.join(d, fname), errors="ignore") as f:
@@ -169,6 +172,8 @@ def _scan_desktop_entries():
                             wm_class = line[len("StartupWMClass="):]
                         elif line.startswith("GenericName=") and generic_name is None:
                             generic_name = line[len("GenericName="):]
+                        elif line.startswith("Comment=") and comment is None:
+                            comment = line[len("Comment="):]
                         elif line.startswith("Keywords=") and not keywords:
                             keywords = [k for k in line[len("Keywords="):].split(";") if k]
             except OSError:
@@ -180,7 +185,7 @@ def _scan_desktop_entries():
                 apps.append(app)
                 extra = [_exec_program(clean)] + ([generic_name] if generic_name else []) + keywords
                 terms[app] = tuple(t for t in extra if t)
-                details[app] = AppDetails(desktop_id, in_terminal, directory)
+                details[app] = AppDetails(desktop_id, in_terminal, directory, _unescape(generic_name or comment or ""))
     apps.sort(key=lambda a: a[0].lower())
     return apps, terms, details
 
@@ -319,8 +324,8 @@ class LauncherState:
     # Where the launch goes, see chosen_target(). Both are only good for
     # this one search.
     #
-    # The workspace picked with Up/Down, whatever is typed after it:
-    # whoever reaches for the arrows means that workspace.
+    # The workspace picked with PgUp/PgDn, whatever is typed after it:
+    # whoever reaches for those keys means that workspace.
     manual_target: str | None = None
     # Where a rule in the WM's config sends the selected app (GitHub issue
     # #9). Kept apart from focus_id, which is what the user chose and what
@@ -341,6 +346,12 @@ class LauncherState:
     # was picked for, see chosen_mode().
     manual_mode: str | None = None
     manual_mode_target: str | None = None
+    # What the preview shows: the apps found, or the workspace the launch
+    # goes to. Whatever the last key was about.
+    shows_workspace: bool = False
+    # How many apps a column of the list holds, as drawn. 0 if there is no
+    # preview to draw it in.
+    list_rows: int = 0
     # How often each app was started, see filter_apps() and
     # launch_counts.py. Empty with most_used_first = false.
     launches: dict = field(default_factory=dict)
@@ -390,7 +401,7 @@ def routed_target(state: LauncherState, wm_config) -> str | None:
 
 
 def chosen_target(state: LauncherState, focus_id) -> str | None:
-    """Where a launch goes now: the workspace picked with Up/Down, else
+    """Where a launch goes now: the workspace picked with PgUp/PgDn, else
     where a rule sends the selected app, else focus_id, the workspace
     selected before the search. None stands for the one with the focus."""
     for target in (state.manual_target, state.rule_target):
@@ -565,8 +576,7 @@ def enter_typing_mode(state: LauncherState, selected_id, active_module, initial_
     state.saved_selected_id = selected_id
     state.saved_active_module = active_module
     state.typing_mode = True
-    state.search_query = initial_query
-    state.search_selected_index = 0
+    _search_for(state, initial_query)
     _forget_choices(state)
 
 
@@ -588,9 +598,32 @@ def _forget_choices(state: LauncherState) -> None:
     state.placement_mode = "tiled"
 
 
+def _search_for(state: LauncherState, query: str) -> None:
+    """No app starts with a space, so Space on its own leaves the search
+    empty, and an empty search finds them all."""
+    state.search_query = query.lstrip()
+    state.search_selected_index = 0
+    state.shows_workspace = False
+
+
+def _arrow_target(index: int, found: int, rows: int, key, keybinds) -> int | None:
+    """Which of the found apps an arrow leads to from index, None if key
+    isn't an arrow. The list fills one column of rows apps after the
+    other. Up/Down follow it, Left/Right go to the same row of the column
+    next to it, and at the ends all of them go round."""
+    if key in (keybinds["up"], keybinds["down"]):
+        same_line = range(found)
+    elif key in (keybinds["left"], keybinds["right"]):
+        same_line = range(index % rows, found, rows)
+    else:
+        return None
+    step = 1 if key in (keybinds["down"], keybinds["right"]) else -1
+    return same_line[(same_line.index(index) + step) % len(same_line)] if found else 0
+
+
 def handle_typing_key(state: LauncherState, key, cfg) -> bool:
     """Mutates state for the launcher's typing-mode editing keys
-    (Escape, Backspace, Left/Right, printable characters). Does NOT
+    (Escape, Backspace, arrows, printable characters). Does NOT
     handle the confirm key — resolving and launching a command needs
     main.py's loop state this module deliberately doesn't have, same
     reasoning as resolve_selected(). Returns still_claiming (True
@@ -604,27 +637,22 @@ def handle_typing_key(state: LauncherState, key, cfg) -> bool:
 
     if key in (curses.KEY_BACKSPACE, 127, 8):
         if state.search_query:
-            state.search_query = state.search_query[:-1]
-            state.search_selected_index = 0
+            _search_for(state, state.search_query[:-1])
         else:
             exit_typing_mode(state)
             return False
         return True
 
-    if key == cfg.keybinds["left"]:
-        state.search_selected_index = max(state.search_selected_index - 1, 0)
-        return True
-
-    if key == cfg.keybinds["right"]:
-        # Not past the last result, or Left would first have to take back
-        # every step too many before the selection moved again.
-        last = max(len(_results(state)) - 1, 0)
-        state.search_selected_index = min(state.search_selected_index + 1, last)
+    found = len(_results(state))
+    index = min(state.search_selected_index, max(found - 1, 0))
+    arrow_target = _arrow_target(index, found, max(state.list_rows, 1), key, cfg.keybinds)
+    if arrow_target is not None:
+        state.search_selected_index = arrow_target
+        state.shows_workspace = False
         return True
 
     if 32 <= key <= 126:
-        state.search_query += chr(key)
-        state.search_selected_index = 0
+        _search_for(state, state.search_query + chr(key))
 
     return True
 
@@ -658,6 +686,109 @@ def _build_window(results, sel, avail_w):
     return shown
 
 
+class FoundApps(NamedTuple):
+    """What draw_preview() draws."""
+    apps: list
+    selected: int
+
+
+def preview_item(state: LauncherState) -> NavItem | None:
+    """What the preview shows during a search in place of whatever was
+    selected before: the apps found. None if that is the workspace the
+    launch goes to."""
+    if state.shows_workspace:
+        return None
+    found = _results(state)
+    selected = min(state.search_selected_index, max(len(found) - 1, 0))
+    return NavItem(id="launcher:apps", rect=(0, 0, 0, 0), preview_data=FoundApps(found, selected))
+
+
+MAX_NAME_WIDTH = 24
+ROOMY_COLUMN_WIDTH = 60  # enough for a name and what the app is
+MAX_GAP = 2  # empty rows between two apps, with more it doesn't look like a list
+
+
+def _list_shape(w, h):
+    """(columns, apps per column, width of the names) of the list in a
+    preview of this size. It goes by all the apps there are and not by
+    how many a search finds, so the columns stay where they are while
+    the user types."""
+    apps = _get_apps()
+    room = max(h - 2, 1)
+    name_w = min(max((display_width(app[0]) for app in apps), default=1), MAX_NAME_WIDTH)
+    needed, fitting = -(-len(apps) // room), (w - 2) // (name_w + 6)
+    columns = max(min(needed, fitting), (w - 2) // ROOMY_COLUMN_WIDTH, 1)
+    return columns, max(min(-(-len(apps) // columns), room), 1), name_w
+
+
+def list_rows(preview_box) -> int:
+    """LauncherState.list_rows for the box the preview has, None if it
+    isn't in the layout."""
+    if preview_box is None or min(preview_box[2:]) < 3:  # only a border, if that
+        return 0
+    return _list_shape(*preview_box[2:])[1]
+
+
+def _shorten(text, width):
+    return text if display_width(text) <= width else wc_truncate(text, width - 1).rstrip() + "…"
+
+
+def draw_preview(stdscr, box, found: FoundApps, theme) -> int:
+    """Every app the search finds, each with what it is if there's room.
+    The fewer there are, the more space between them. If they don't all
+    fit, this is the page with the selected one."""
+    x, y, w, h = box
+    if not list_rows(box):
+        return h
+    columns, rows, name_w = _list_shape(w, h)
+    column_w = (w - 2) // columns
+    name_w = max(min(name_w, column_w - 5), 1)
+    described_w = column_w - name_w - 8
+    tallest = max(min(len(found.apps), rows), 1)
+    gap = min((h - 2 - tallest) // max(tallest - 1, 1), MAX_GAP)
+    text_color = theme.get("text", 0)
+
+    def put(row, col, text, color):
+        draw_width_safe(stdscr, row, col, wc_truncate(text, x + w - 1 - col), color)
+
+    page = rows * columns
+    first = found.selected // page * page
+    for i, app in enumerate(found.apps[first:first + page]):
+        column, row = divmod(i, rows)
+        row, col = y + 1 + row * (1 + gap), x + 2 + column * column_w
+        is_selected = first + i == found.selected
+        color = theme.get("selected", 0) if is_selected else text_color
+        name = _shorten(app[0], name_w)
+        put(row, col, f"[{(name.strip()[:1] or '?').upper()}]", (color if is_selected else theme.get("accent", 0)) | curses.A_BOLD)
+        put(row, col + 4, name, color | curses.A_BOLD if is_selected else color)
+        if described_w >= 10:
+            put(row, col + 6 + name_w, _shorten(app_details(app).description, described_w), color if is_selected else color | curses.A_DIM)
+
+    before, after = first, len(found.apps) - first - page
+    if before > 0:
+        put(y, x + 6, f"↑ {before} more", text_color | curses.A_DIM)
+    if after > 0:
+        put(y + h - 1, x + 6, f"↓ {after} more", text_color | curses.A_DIM)
+    return h
+
+
+def _closed_hint(cfg, width) -> str:
+    """How to open the launcher, as far as there is room to say it."""
+    if cfg.vim_mode:
+        return f"press {key_label(cfg.keybinds['insert'])} to launch apps…"
+    hint = "start typing to launch apps, Space shows them all"
+    if len(hint) > width or ord(" ") in cfg.keybinds.values():
+        return "start typing to launch apps…"
+    return hint
+
+
+def _app_keys(keybinds) -> str:
+    """The arrow keys, or whatever they are bound to."""
+    arrows = {"Left": "←", "Up": "↑", "Down": "↓", "Right": "→"}
+    labels = [key_label(keybinds[action]) for action in ("left", "up", "down", "right")]
+    return "".join(arrows.get(label, label) for label in labels)
+
+
 def draw(stdscr, box, ctx, module_name):
     x, y, w, h = box
     theme = ctx.theme or {}
@@ -667,7 +798,7 @@ def draw(stdscr, box, ctx, module_name):
     draw_box_outline(stdscr, y, x, h, w, outer_color, title="Launcher")
 
     if not ctx.typing_mode:
-        hint = "start typing to launch apps…"
+        hint = _closed_hint(ctx.config, w - 2)
         hint_x = x + 1 + max((w - 2 - len(hint)) // 2, 0)
         hint_y = y + h // 2
         try:
@@ -693,60 +824,75 @@ def draw(stdscr, box, ctx, module_name):
     sel = min(ctx.search_selected_index, len(results) - 1) if results else None
     sel_app_id = results[sel][2] if sel is not None else None
 
-    # GitHub issue #9's routing-rule follow-on: a status line, not a
-    # new keybind — Up/Down (not a new [TAB] binding) already move
-    # focus_id without leaving typing mode (see main.py's own
-    # handle_launcher() comment), so the hint just names the key that
-    # already does this. ctx.focus_id, by the time draw() runs this
-    # frame, already reflects whatever main.py's handle_launcher() just
-    # decided. If that is another workspace than the rule's, the user
-    # picked it with Up/Down and the rule has no say in it.
+    # GitHub issue #9's routing-rule follow-on: says why the launch goes
+    # there. ctx.focus_id, by the time draw() runs this frame, already
+    # reflects whatever main.py's handle_launcher() just decided. If that
+    # is another workspace than the rule's, the user picked it with
+    # PgUp/PgDn and the rule has no say in it.
     rule = ctx.wm_config.routing_rules.get(sel_app_id) if ctx.wm_config else None
     routing_hint = None
     if rule is not None and ctx.focus_id is not None and bare_workspace_id(rule) == bare_workspace_id(ctx.focus_id):
         routing_hint = f'Routing rule — ws "{ctx.focus_id}"'
 
+    dim = theme.get("text", 0) | curses.A_DIM
+    # At the right end of the search's own row, from right to left, each
+    # if the search leaves room for it: where the launch goes, and which
+    # keys change that.
+    hints = []
+    if ctx.launcher_target_name is not None:
+        keys = ctx.config.keybinds
+        previous, following = key_label(keys["launcher_previous_workspace"]), key_label(keys["launcher_next_workspace"])
+        hints = [(ctx.launcher_target_name, theme.get("accent", 0) | curses.A_BOLD), (f"[{previous}/{following}]", dim)]
+
     # Placement-mode row (CLAUDE/NOTES/design-decisions.md
     # #launcher-placement-mode) — its own dedicated row, right under
     # the query, whenever the box is tall enough to spare one. The
-    # routing-rule hint (GitHub issue #9's own follow-on) shares this
-    # SAME row, prefixed on the left, rather than needing a row of its
-    # own — found live, once it was actually pointed at: this row has
-    # plenty of spare WIDTH even on a box that's genuinely short on
-    # HEIGHT, so there was never a real height problem to solve here in
-    # the first place (an earlier attempt at a genuinely separate row
-    # was scrapped the same round). A tiny box with no room for a
-    # dedicated row at all falls back to squeezing just the rule (the
-    # more urgent of the two) onto the query row's own right edge.
-    show_mode_row = h > 4
-    if show_mode_row:
-        mode_row = y + 2
+    # routing-rule hint shares this SAME row, prefixed on the left: it
+    # has plenty of spare WIDTH even on a box that's short on HEIGHT. In
+    # a box too low for the row, both go next to the hints above.
+    if h > 4:
         items_row = y + 3
         options = ctx.launcher_placement_options or [ctx.launcher_placement_mode]
         _draw_placement_row(
-            stdscr, mode_row, x, w, ctx.launcher_placement_mode, options,
+            stdscr, y + 2, x, w, ctx.launcher_placement_mode, options,
             key_label(ctx.config.keybinds["tab"]), theme, prefix=routing_hint,
         )
     else:
-        # Tiny box, no room for a dedicated row at all — same
-        # "the rule wins the one available slot" priority as above,
-        # squeezed onto the query row's own right edge instead; see
-        # _placement_hint_position()'s own docstring for why a long
-        # in-progress search silently wins over showing either of them.
         items_row = y + 2 if h > 3 else y + 1
-        text = routing_hint if routing_hint is not None else f"[{placement_mode_display(ctx.launcher_placement_mode)}]"
-        text_x = _placement_hint_position(x, w, display_width(wc_truncate(query_text, avail_w)), display_width(text))
-        if text_x is not None:
-            try:
-                stdscr.addstr(query_row, text_x, text, theme.get("text", 0) | curses.A_DIM)
-            except curses.error:
-                pass
+        hints.append((f"[{placement_mode_display(ctx.launcher_placement_mode)}]", dim))
+        if routing_hint is not None:
+            hints.append((routing_hint, dim))
+
+    query_w, room = display_width(wc_truncate(query_text, avail_w)), w
+    for text, color in hints:
+        text_x = _placement_hint_position(x, room, query_w, display_width(text))
+        if text_x is None:
+            continue
+        try:
+            stdscr.addstr(query_row, text_x, printable(text), color)
+        except curses.error:
+            pass
+        room = text_x - x + 1
 
     if not results:
         try:
             stdscr.addstr(items_row, x + 2, "(no match)", theme.get("urgent", 0))
         except curses.error:
             pass
+        return
+
+    if ctx.launcher_list_rows:
+        # The preview lists them all. Here is what Enter starts.
+        if items_row == query_row:
+            return
+        name, cmd, _app_id = results[sel]
+        cx = x + 2
+        for text, color in (
+            (f"[{_app_keys(ctx.config.keybinds)}] ", dim), (name, theme.get("selected", 0) | curses.A_BOLD), (f"   $ {cmd}", dim),
+        ):
+            text = wc_truncate(text, x + w - 2 - cx)
+            draw_width_safe(stdscr, items_row, cx, text, color)
+            cx += display_width(text)
         return
 
     shown = _build_window(results, sel, avail_w)
@@ -763,11 +909,8 @@ def draw(stdscr, box, ctx, module_name):
         is_sel = (i == sel)
         badge_color = theme.get("selected", 0) if is_sel else theme.get("accent", 0)
         text_color = theme.get("selected", 0) if is_sel else theme.get("text", 0)
-        try:
-            stdscr.addstr(items_row, cx, f"[{letter}]", badge_color | curses.A_BOLD)
-            stdscr.addstr(items_row, cx + 4, label, text_color)
-        except curses.error:
-            pass
+        draw_width_safe(stdscr, items_row, cx, f"[{letter}]", badge_color | curses.A_BOLD)
+        draw_width_safe(stdscr, items_row, cx + 4, label, text_color)
         cx += 4 + display_width(label) + 2
 
     if shown and shown[-1] < len(results) - 1:

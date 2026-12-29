@@ -95,7 +95,7 @@ judges the resulting window tree, see
   here", not on the one tuicc runs on: whatever the app's process and
   window are called, however slowly it starts, however many launches
   are under way, and whether or not the workspace exists yet.
-- **A workspace picked with Up/Down is the target**, whatever is typed
+- **A workspace picked with PgUp/PgDn is the target**, whatever is typed
   after it and whatever rule the app has, and it stays the target for
   the next launch. **A rule in the WM's config** aims only its own app,
   then it's the workspace that was selected before.
@@ -108,6 +108,8 @@ judges the resulting window tree, see
   (a dialog, a `for_window` rule) keeps its size, and `tiled` leaves it
   floating.
 - **Nothing else moves**, on any workspace.
+- **The preview shows what the last key was about**: the apps found
+  (letters, arrows) or the workspace they open on (PgUp/PgDn, Tab).
 - **tuicc keeps the focus**, and with `fullscreen_only = true` stays
   fullscreen. What is being typed stays typed.
 - **The app just opened has the focus once tuicc is out of the way**, on
@@ -123,8 +125,8 @@ judges the resulting window tree, see
   that is all of them.
 
 Worth a look by hand, because no script sees it: `Tab`/`Shift+Tab`
-cycle the modes in both directions while Left/Right (results) and
-Up/Down (target) keep working, and a dip out of fullscreen, should one
+cycle the modes in both directions while the arrows (apps) and
+PgUp/PgDn (target) keep working, and a dip out of fullscreen, should one
 ever happen, must not show as a shrink-and-expand (the `for_window`
 rules `install.sh` generates pin the window's size for that).
 

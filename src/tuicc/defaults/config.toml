@@ -19,7 +19,7 @@ vim_mode = false
 
 [navigation.keys]
 # Named keys: Left, Right, Up, Down, Tab, Shift+Tab, Enter, Escape,
-# Space. Or any single character, e.g. "h", "j", "k", "l".
+# Space, PgUp, PgDn. Or any single character, e.g. "h", "j", "k", "l".
 #
 # Tab/Shift+Tab (+ Down/Up as duplicates) move to the next/previous
 # item, rolling into the next/previous module once you run past either
@@ -37,6 +37,12 @@ down = "Down"
 tab = "Tab"
 previous = "Shift+Tab"
 confirm = "Enter"
+
+# While you search for an app: which workspace it opens on. The arrow
+# keys above pick the app then, and Tab/Shift+Tab how its window is
+# placed.
+launcher_previous_workspace = "PgUp"
+launcher_next_workspace = "PgDn"
 
 # Answering a Y/N confirmation dialog (e.g. before shutdown/reboot).
 # The on-screen hint always reflects whatever you bind here.

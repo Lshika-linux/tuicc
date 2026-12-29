@@ -561,7 +561,7 @@ def test_build_slots_merged_slot_carries_the_real_region_not_none():
 
 
 # ---------- shift_workspace_id ----------
-# Up/Down while typing in the launcher move the ambient-typing launch
+# PgUp/PgDn while typing in the launcher move the ambient-typing launch
 # target — see main.py's own mode_stack "launcher" tier. GitHub issue
 # #9: ids is now the real slot_ids() list (any real WM-declared name),
 # not blind "1".."total_workspaces" modulo arithmetic.

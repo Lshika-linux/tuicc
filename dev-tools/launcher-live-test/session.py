@@ -186,11 +186,21 @@ class Session:
         match = re.search(r"│\s*> (\S*)", self.screen())
         return match.group(1) if match else None
 
-    def shown_results(self) -> list[str]:
-        """The apps found, best one first, as far as there's room."""
-        lines = self.screen().splitlines()
-        modes = next((i for i, line in enumerate(lines) if "[Tab]" in line), None)
-        return re.findall(r"\[.\] (.+?)  ", lines[modes + 1]) if modes is not None else []
+    def shown_apps(self) -> dict[tuple[int, int], str]:
+        """The apps listed in the preview, by (column, row) on the
+        screen. Sorted by that, the best one comes first."""
+        return {(match.start(), row): match.group(1) for row, line in enumerate(self.screen().splitlines())
+                for match in re.finditer(r"\[\S\] (\S.*?)(?=  |│|$)", line)}
+
+    def selected_app(self) -> str | None:
+        """The one Enter starts, as the launcher's own box says."""
+        match = re.search(r"\[←↑↓→\] (.+?)   \$ ", self.screen())
+        return match.group(1) if match else None
+
+    def workspace_in_preview(self) -> str | None:
+        """The one the preview shows during a search, None if it lists apps."""
+        match = re.search(r" PgUp (\S+) PgDn ", self.screen())
+        return match.group(1) if match else None
 
     def launch(self, search: str, workspace: int, mode: str) -> None:
         """Types a search, picks workspace and mode, presses Enter. Waits
@@ -207,7 +217,7 @@ class Session:
 
     def pick_workspace(self, workspace: int) -> None:
         target = self.wait_for(self.shown_target, 5, "the launch target")
-        self.press(*["down" if workspace > target else "up"] * abs(workspace - target), pause=0)
+        self.press(*["page_down" if workspace > target else "page_up"] * abs(workspace - target), pause=0)
         self.wait_for(lambda: self.shown_target() == workspace, 5, f"workspace {workspace} as the launch target")
 
     def pick_mode(self, mode: str) -> None:

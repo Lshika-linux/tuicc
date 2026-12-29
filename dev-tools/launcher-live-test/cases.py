@@ -12,7 +12,7 @@ from functools import partial
 import apps
 from isolated_wm import ROUTED_WORKSPACE, SECOND_SCREEN_WORKSPACE, SELF_APP_ID, WORKSPACES
 from session import (
-    MODES, Session, arrangement, check_tuicc, check_window, groups_on, is_floating, is_visible_tuicc, name_of, picture,
+    MODES, Problem, Session, arrangement, check_tuicc, check_window, groups_on, is_floating, is_visible_tuicc, name_of, picture,
 )
 
 HOME = 1  # tuicc's own workspace
@@ -247,7 +247,7 @@ def pick_early(kind: str, session: Session) -> list[str]:
     known, before = prepare(session, {3: "one", ROUTED_WORKSPACE: "one"})
     session.type(app.search[:2], pause=0)
     session.wait_for(lambda: session.shown_search() == app.search[:2], 5, "half of the search")
-    session.press("down", "down", pause=0)
+    session.press("page_down", "page_down", pause=0)
     session.wait_for(lambda: session.shown_target() == 3, 5, "workspace 3 as the launch target")
     session.type(app.search[2:], pause=0)
     session.wait_for(lambda: session.shown_search() == app.search, 5, "the whole search")
@@ -517,7 +517,7 @@ for fullscreen in (True, False):
 CASES["focus/keep-focus-pushy-app/fullscreen"] = Case(partial(keep_focus, "wants-focus"))
 
 
-# ---------- what is found first
+# ---------- which apps are found, and the list of them
 
 def most_used_first(session: Session) -> list[str]:
     """Among apps that match just as well, the ones launched most often
@@ -530,13 +530,64 @@ def most_used_first(session: Session) -> list[str]:
             session.quit_tuicc()
             session.start_tuicc()
         session.search("zz")
-        first = session.wait_for(session.shown_results, 5, "the results")[:3]
+        listed = session.wait_for(session.shown_apps, 5, "the list of apps")
+        first = [listed[place] for place in sorted(listed)[:3]]
         if first != ["ZZOTHER", "ZZSIMPLE", "ZZANOTHER"]:
             return [f"the first ones found by the {tuicc} tuicc are {first}"]
     return []
 
 
-CASES["search/most-used-first"] = Case(most_used_first)
+def pick_from_all(session: Session) -> list[str]:
+    """Space lists every app there is, and the arrows go where they point."""
+    known, before = prepare(session, {3: "one"})
+    session.press("space", pause=0)
+    listed = session.wait_for(session.shown_apps, 5, "the list of apps")
+    columns, rows = (sorted(set(places)) for places in zip(*listed))
+    for key, place in (
+        (None, (columns[0], rows[0])), ("right", (columns[1], rows[0])), ("down", (columns[1], rows[1])),
+        ("left", (columns[0], rows[1])), ("up", (columns[0], rows[0])),
+    ):
+        if key:
+            session.press(key, pause=0)
+        # A long name is cut in the list.
+        expected = listed[place].rstrip("…")
+        try:
+            session.wait_for(lambda: (session.selected_app() or "").startswith(expected), 3, "")
+        except Problem:
+            return [f"{key or 'space'} led to {session.selected_app()}, not {expected}"]
+    # From the first one up is the last one, and these are the last ones.
+    for _ in apps.APPS:
+        if session.selected_app() == "ZZSIMPLE":
+            break
+        session.press("up")
+    session.launch("", 3, "stacked")
+    new, _ = session.watch(known, bool, 6)
+    if [name_of(w) for w in new] != ["zzsimple"]:
+        return [f"there is {[name_of(w) for w in new]}, not zzsimple"]
+    return check_tuicc(session) + check_window(session, new[0].id, 3, "stacked", launched={new[0].id}, before=before)
+
+
+def list_and_workspace(session: Session) -> list[str]:
+    """The preview shows what the last key was about: the apps found, or
+    the workspace they open on."""
+    prepare(session, {3: "one"})
+    for key, workspace in (
+        ("z", None), ("page_down", "II"), ("page_down", "III"), ("down", None), ("tab", "III"), ("s", None), ("page_up", "II"),
+        ("backspace", None), ("shift+tab", "II"), ("right", None),
+    ):
+        session.press(key, pause=0)
+        try:
+            session.wait_for(lambda: session.workspace_in_preview() == workspace and bool(session.shown_apps()) == (workspace is None), 3, "")
+        except Problem:
+            return [f"after {key} the preview shows {session.workspace_in_preview() or 'no workspace'} and {len(session.shown_apps())} apps"]
+    return []
+
+
+CASES |= {
+    "search/most-used-first": Case(most_used_first),
+    "search/pick-from-all": Case(pick_from_all),
+    "search/list-and-workspace": Case(list_and_workspace),
+}
 
 
 # ---------- what it says

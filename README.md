@@ -13,10 +13,10 @@ Summon TUICC with a key-combo, and get modules that help you see and control the
 
 - your workspaces and what's in them (sidebar.py);
 - a live overview of what's on screen (preview.py);
-- an integrated app launcher, with a placement-mode picker (tiled, a new
+- an integrated app launcher: every app you have in one list, the ones you
+  start most often first, with a placement-mode picker (tiled, a new
   stack/tab, an existing named group, or floating — cycled with Tab/Shift+Tab)
-  for exactly where and how the launched app lands. The apps you start most
-  often come first (launcher.py);
+  for exactly where and how the launched app lands (launcher.py);
 - which wifi/BT devices are connected, and connecting to new ones (connectivity.py);
 - saving a window layout across workspaces (winrestore.py) — **restore is
   currently disabled**, see the SESSIONS note below;
@@ -147,8 +147,9 @@ read it, then
 Quick navigation cheat sheet: Tab/Shift+Tab (or arrows) move between
 items, rolling into the next/previous module at either end; Left/Right
 switches between modules. + Enter to select something. Start writing at
-any point to summon the launcher. You can use arrows to change where 
-launcher will move the launched window after it spawns it.
+any point to summon the launcher, or press Space to see every app. There
+the arrows pick an app, PgUp/PgDn the workspace it opens on, and Tab how
+its window is placed.
 
 Full details, every key, and how it all actually decides
 where to go: [Keybindings](https://github.com/Lshika-linux/tuicc/wiki/Keybindings)

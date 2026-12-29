@@ -15,6 +15,7 @@ idempotent), and main(stdscr) itself never runs (guarded by
 `if __name__ == "__main__":`).
 """
 
+import curses
 import errno
 import os
 from types import SimpleNamespace
@@ -802,8 +803,8 @@ def test_handle_launcher_confirm_when_spawn_fails_shows_a_toast(tmp_path, monkey
 
 def _launcher_cfg(launcher_terminal_command="", most_used_first=False):
     return SimpleNamespace(launcher_terminal_command=launcher_terminal_command, launcher_most_used_first=most_used_first, keybinds={
-        "confirm": ord("\n"), "up": curses_up(), "down": curses_down(),
-        "tab": 9, "previous": 353,
+        "confirm": ord("\n"), "up": curses.KEY_UP, "down": curses.KEY_DOWN, "left": curses.KEY_LEFT, "right": curses.KEY_RIGHT,
+        "tab": 9, "previous": 353, "launcher_previous_workspace": curses.KEY_PPAGE, "launcher_next_workspace": curses.KEY_NPAGE,
     })
 
 
@@ -1025,7 +1026,7 @@ def test_placement_mode_is_tiled_without_groups():
     assert launcher.placement_mode == "tiled"
 
 
-def test_handle_launcher_down_offers_the_new_target_s_own_groups(tmp_path, monkeypatch):
+def test_handle_launcher_offers_the_new_target_s_own_groups(tmp_path, monkeypatch):
     monkeypatch.setattr(main.launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty")])
     cfg = load_packaged_default_config(tmp_path, monkeypatch)
     provider = _FakeProvider(groups={"2": [{"label": "S1", "container_id": "10"}]})
@@ -1033,7 +1034,7 @@ def test_handle_launcher_down_offers_the_new_target_s_own_groups(tmp_path, monke
     loop_state = LoopState(focus_id="1")
 
     main.handle_launcher(
-        cfg.keybinds["down"], loop_state, cfg, WMState(), launcher, provider, main.pending_moves.PendingMovesQueue(), SimpleNamespace(wm_config=None),
+        cfg.keybinds["launcher_next_workspace"], loop_state, cfg, WMState(), launcher, provider, main.pending_moves.PendingMovesQueue(), SimpleNamespace(wm_config=None),
     )
 
     assert loop_state.focus_id == "2"
@@ -1061,7 +1062,7 @@ class _Searches:
     selected at first. A rule in the WM's config sends discord to 7, kitty
     and thunar have none."""
 
-    KEYS = {"escape": 27, "backspace": 127}
+    KEYS = {"escape": 27, "backspace": 127, "pgup": curses.KEY_PPAGE, "pgdn": curses.KEY_NPAGE}
 
     def __init__(self, cfg):
         self.cfg, self.moves, self.provider = cfg, main.pending_moves.PendingMovesQueue(), _FakeProvider()
@@ -1125,7 +1126,7 @@ def test_target_from_before_the_search_is_back_as_soon_as_another_app_is_selecte
 @pytest.mark.parametrize("how", ["confirm", "escape"])
 def test_picked_target_stays_for_the_next_launch(searches, name, picked, how):
     searches.type(name)
-    searches.press("down")
+    searches.press("pgdn")
     searches.end(how)
 
     assert [entry["target_region"] for entry in searches.moves.entries] == ([picked] if how == "confirm" else [])
@@ -1136,7 +1137,7 @@ def test_picked_target_stays_for_the_next_launch(searches, name, picked, how):
 @pytest.mark.parametrize("name", ["kitty", "thunar", "discord"])
 def test_picked_target_and_mode_hold_for_whatever_is_typed_after_them(searches, typed_before, picked, name):
     searches.type(typed_before)
-    searches.press("down", "tab")
+    searches.press("pgdn", "tab")
 
     assert searches.type(name) == picked
     searches.press("confirm")
@@ -1146,15 +1147,41 @@ def test_picked_target_and_mode_hold_for_whatever_is_typed_after_them(searches, 
 
 def test_picked_target_holds_while_moving_through_the_results(searches):
     searches.type("")
-    searches.press("up", "right")
+    searches.press("pgup", "right")
 
     assert main.launcher_mode.selected_app(searches.launcher)[0] == "kitty"
     assert main._launch_target(searches.loop_state, searches.launcher, WMState()) == "6"
 
 
+def test_no_arrow_changes_where_the_launch_goes(searches):
+    searches.type("")
+    before = searches.type("kitty")
+    for arrow in ("up", "down", "left", "right"):
+        searches.press(arrow)
+        assert main._launch_target(searches.loop_state, searches.launcher, WMState()) == before
+
+
+@pytest.mark.parametrize("keys, shows_workspace", [
+    ([], False),
+    (["pgup"], True), (["pgdn"], True), (["tab"], True), (["previous"], True),
+    (["pgdn", "up"], False), (["pgdn", "down"], False), (["tab", "left"], False), (["tab", "right"], False),
+    (["pgdn", "backspace"], False), (["pgdn", "k"], False),
+    (["pgdn", "no such key"], True), (["no such key"], False),
+])
+def test_preview_shows_what_the_last_key_was_about(searches, keys, shows_workspace):
+    searches.type("kitt")
+    for key in keys:
+        searches.key({"k": ord("k"), "no such key": 99999}[key]) if key in ("k", "no such key") else searches.press(key)
+    assert searches.launcher.shows_workspace is shows_workspace
+
+    searches.end("escape")
+    searches.type("")
+    assert searches.launcher.shows_workspace is False
+
+
 def test_rule_counts_again_in_the_next_search(searches):
     searches.type("kitty")
-    searches.press("down", "confirm")
+    searches.press("pgdn", "confirm")
 
     assert searches.type("discord") == "7"
 
@@ -1166,15 +1193,15 @@ def _groups(labels):
 
 
 @pytest.mark.parametrize("tabs, mode", [(1, "stack_new"), (2, "tab_new"), (3, "floating"), (4, "tiled")])
-@pytest.mark.parametrize("moved_by, target", [("down", "2"), ("a rule", "7")])
+@pytest.mark.parametrize("moved_by, target", [("pgdn", "2"), ("a rule", "7")])
 def test_picked_mode_holds_when_the_target_changes(searches, tabs, mode, moved_by, target):
     # Both have a stack, the default would be to join it.
     searches.provider = _FakeProvider(_groups({"2": "S1", "7": "S1"}))
     searches.type("kitty")
     searches.press(*["tab"] * tabs)
 
-    if moved_by == "down":
-        searches.press("down")
+    if moved_by == "pgdn":
+        searches.press("pgdn")
     else:
         searches.type("discord")
     searches.press("confirm")
@@ -1188,12 +1215,12 @@ def test_picked_group_is_only_for_its_own_workspace(searches):
     searches.press("tab")
     assert searches.launcher.placement_mode == "T1"
 
-    searches.press("down")
+    searches.press("pgdn")
     assert searches.launcher.placement_mode == "tiled"
-    searches.press("down")
+    searches.press("pgdn")
     assert searches.launcher.placement_mode == "S1"  # the default there, not the T1 of workspace 1
 
-    searches.press("up", "up")
+    searches.press("pgup", "pgup")
     assert searches.launcher.placement_mode == "T1"
 
 
@@ -1223,13 +1250,13 @@ def test_mode_doesn_t_change_by_itself_while_typing(searches):
 def test_the_last_picked_mode_counts(searches):
     searches.provider = _FakeProvider(_groups({"1": "S1 T1", "2": "S1 T1"}))
     searches.type("kitty")
-    searches.press("tab", "down", "tab")  # T1 on workspace 1, then T1 on workspace 2
+    searches.press("tab", "pgdn", "tab")  # T1 on workspace 1, then T1 on workspace 2
     assert searches.launcher.placement_mode == "T1"
 
-    searches.press("up")
+    searches.press("pgup")
     assert searches.launcher.placement_mode == "S1"
 
-    searches.press("previous", "down")  # tabbed
+    searches.press("previous", "pgdn")  # tabbed
     assert searches.launcher.placement_mode == "tab_new"
 
 
@@ -1244,16 +1271,6 @@ def test_picked_mode_is_only_for_this_search(searches, how):
     searches.type("kitty")
 
     assert searches.launcher.placement_mode == "S1"
-
-
-def curses_up():
-    import curses
-    return curses.KEY_UP
-
-
-def curses_down():
-    import curses
-    return curses.KEY_DOWN
 
 
 # ==================== spawn picker / resize editing handoff ====================

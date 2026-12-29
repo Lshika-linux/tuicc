@@ -23,6 +23,12 @@ def test_delete_uses_key_dc():
     assert resolve_key("Delete") == curses.KEY_DC
 
 
+@pytest.mark.parametrize("name, code", [("PgUp", curses.KEY_PPAGE), ("PgDn", curses.KEY_NPAGE)])
+def test_page_keys_are_called_what_is_printed_on_them(name, code):
+    assert resolve_key(name) == code
+    assert key_label(code) == name
+
+
 def test_f_key_uses_key_f0_offset():
     assert resolve_key("F2") == curses.KEY_F0 + 2
 

@@ -21,6 +21,7 @@ tuicc outright — draw()'s untested status let it ship.
 from types import SimpleNamespace
 
 from i3ipc import Con
+import curses
 import json
 from pathlib import Path
 
@@ -316,13 +317,15 @@ def test_status_line_ends_with_a_space_where_there_is_room(term_width, drawn):
 
 # ---------- containment: no module draws outside its own box ----------
 
-def _stray_writes(cfg, state, term_width, term_height):
+def _stray_writes(cfg, state, term_width, term_height, **context):
     """Every addstr() a module's draw() makes outside its own box. A
     text run past a box's right border lands in the neighbor box, and
     at the terminal's right edge curses wraps it onto the next row at
     column 0."""
     boxes = compute_boxes(cfg.layout, term_width=term_width, term_height=term_height)
     ctx = _ctx(cfg, state=state, focus_id=state.focused_region_id, active_module="sidebar")
+    for name, value in context.items():
+        setattr(ctx, name, value)
     stray = []
     for module_box in cfg.layout.boxes:
         draw_fn = render.MODULES.get(module_box.name)
@@ -350,6 +353,34 @@ def test_no_module_draws_outside_its_box_at_common_terminal_sizes(tmp_path, monk
         assert _stray_writes(cfg, state, *size) == [], size
 
 
+@pytest.mark.parametrize("shows_workspace, list_rows", [(False, 9), (True, 9), (False, 0)])
+def test_no_module_draws_outside_its_box_during_a_search(tmp_path, monkeypatch, shows_workspace, list_rows):
+    apps = [(f"{i} an app with a long name " * 3, "run-it --with=many --arguments " * 20, "app") for i in range(60)]
+    monkeypatch.setattr(launcher_mode, "_get_apps", lambda: apps)
+    monkeypatch.setattr(launcher_mode, "_apps_details", {app: launcher_mode.AppDetails("app", description="What it is good for " * 20) for app in apps})
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    item = launcher_mode.preview_item(launcher_mode.LauncherState(typing_mode=True, shows_workspace=shows_workspace))
+    for size in [(200, 55), (160, 45), (120, 40), (100, 30), (80, 24)]:
+        assert _stray_writes(
+            cfg, _sway_fixture_state(), *size, typing_mode=True, selected_item=item,
+            launcher_target_name="a workspace with a long name", launcher_list_rows=list_rows,
+        ) == [], size
+
+
+# ---------- sidebar: during a search ----------
+
+def test_sidebar_says_where_the_app_opens_and_how(tmp_path, monkeypatch):
+    state = _sway_fixture_state()
+    ctx = _ctx(load_packaged_default_config(tmp_path, monkeypatch), state=state, focus_id=state.focused_region_id, active_module="launcher")
+    ctx.typing_mode, ctx.launcher_placement_mode = True, "floating"
+    stdscr = _FakeStdscr()
+
+    render.MODULES["sidebar"](stdscr, (0, 0, 50, 40), ctx, "sidebar")
+
+    label, = [text for _row, _col, text, _attr in stdscr.calls if "launching" in text]
+    assert label.endswith(" - launching here [floating] ")
+
+
 # ---------- launcher: which app comes first ----------
 
 def test_launcher_shows_the_most_used_app_first(tmp_path, monkeypatch):
@@ -366,12 +397,52 @@ def test_launcher_shows_the_most_used_app_first(tmp_path, monkeypatch):
     assert [text for _col, text in names] == ["Firefox", "Files"]
 
 
+# ---------- preview: during a search ----------
+
+def _preview_lines(ctx, w=80, h=20):
+    stdscr = _FakeStdscr()
+    render.MODULES["preview"](stdscr, (0, 0, w, h), ctx, "preview")
+    return {row: [text for r, _col, text, _attr in stdscr.calls if r == row and text.strip(" │")] for row in range(h)}
+
+
+def test_preview_lists_the_apps_instead_of_the_workspace(tmp_path, monkeypatch):
+    apps = [("Files", "files", "files"), ("Firefox", "firefox", "firefox")]
+    monkeypatch.setattr(launcher_mode, "_get_apps", lambda: apps)
+    state = _sway_fixture_state()
+    ctx = _ctx(load_packaged_default_config(tmp_path, monkeypatch), state=state, focus_id=state.focused_region_id, active_module="launcher")
+    without = _preview_lines(ctx)
+    ctx.typing_mode, ctx.launcher_target_name = True, "II"
+    ctx.selected_item = launcher_mode.preview_item(launcher_mode.LauncherState(typing_mode=True))
+
+    lines = _preview_lines(ctx)
+
+    assert [texts for texts in lines.values() if "Files" in texts or "Firefox" in texts] == [["[F]", "Files"], ["[F]", "Firefox"]]
+    assert not any("PgUp" in text for texts in lines.values() for text in texts)
+    assert len(sum(lines.values(), [])) < len(sum(without.values(), []))  # no window is left
+
+
+@pytest.mark.parametrize("focus_id", ["the focused one", "9"])  # with windows, and without any
+def test_preview_names_the_workspace_and_its_keys_while_it_is_picked(tmp_path, monkeypatch, focus_id):
+    state = _sway_fixture_state()
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    ctx = _ctx(cfg, state=state, focus_id=focus_id if focus_id == "9" else state.focused_region_id, active_module="launcher")
+    without = _preview_lines(ctx)
+    ctx.typing_mode, ctx.launcher_target_name = True, "III"
+    cfg.keybinds["launcher_next_workspace"] = curses.KEY_F0 + 9
+
+    lines = _preview_lines(ctx)
+
+    assert lines.pop(0) == [*without.pop(0), " PgUp III F9 "]
+    assert lines == without
+    assert _preview_lines(ctx, w=9)[0][-1] == " PgUp I"  # as much as fits between the corners
+
+
 # ---------- launcher: the routing hint ----------
 
 @pytest.mark.parametrize("focus_id, hint", [
     ("3:mail", 'Routing rule — ws "3:mail"'),
     ("3", 'Routing rule — ws "3"'),
-    ("5", None),  # picked with Up/Down, so not the rule's doing
+    ("5", None),  # picked with PgUp/PgDn, so not the rule's doing
 ])
 def test_launcher_names_the_rule_only_while_it_decides(tmp_path, monkeypatch, focus_id, hint):
     monkeypatch.setattr(launcher_mode, "_get_apps", lambda: [("Thunderbird", "thunderbird", "thunderbird")])

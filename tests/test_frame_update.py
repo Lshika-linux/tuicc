@@ -24,6 +24,7 @@ from tuicc.loop_state import LoopState
 from tuicc.modules import connectivity as connectivity_mode
 from tuicc.modules import winrestore as winrestore_mode
 from tuicc.modules import sysmon as sysmon_mode
+from tuicc.modules import launcher as launcher_mode
 from tuicc.modules.launcher import LauncherState
 from tuicc.resize_mode import ResizeState, SpawnPickerState, enter_edit_mode
 from tuicc.help_mode import HelpState
@@ -967,6 +968,52 @@ def test_launcher_placement_options_reflect_live_existing_groups(tmp_path, monke
     frame = _frame(app, loop_state, launcher=launcher)
 
     assert frame.ctx.launcher_placement_options == ["tiled", "stack_new", "tab_new", "S1", "floating"]
+
+
+def test_preview_is_about_the_launch_while_typing_and_about_the_selection_otherwise(tmp_path, monkeypatch):
+    monkeypatch.setattr(launcher_mode, "_apps_cache", [("kitty", "kitty", "kitty")])
+    monkeypatch.setattr(launcher_mode, "_apps_stamp", None)
+    status = _FakeStatusWorker(snapshots={"wifi": [WifiNetwork(ssid="Home", connected=True)]})
+    app = _app(tmp_path, monkeypatch, status=status)
+    loop_state = LoopState(active_module="connectivity", selected_id="connectivity:wifi:header")
+    launcher = LauncherState()
+    selected = _frame(app, loop_state, launcher=launcher)
+    assert selected.ctx.selected_item is selected.selected_item is not None
+
+    launcher.typing_mode = True
+    frame = _frame(app, loop_state, launcher=launcher)
+    assert frame.ctx.selected_item.preview_data.apps == [("kitty", "kitty", "kitty")]
+    assert frame.selected_item.id == "connectivity:wifi:header"  # Enter goes by this one
+
+    launcher.shows_workspace = True
+    assert _frame(app, loop_state, launcher=launcher).ctx.selected_item is None
+
+    launcher.typing_mode = False
+    assert _frame(app, loop_state, launcher=launcher).ctx.selected_item.id == "connectivity:wifi:header"
+
+
+@pytest.mark.parametrize("with_preview", [True, False])
+def test_the_arrows_know_the_list_as_it_is_on_the_screen(tmp_path, monkeypatch, with_preview):
+    monkeypatch.setattr(launcher_mode, "_apps_cache", [(f"{i}", "app", "app") for i in range(100)])
+    monkeypatch.setattr(launcher_mode, "_apps_stamp", None)
+    app = _app(tmp_path, monkeypatch)
+    if not with_preview:
+        app.cfg.layout.boxes = [box for box in app.cfg.layout.boxes if box.name != "preview"]
+    launcher = LauncherState(typing_mode=True)
+
+    frame = _frame(app, LoopState(focus_id="2"), launcher=launcher)
+
+    assert launcher.list_rows == frame.ctx.launcher_list_rows == (launcher_mode.list_rows(frame.boxes["preview"]) if with_preview else 0)
+
+
+@pytest.mark.parametrize("focus_id, with_number, name", [("2", False, "II"), ("2:II", False, "II"), (None, False, "III"), ("2", True, "2:II")])
+def test_the_launch_target_is_called_what_the_sidebar_calls_it(tmp_path, monkeypatch, focus_id, with_number, name):
+    app = _app(tmp_path, monkeypatch, provider=_FakeProvider(state=WMState(focused_region_id="3")))
+    app.wm_config = WmConfigInfo(workspace_names=["1:I", "2:II", "3:III"])
+    app.cfg.show_workspace_number = with_number
+
+    assert _frame(app, LoopState(focus_id=focus_id), launcher=LauncherState(typing_mode=True)).ctx.launcher_target_name == name
+    assert _frame(app, LoopState(focus_id=focus_id)).ctx.launcher_target_name is None
 
 
 def test_launcher_placement_options_empty_and_no_ipc_call_when_not_typing(tmp_path, monkeypatch):

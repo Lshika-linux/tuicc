@@ -280,7 +280,7 @@ def shift_workspace_id(current_id, ids: list[str], delta: int):
     — GitHub issue #9's fix: this used to be pure "1..total_workspaces"
     modulo arithmetic, blind to any non-numeric or out-of-range real
     workspace name), wrapping at either end. Used by main.py's
-    mode_stack "launcher" tier to let Up/Down move the ambient-typing
+    mode_stack "launcher" tier to let PgUp/PgDn move the ambient-typing
     launch target while still typing, without leaving typing mode.
 
     current_id may be None, or simply not present in ids (a workspace
@@ -378,12 +378,9 @@ def draw(stdscr, box, ctx, module_name):
             # — the placement-mode picker's own current choice, shown
             # live right here so it's visible for as long as typing_mode
             # stays true, same reasoning as the "launching here" label
-            # itself. ↑↓ names the keys that move WHICH region shows
-            # this label at all (handle_launcher()'s Up/Down branches,
-            # main.py) — [mode_text] matches the launcher box's own
-            # bracket style for the identical value, not parens.
+            # itself. Which keys move the target is in the launcher's box.
             mode_text = placement_mode_display(ctx.launcher_placement_mode)
-            label = f" {display_id} - launching here ↑↓ [{mode_text}] "
+            label = f" {display_id} - launching here [{mode_text}] "
             label_color = theme.get("accent", 0) | curses.A_BOLD
         else:
             label = f" {display_id} "
