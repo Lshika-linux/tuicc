@@ -1,56 +1,25 @@
 #!/usr/bin/env python3
 """IFTNTSMWTISA — "I Feel The Need To Spawm More Windows Than I Should App".
 
-Mock reproduction of the exact fork/exec pid-mismatch pattern
-(CLAUDE/NOTES/known-limitations.md#fork-exec-pid-mismatch), live-
-confirmed with Discord: an "updater" window opens and correctly
-matches tuicc's launcher spawn, then backgrounds a GENUINELY DIFFERENT
-process for "the real app" instead of exec-replacing itself — that
-second window has its own pid AND a deliberately different app_id, so
-neither of resolve_pending_move()'s first two tiers (exact pid, then
-app_id) would have matched it before pending_moves.py's known_pids
-fork/exec descendant tracking existed. See this dev-tools directory's
-own README.md for how to actually run this (both a fully automated
-mode via live_verify_pending_moves.py, and a manual one through
-tuicc's own launcher UI).
+A mock of what Discord does: an "updater" opens its own window, then
+starts the real app in the background as a different process instead of
+turning into it. The second window has another pid and an app_id that
+matches neither the updater nor the .desktop file, so only what its
+process inherited from the launch gives it away (launch_trace.py). See
+README.md next to this file for how to run it.
 
-How the two stages get their pids right, precisely mirroring the real
-bug:
+  Stage 1 (this process) turns into kitty (os.execvp), so the pid tuicc
+  launched is that window's own: an app like any other.
 
-  Stage 1 (THIS process) — os.execvp()'s itself straight into kitty,
-  so the pid tuicc's spawn_detached() captured (this script's own pid)
-  becomes kitty's real pid. That window matches by plain exact pid,
-  same as any well-behaved app — the ALREADY-working case, unaffected
-  by anything this test is actually probing.
+  Stage 2 (the real app) is started by stage 1's shell through `setsid`
+  and is several generations away from the launched pid by the time its
+  window opens (kitty1 -> bash1 -> python2 -> kitty2). `setsid` and not
+  just `&` and `disown`: a background job stays in kitty1's session and
+  goes down with it.
 
-  Stage 2 (the real app) — stage 1's shell backgrounds (via `setsid`,
-  not exec) a fresh `python3 IFTNTSMWTISA.py 2` — a real child process,
-  several generations removed from the original captured pid by the
-  time it execs into its own kitty window (kitty1 -> bash1 -> python2
-  -> kitty2). setsid (not just `&`+`disown`) matters here, found live:
-  a bare backgrounded job is still in kitty1's own session, and closing
-  kitty1 tore stage 2 down with it despite `disown` — exactly why
-  tuicc's OWN spawn_detached() uses start_new_session=True rather than
-  relying on shell job control; this mirrors that. Its app_id
-  ("iftntsmwtisa_real_app") is deliberately NOT what the launcher's own
-  .desktop-derived hint says (see this directory's own .desktop
-  template — it sets no StartupWMClass, so the hint falls back to the
-  file's own basename, "iftntsmwtisa" — matching neither window). This
-  is the window that used to sit unrelocated until MOVE_TIMEOUT_SECONDS
-  silently dropped it; with pending_moves.py's fork/exec tracking, it
-  should route to the same target region stage 1 did, a few seconds
-  after mapping (see pending_moves.py's own SETTLE_SECONDS).
-
-Assumes kitty is on PATH (Rafi's own daily terminal, same assumption
-this codebase's own README/install.sh examples already make elsewhere)
-— swap the "kitty" strings below for your own terminal if it supports
-an equivalent --app-id/--class flag; a terminal that can't set its own
-app_id per-invocation can't reproduce the "deliberately mismatched
-app_id" half of this test.
-
-Not meant to be run by hand outside the modes README.md documents — it
-execs into kitty unconditionally, no fallback terminal, no error
-handling; a one-shot test fixture, not a real app.
+Needs kitty, or another terminal that can be given an app_id for a
+single window: swap the "kitty" strings below. There is no fallback and
+no error handling, it's a test fixture.
 """
 
 import os

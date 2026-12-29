@@ -1,72 +1,38 @@
 # dev-tools
 
-Not part of the shipped app — standalone scripts for reproducing and
-regression-testing specific WM-integration bugs live, against a real
-sway/i3 session, that unit tests can't reach (no real process tree, no
-real window manager). Kept in the repo (not a scratchpad) because
-they're reusable: the next session that touches `pending_moves.py`, or
-anyone testing on real i3 hardware, can run them again without
-rebuilding from scratch.
+Not part of the shipped app: scripts that check tuicc against a real
+sway or i3, for what unit tests can't reach.
 
-## IFTNTSMWTISA.py — fork/exec pid-mismatch mock app
+## launcher-live-test
 
-Reproduces, on demand, the exact bug pattern documented in
-`CLAUDE/NOTES/known-limitations.md#fork-exec-pid-mismatch` and fixed in
-`pending_moves.py` — live-confirmed with Discord: an app's "updater"
-process opens its own window (which tuicc's launcher correctly
-matches, since the captured pid IS that window's real pid), then
-backgrounds a genuinely DIFFERENT process for the real app instead of
-exec-replacing itself. That second window has its own pid, several
-generations removed from the one tuicc originally captured, AND a
-deliberately mismatched `app_id` — the combination that used to leave
-it stranded on tuicc's own workspace until `MOVE_TIMEOUT_SECONDS`
-silently dropped it.
-
-Read `IFTNTSMWTISA.py`'s own module docstring for exactly how the two
-stages get their pids right (`os.execvp`/`setsid`, not just `Popen`) —
-matters for faithfully reproducing the bug, not incidental detail.
-
-### Mode 1 — fully automated (`live_verify_pending_moves.py`)
-
-No tuicc process needs to be running; this talks to the WM directly,
-the same way tuicc's own `main.py` loop would:
+Launches apps through the real tuicc and checks where their windows end
+up: every placement mode, every way of opening a window that real apps
+have been seen to use, on sway and on i3. It runs in window managers of
+its own and never touches your session.
 
 ```bash
-python3 dev-tools/live_verify_pending_moves.py
+python dev-tools/launcher-live-test/run.py
 ```
 
-Edit `PROVIDER`/`TARGET_REGION` at the top of the script first —
-`TARGET_REGION` needs to be a workspace neither tuicc nor the shell
-running this script is currently on, so a "landed on the wrong place"
-failure is unambiguous. Prints each match as it happens and a final
-PASS/FAIL based on where the real windows actually ended up. This is
-what caught the original fix's own remaining bug (see the git history
-on `pending_moves.py` around the fork/exec fix — the first attempt
-looked right in unit tests but still failed this exact script).
+Run it after changing anything about launching, matching or placing
+windows (`pending_moves.py`, `launch_trace.py`, `window_placement.py`,
+the launcher, a provider). See its
+[README](launcher-live-test/README.md).
 
-### Mode 2 — manual, through tuicc's own launcher UI
+## IFTNTSMWTISA.py
 
-Closer to what a real user experiences, at the cost of needing to
-drive tuicc's TUI by hand:
+A mock of an app that opens an "updater" window first and then starts
+the real app as another process with another `app_id`, like Discord
+does. The live test uses it (`app/updater-stays`). To try it by hand in
+your own session, so you can watch:
 
 ```bash
 cp dev-tools/iftntsmwtisa.desktop.example ~/.local/share/applications/iftntsmwtisa.desktop
-# then edit the Exec= line in that copy to the real absolute path of
+# then edit the Exec= line in that copy to the absolute path of
 # dev-tools/IFTNTSMWTISA.py on this machine
 ```
 
-Then in tuicc: select a target workspace different from wherever tuicc
-itself is running, type `IFTNTSMWTISA`, confirm. The "updater" window
-should land on the target almost instantly; the "real app" window
-should land on the SAME target a few seconds later. Remove the
-`.desktop` file (`rm ~/.local/share/applications/iftntsmwtisa.desktop`)
-when done — it's a test fixture, not something to leave installed.
-
-### Cleanup
-
-Both stages die on their own eventually (stage 2 runs `sleep
-infinity`, so it won't) — kill leftovers with:
-
-```bash
-pkill -f iftntsmwtisa
-```
+In tuicc, select a workspace other than the one tuicc is on, type
+`IFTNTSMWTISA` and confirm. The updater's window should land there right
+away, the real app's a few seconds later. Remove the `.desktop` file
+when done, and close what is left with `pkill -f iftntsmwtisa`.
