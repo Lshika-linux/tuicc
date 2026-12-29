@@ -648,8 +648,10 @@ class NetworkManagerBackend(WifiBackend):
         connection = open_dbus_connection(bus="SYSTEM")
         try:
             device_path = self._wifi_device_for_action(connection)
-            self._scan_baseline = self._get_last_scan(connection, device_path)
+            # The baseline last: with it is_scanning(), polled on another
+            # thread, starts to look at both.
             self._scan_started = time.monotonic()
+            self._scan_baseline = self._get_last_scan(connection, device_path)
             _call(connection, device_path, IFACE_WIRELESS, "RequestScan", "a{sv}", ({},))
         finally:
             connection.close()

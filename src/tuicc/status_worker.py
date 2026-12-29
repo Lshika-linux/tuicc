@@ -1,5 +1,6 @@
-"""Generic background-polling worker: thread + action queue + pending
-set + cached-snapshot-per-domain + poll interval — the pattern
+"""Generic background-polling worker: one thread that polls every
+domain in turn, a short-lived one per domain that has actions to run, a
+pending set, a cached snapshot per domain and a poll interval — the pattern
 connectivity/worker.py's own ConnectivityWorker used to hardcode for
 wifi+bluetooth specifically, generalized so control/media/system
 monitor domains can register against the same worker instead of each
@@ -14,9 +15,9 @@ apart from "couldn't check" — see modules/connectivity.py's _build_rows.
 
 Action failures (e.g. a connect() call raising) get the same treatment
 in a separate `_action_errors` dict, not reused from poll's `_errors` —
-_run() always re-polls every domain right after processing that
-iteration's actions, so sharing a slot would let a successful poll
-silently clobber an unread action error. Cleared at the start of every
+a domain is always polled right after an action on it, so sharing a slot
+would let a successful poll silently clobber an unread action error.
+Cleared at the start of every
 new action attempt for the domain, not by a subsequent poll.
 """
 
@@ -92,6 +93,9 @@ class StatusWorker:
 
         self._failures = []  # announced failures nobody has taken yet
         self._action_queue = []
+        self._acting = set()  # domains whose actions a thread is working through
+        self._acted = set()  # domains to poll again because an action is through
+        self._wake = threading.Event()  # something to do before the next tick
         self._pending = set()  # {(domain_name, key)}
         self._stop = threading.Event()
         self._paused = threading.Event()
@@ -203,6 +207,51 @@ class StatusWorker:
         with self._lock:
             self._action_queue.append((domain_name, action_name, arg, pending_key))
             self._pending.add((domain_name, pending_key))
+        self._wake.set()
+
+    def _start_actions(self):
+        """Actions run beside the polling, not in between: connecting
+        headphones can take half a minute, and pairing or a passphrase
+        as long as the user does. Everything else would stand still for
+        that long. Those of one domain still run one after another."""
+        with self._lock:
+            idle = {domain_name for domain_name, *_ in self._action_queue} - self._acting
+            self._acting |= idle
+        for domain_name in idle:
+            threading.Thread(target=self._run_actions, args=(domain_name,), daemon=True).start()
+
+    def _run_actions(self, domain_name):
+        while True:
+            with self._lock:
+                action = next((queued for queued in self._action_queue if queued[0] == domain_name), None)
+                if action is None:
+                    self._acting.discard(domain_name)
+                    return
+                self._action_queue.remove(action)
+            self._perform(*action)
+            with self._lock:
+                self._acted.add(domain_name)
+            self._wake.set()
+
+    def _perform(self, domain_name, action_name, arg, pending_key):
+        domain = self._domains.get(domain_name)
+        with self._lock:
+            self._action_errors[domain_name] = None
+            self._action_error_keys[domain_name] = pending_key
+        try:
+            if domain is not None:
+                action = domain.actions.get(action_name)
+                if action is not None:
+                    action(arg)
+        except Exception as e:
+            error = str(e) or type(e).__name__
+            with self._lock:
+                self._action_errors[domain_name] = error
+                if action_name in domain.announce:
+                    self._failures.append(f"{domain.announce[action_name]} failed: {error}")
+        finally:
+            with self._lock:
+                self._pending.discard((domain_name, pending_key))
 
     def _run(self):
         while not self._stop.is_set():
@@ -210,31 +259,9 @@ class StatusWorker:
                 time.sleep(0.2)
                 continue
 
+            self._start_actions()
             with self._lock:
-                actions = self._action_queue[:]
-                self._action_queue.clear()
-
-            acted_domain_names = {domain_name for domain_name, _, _, _ in actions}
-
-            for domain_name, action_name, arg, pending_key in actions:
-                domain = self._domains.get(domain_name)
-                with self._lock:
-                    self._action_errors[domain_name] = None
-                    self._action_error_keys[domain_name] = pending_key
-                try:
-                    if domain is not None:
-                        action = domain.actions.get(action_name)
-                        if action is not None:
-                            action(arg)
-                except Exception as e:
-                    error = str(e) or type(e).__name__
-                    with self._lock:
-                        self._action_errors[domain_name] = error
-                        if action_name in domain.announce:
-                            self._failures.append(f"{domain.announce[action_name]} failed: {error}")
-                finally:
-                    with self._lock:
-                        self._pending.discard((domain_name, pending_key))
+                acted_domain_names, self._acted = self._acted, set()
 
             # Per-domain due check, not one shared "poll everything or
             # nothing" gate — a domain just acted on is always re-polled
@@ -262,4 +289,5 @@ class StatusWorker:
                     self._snapshots[name] = result
                     self._errors[name] = error
 
-            time.sleep(0.2)
+            self._wake.wait(0.2)
+            self._wake.clear()

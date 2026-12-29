@@ -147,7 +147,8 @@ def build_app(preset_override: int | None = None) -> AppContext:
     proc_sampler = procmon.ProcMonSampler()
     sysinfo_sampler = sysinfo.SysInfoSampler()
     sensors_source = sensors.SensorsSource()
-    # One shared worker/thread for every domain below.
+    # One shared worker for every domain below: polled one after another
+    # on one thread, actions on threads of their own (status_worker.py).
     domains = [
         Domain(
             name="wifi",

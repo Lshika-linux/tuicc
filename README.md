@@ -345,7 +345,8 @@ src/tuicc/
 ├── resize_mode.py                      # interactive resize/move — ResizeState, SpawnPickerState
 ├── help_mode.py                        # F1 help menu — FAQ/keybinds, resize reference, color editor
 ├── status_worker.py                     # StatusWorker/Domain — one background poll thread shared by
-│                                        #   wifi/bluetooth/audio/media/every control.toggle/sysmon's own domains
+│                                        #   wifi/bluetooth/audio/media/every control.toggle/sysmon's own domains,
+│                                        #   actions (connect, play/pause, ...) beside it
 ├── push_worker.py                        # PushWorker/PushDomain — a thread per domain, for what waits
 │                                        #   instead of being polled: battery (udev events), weather
 ├── combined_status.py                    # CombinedStatus — both workers behind one interface for the modules

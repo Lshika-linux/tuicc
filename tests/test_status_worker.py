@@ -256,6 +256,69 @@ def test_unregistered_action_name_is_a_noop_not_a_crash():
         worker.stop()
 
 
+class _Gate:
+    """An action that takes until the test lets it end."""
+
+    def __init__(self):
+        self.running, self.let_go = threading.Event(), threading.Event()
+
+    def __call__(self, arg):
+        self.running.set()
+        self.let_go.wait(5)
+
+
+def test_a_long_action_holds_up_neither_polls_nor_the_actions_of_other_domains():
+    connect, polls, played = _Gate(), [], []
+    worker = StatusWorker([
+        _domain("bluetooth", actions={"connect": connect}),
+        _domain("audio", poll=lambda: polls.append(1) or ["speakers"], poll_interval=0),
+        _domain("media", actions={"play_pause": played.append}),
+    ])
+    worker.start()
+    try:
+        worker.request_action("bluetooth", "connect", "AA:BB")
+        assert connect.running.wait(2)
+        before = len(polls)
+
+        worker.request_action("media", "play_pause", "firefox")
+
+        assert _wait_until(lambda: played == ["firefox"])
+        assert _wait_until(lambda: len(polls) > before)
+        assert worker.is_pending("bluetooth", "AA:BB")
+        assert not worker.is_pending("media", "firefox")
+    finally:
+        connect.let_go.set()
+        worker.stop()
+
+
+def test_the_actions_of_one_domain_run_one_after_another_in_order():
+    first, order = _Gate(), []
+
+    def _set_volume(percent):
+        order.append(f"{percent} begins")
+        if percent == 10:
+            first(percent)
+        order.append(f"{percent} ends")
+
+    worker = StatusWorker([_domain("audio", actions={"set_volume": _set_volume})])
+    worker.start()
+    try:
+        worker.request_action("audio", "set_volume", 10)
+        assert first.running.wait(2)
+        worker.request_action("audio", "set_volume", 20)
+        worker.request_action("audio", "set_volume", 30)
+        time.sleep(0.3)  # more than a tick: time enough to start the next too early
+        assert order == ["10 begins"]
+
+        first.let_go.set()
+
+        assert _wait_until(lambda: not worker.has_pending())
+        assert order == [f"{percent} {what}" for percent in (10, 20, 30) for what in ("begins", "ends")]
+    finally:
+        first.let_go.set()
+        worker.stop()
+
+
 # ---------- get_action_error() ----------
 # No direct tests existed for this before — found while touching this
 # file for the per-domain poll_interval tests below, closing a real gap
