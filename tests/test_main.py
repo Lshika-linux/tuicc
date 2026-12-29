@@ -206,6 +206,94 @@ def test_do_cycle_preset_switches_to_the_next_available_preset(tmp_path, monkeyp
     assert loop_state.active_module == (cfg.layout.boxes[0].name if cfg.layout.boxes else None)
 
 
+def _no_colors_needed(monkeypatch):
+    """reassign_theme_pairs() and friends need a real screen."""
+    monkeypatch.setattr(main, "reassign_theme_pairs", lambda theme: {"background": 1})
+    monkeypatch.setattr(main, "apply_background", lambda stdscr, pairs: None)
+    monkeypatch.setattr(main, "assign_control_toggle_pairs", lambda *args: {})
+
+
+def _config_dir_is_read_only(monkeypatch):
+    def refuse(path, text):
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(path))
+
+    monkeypatch.setattr("tuicc.config._write_atomically", refuse)
+
+
+def _cycle_theme(loop_state, cfg, resize, help_state):
+    main.do_cycle_theme_preset(loop_state, cfg, help_state, None, SimpleNamespace())
+
+
+def _edit_color(loop_state, cfg, resize, help_state):
+    main.help_mode.start_color_edit(help_state, {})
+    help_state.color_input = "red"
+    main.handle_help_colors(cfg.keybinds["confirm"], loop_state, cfg, help_state, None, SimpleNamespace())
+
+
+def _rename_slot(loop_state, cfg, resize, help_state):
+    main.winrestore_mode.start_naming(1, "work")
+    main.handle_winrestore_naming(cfg.keybinds["confirm"], loop_state, cfg)
+
+
+@pytest.mark.parametrize("do, message", [
+    (lambda state, cfg, resize, help_state: main.do_save_layout(state, cfg, resize), "Layout not saved: 1.toml"),
+    (lambda state, cfg, resize, help_state: main.do_new_preset(state, cfg, resize), "Preset not saved: 3.toml"),
+    (lambda state, cfg, resize, help_state: main.do_cycle_preset(state, cfg, resize), "preset 2, but not saved: config.toml"),
+    (_cycle_theme, "Applied Dracula, but not saved: config.toml"),
+    (_edit_color, "Color not saved: config.toml"),
+    (_rename_slot, "Name not saved: config.toml"),
+])
+def test_a_settings_file_that_cant_be_written_is_a_message(tmp_path, monkeypatch, do, message):
+    # A config.toml managed by something else is read-only, for example.
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    _no_colors_needed(monkeypatch)
+    _config_dir_is_read_only(monkeypatch)
+    loop_state = LoopState()
+
+    do(loop_state, cfg, ResizeState(), HelpState())
+
+    assert loop_state.resize_message == f"{message}: Read-only file system"
+    assert loop_state.resize_message_urgent is True
+
+
+@pytest.mark.parametrize("broken, reason", [
+    ('[[box]]\nname = "sidebar"\nx = 0.0,5\n', "Expected newline or end of document after a statement (at line 3, column 8)"),
+    ('[[box]]\nname = "sidebar"\nx = 0.0\ny = 0.0\nw = 1.0\n',
+     "box 'sidebar' in preset 2 needs exactly one of h (ratio) or fh (fixed rows), not neither"),
+    ('[[box]]\nx = 0.0\ny = 0.0\nw = 1.0\nh = 1.0\n', "'name' is missing"),
+    ("", "'box' is missing"),
+])
+def test_cycling_presets_gets_past_a_broken_one(tmp_path, monkeypatch, broken, reason):
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    main.do_new_preset(LoopState(), cfg, ResizeState())
+    assert cfg.preset_number == 3
+    main.do_cycle_preset(LoopState(), cfg, ResizeState())
+    assert cfg.preset_number == 1
+    (tmp_path / "presets" / "2.toml").write_text(broken)
+    loop_state = LoopState()
+
+    main.do_cycle_preset(loop_state, cfg, ResizeState())
+
+    assert cfg.preset_number == 3
+    assert loop_state.resize_message == f"preset 3 (2.toml skipped: {reason})"
+
+
+@pytest.mark.parametrize("broken, reason", [
+    ('[theme]\naccent = "cy', "Unterminated string (at end of document)"),
+    ('[theme]\naccent = "blu"\n', "Invalid color value: 'blu'."),
+])
+def test_cycling_colors_gets_past_a_broken_preset(tmp_path, monkeypatch, broken, reason):
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    _no_colors_needed(monkeypatch)
+    (tmp_path / "theme_presets").mkdir()
+    (tmp_path / "theme_presets" / "1.toml").write_text(broken)
+    help_state = HelpState()
+
+    main.do_cycle_theme_preset(LoopState(), cfg, help_state, None, SimpleNamespace())
+
+    assert help_state.color_message.startswith(f"Applied Dracula (1.toml skipped: {reason}")
+
+
 def test_do_apply_reselect_uses_reselect_item_id_when_set():
     loop_state = LoopState()
     action_ctx = ActionContext(provider=None, status=None, reselect_item_id="control:2")
@@ -263,8 +351,8 @@ def test_handle_winrestore_naming_confirm_applies_and_releases_the_claim(monkeyp
     main.winrestore_mode.start_naming(1, "")
     try:
         for ch in "New":
-            main.handle_winrestore_naming(ord(ch), cfg)
-        still_claiming = main.handle_winrestore_naming(cfg.keybinds["confirm"], cfg)
+            main.handle_winrestore_naming(ord(ch), LoopState(), cfg)
+        still_claiming = main.handle_winrestore_naming(cfg.keybinds["confirm"], LoopState(), cfg)
 
         assert still_claiming is False
         assert cfg.winrestore_names[1] == "New"
@@ -279,7 +367,7 @@ def test_handle_winrestore_naming_escape_cancels_without_writing(monkeypatch):
     cfg = SimpleNamespace(keybinds={"confirm": ord("\n")}, winrestore_names={1: "Slot 1"})
     main.winrestore_mode.start_naming(1, "old")
 
-    still_claiming = main.handle_winrestore_naming(27, cfg)
+    still_claiming = main.handle_winrestore_naming(27, LoopState(), cfg)
 
     assert still_claiming is False
     assert calls == []

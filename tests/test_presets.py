@@ -422,6 +422,16 @@ def test_pick_preset_for_size_none_when_no_preset_declares_thresholds(tmp_path, 
     assert pick_preset_for_size(200, 50) is None
 
 
+def test_pick_preset_for_size_leaves_a_broken_preset_out(tmp_path, monkeypatch):
+    # It's asked on every start, before anything is loaded.
+    (tmp_path / "1.toml").write_text("[preset]\nmin_cols = 80\nmin_rows = 20\n")
+    (tmp_path / "2.toml").write_text("[preset]\nmin_cols = 100,5\n")
+    monkeypatch.setattr(config_module, "PACKAGED_PRESETS_DIR", tmp_path / "none")
+    monkeypatch.setattr(config_module, "USER_PRESETS_DIR", tmp_path)
+
+    assert pick_preset_for_size(200, 50) == 1
+
+
 def test_pick_preset_for_size_returns_the_one_fitting_preset(tmp_path, monkeypatch):
     packaged_dir = tmp_path / "packaged"
     packaged_dir.mkdir()
@@ -630,7 +640,87 @@ def test_set_theme_color_escapes_a_literal_quote_in_the_value(tmp_path, monkeypa
     assert tomllib.loads(result)["theme"]["accent"] == 'weird "quoted" value'
 
 
+# ---------- writing without breaking anything ----------
+
+@pytest.mark.parametrize("header", ["[theme]  # my colors", "[ theme ]", "[theme]#x"])
+def test_a_header_with_a_comment_or_spaces_is_still_that_section(tmp_path, monkeypatch, header):
+    # It used to get a second [theme] at the end, which isn't valid TOML:
+    # tuicc didn't start any more.
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(f'{header}\naccent = "cyan"\n\n[layout]\npreset = 1\n')
+    monkeypatch.setattr(config_module, "USER_CONFIG_PATH", config_path)
+
+    set_theme_color("accent", "red")
+
+    assert config_path.read_text() == f'{header}\naccent = "red"\n\n[layout]\npreset = 1\n'
+
+
+def test_a_new_key_goes_on_its_own_line_when_the_file_has_no_last_newline(tmp_path, monkeypatch):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('[winrestore]\nname_1 = "work"')
+    monkeypatch.setattr(config_module, "USER_CONFIG_PATH", config_path)
+
+    set_winrestore_name(2, "home")
+
+    assert tomllib.loads(config_path.read_text())["winrestore"] == {"name_1": "work", "name_2": "home"}
+
+
+def test_a_change_that_would_break_the_file_is_refused(tmp_path, monkeypatch):
+    config_path = tmp_path / "config.toml"
+    text = '[theme]\naccent = [\n  125, 211, 252,\n]\n'
+    config_path.write_text(text)
+    monkeypatch.setattr(config_module, "USER_CONFIG_PATH", config_path)
+
+    with pytest.raises(ValueError):
+        set_theme_color("accent", "red")
+
+    assert config_path.read_text() == text
+
+
+def test_a_config_that_is_a_symlink_stays_one(tmp_path, monkeypatch):
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    real = dotfiles / "tuicc.toml"
+    real.write_text("[layout]\npreset = 1\n")
+    real.chmod(0o600)
+    link = tmp_path / "config.toml"
+    link.symlink_to(real)
+    monkeypatch.setattr(config_module, "USER_CONFIG_PATH", link)
+
+    set_active_preset(2)
+
+    assert link.is_symlink()
+    assert real.read_text() == "[layout]\npreset = 2\n"
+    assert real.stat().st_mode & 0o777 == 0o600
+
+
+def test_saving_a_layout_keeps_the_size_it_is_picked_for(tmp_path, monkeypatch):
+    monkeypatch.setattr(config_module, "USER_PRESETS_DIR", tmp_path)
+    (tmp_path / "3.toml").write_text(
+        '[preset]\nmin_cols = 200\nmin_rows = 50\n\n[[box]]\nname = "sidebar"\nx = 0.0\ny = 0.0\nw = 0.5\nh = 1.0\n'
+    )
+
+    save_layout_to_preset(Layout(boxes=[ModuleBox(name="sidebar", x=0.0, y=0.0, w=0.25, h=1.0)]), 3)
+
+    saved = tomllib.loads((tmp_path / "3.toml").read_text())
+    assert saved["preset"] == {"min_cols": 200, "min_rows": 50}
+    assert [box["w"] for box in saved["box"]] == [0.25]
+
+
 # ---------- get_raw_theme_values ----------
+
+def test_the_raw_values_survive_a_config_that_is_just_being_edited(tmp_path, monkeypatch):
+    # The help page reads them on every frame.
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('[theme]\naccent = "cyan"\n[navigation.keys]\nhelp = "F1"\n[[power_menu.action]]\nlabel = "Lock"\n')
+    monkeypatch.setattr(config_module, "USER_CONFIG_PATH", config_path)
+    before = get_raw_theme_values(), get_raw_navigation_keys(), get_raw_power_menu_actions()
+
+    config_path.write_text('[theme]\naccent = "cy')
+
+    assert (get_raw_theme_values(), get_raw_navigation_keys(), get_raw_power_menu_actions()) == before
+    assert before == ({"accent": "cyan"}, {"help": "F1"}, [{"label": "Lock"}])
+
 
 def test_get_raw_theme_values_returns_every_role(tmp_path, monkeypatch):
     config_path = tmp_path / "config.toml"

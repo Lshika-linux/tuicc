@@ -220,6 +220,20 @@ def build_layout_from_preset(preset_number: int) -> Layout:
     return Layout(boxes=boxes)
 
 
+def _write_atomically(path: Path, text: str) -> None:
+    """Replaces what is in path in one step: a crash or a full disk can't
+    leave half a file behind. Where path is a symlink, as in a config kept
+    in a dotfiles repository, it stays one, and the file it leads to is
+    replaced.
+    """
+    path = path.resolve()
+    tmp_path = path.with_name(path.name + ".tmp")
+    tmp_path.write_text(text, encoding="utf-8")
+    if path.exists():
+        shutil.copymode(path, tmp_path)
+    tmp_path.replace(path)
+
+
 def next_free_preset_number() -> int:
     """The lowest preset number nothing currently uses — checked against
     BOTH packaged and user preset dirs, so a resize-mode save never picks
@@ -278,11 +292,7 @@ def save_new_theme_preset(theme_values: dict) -> int:
     """
     preset_number = next_free_theme_preset_number()
     USER_THEME_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
-    path = USER_THEME_PRESETS_DIR / f"{preset_number}.toml"
-    tmp_path = path.with_name(path.name + ".tmp")
-    with open(tmp_path, "wb") as f:
-        tomli_w.dump({"theme": theme_values}, f)
-    tmp_path.replace(path)
+    _write_atomically(USER_THEME_PRESETS_DIR / f"{preset_number}.toml", tomli_w.dumps({"theme": theme_values}))
     return preset_number
 
 
@@ -330,16 +340,12 @@ def save_layout_to_preset(layout: Layout, preset_number: int) -> None:
     one-time cost save_new_preset's docstring documents for a
     brand-new file) — accepted because this only fires on a preset the
     user is actively reshaping via resize mode, not a hands-off
-    reference file.
+    reference file. Its other settings ([preset] min_cols/min_rows) stay.
     """
-    data = boxes_to_toml_data(layout.boxes)
-
     USER_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
     path = USER_PRESETS_DIR / f"{preset_number}.toml"
-    tmp_path = path.with_name(path.name + ".tmp")
-    with open(tmp_path, "wb") as f:
-        tomli_w.dump(data, f)
-    tmp_path.replace(path)
+    others = load_toml(path) if path.exists() else {}
+    _write_atomically(path, tomli_w.dumps({**others, **boxes_to_toml_data(layout.boxes)}))
 
 
 def pick_preset_for_size(cols: int, rows: int) -> int | None:
@@ -375,7 +381,10 @@ def pick_preset_for_size(cols: int, rows: int) -> int | None:
         path = user_path if user_path.exists() else packaged_path
         if not path.exists():
             continue
-        preset_meta = load_toml(path).get("preset")
+        try:
+            preset_meta = load_toml(path).get("preset")
+        except (OSError, ValueError):
+            continue  # one broken preset can't keep tuicc from starting with another
         if not preset_meta:
             continue
         min_cols = preset_meta.get("min_cols")
@@ -407,6 +416,10 @@ def available_preset_numbers() -> list[int]:
     return sorted(numbers)
 
 
+# "[theme]", also with spaces in it or a comment behind it.
+_SECTION_HEADER = re.compile(r"\[\s*([^\[\]]+?)\s*\]\s*(#.*)?")
+
+
 def _patch_config_line(section: str, key: str, replacement_line: str) -> None:
     """Rewrites only the first `key = ...` line found inside `[section]`
     in USER_CONFIG_PATH, leaving every other line — comments included
@@ -415,9 +428,12 @@ def _patch_config_line(section: str, key: str, replacement_line: str) -> None:
     set_theme_color, set_winrestore_name. If `key` (or even `[section]`)
     isn't found, it's appended rather than silently doing nothing —
     needed for set_winrestore_name, since [winrestore] may not exist in
-    an older config.toml yet. Atomic write (tmp + replace).
+    an older config.toml yet. Raises ValueError and leaves the file alone
+    if tuicc couldn't start with the result.
     """
-    lines = USER_CONFIG_PATH.read_text().splitlines(keepends=True)
+    lines = USER_CONFIG_PATH.read_text(encoding="utf-8").splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
 
     in_section = False
     section_found = False
@@ -427,7 +443,8 @@ def _patch_config_line(section: str, key: str, replacement_line: str) -> None:
         if stripped.startswith("["):
             if in_section:
                 section_end = i
-            in_section = (stripped == f"[{section}]")
+            header = _SECTION_HEADER.fullmatch(stripped)
+            in_section = header is not None and header[1] == section
             if in_section:
                 section_found = True
             continue
@@ -438,14 +455,12 @@ def _patch_config_line(section: str, key: str, replacement_line: str) -> None:
         if section_found:
             lines.insert(section_end, replacement_line)
         else:
-            if lines and not lines[-1].endswith("\n"):
-                lines.append("\n")
             lines.append(f"\n[{section}]\n")
             lines.append(replacement_line)
 
-    tmp_path = USER_CONFIG_PATH.with_name(USER_CONFIG_PATH.name + ".tmp")
-    tmp_path.write_text("".join(lines))
-    tmp_path.replace(USER_CONFIG_PATH)
+    text = "".join(lines)
+    tomllib.loads(text)
+    _write_atomically(USER_CONFIG_PATH, text)
 
 
 def set_active_preset(preset_number: int) -> None:
@@ -480,6 +495,23 @@ def set_winrestore_name(slot: int, value: str) -> None:
     _patch_config_line("winrestore", key, tomli_w.dumps({key: value}))
 
 
+_last_raw_config = {}
+
+
+def _raw_config() -> dict:
+    """config.toml as it is on disk. The help page asks on every frame,
+    so someone may well be in the middle of editing it: while it isn't
+    valid TOML, this is what it said before. {} if there is none."""
+    global _last_raw_config
+    try:
+        _last_raw_config = load_toml(USER_CONFIG_PATH)
+    except tomllib.TOMLDecodeError:
+        pass
+    except OSError:
+        _last_raw_config = {}
+    return _last_raw_config
+
+
 def get_raw_theme_values() -> dict:
     """Every [theme] role's CURRENT raw value straight from
     config.toml, all at once — strings ("cyan", "#7dd3fc", "inherit")
@@ -491,10 +523,7 @@ def get_raw_theme_values() -> dict:
     default added) — a role simply won't show a current value, not a
     crash.
     """
-    try:
-        return load_toml(USER_CONFIG_PATH)["theme"]
-    except (FileNotFoundError, KeyError):
-        return {}
+    return _raw_config().get("theme", {})
 
 
 def get_raw_navigation_keys() -> dict:
@@ -509,10 +538,7 @@ def get_raw_navigation_keys() -> dict:
     instead of working around it after the fact. {} if config.toml or
     this section is missing.
     """
-    try:
-        return load_toml(USER_CONFIG_PATH)["navigation"]["keys"]
-    except (FileNotFoundError, KeyError):
-        return {}
+    return _raw_config().get("navigation", {}).get("keys", {})
 
 
 def get_raw_power_menu_actions() -> list[dict]:
@@ -522,10 +548,7 @@ def get_raw_power_menu_actions() -> list[dict]:
     shortcut is typically "Ctrl+<letter>"). [] if config.toml or this
     section is missing.
     """
-    try:
-        return load_toml(USER_CONFIG_PATH)["power_menu"]["action"]
-    except (FileNotFoundError, KeyError):
-        return []
+    return _raw_config().get("power_menu", {}).get("action", [])
 
 
 def _build_winrestore_names(user_data: dict) -> dict:

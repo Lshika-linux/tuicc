@@ -70,9 +70,9 @@ class FreshInstallStatus:
 def load_packaged_default_config(tmp_path, monkeypatch):
     """A real Config, built from the ACTUAL shipped defaults/config.toml
     and packaged preset — not a hand-written test fixture that could
-    silently drift from what's really shipped. Only USER_CONFIG_PATH/
-    USER_PRESETS_DIR are redirected into tmp_path (so this never reads
-    or writes ~/.config/tuicc); PACKAGED_PRESETS_DIR/DEFAULT_CONFIG_PATH
+    silently drift from what's really shipped. Only the USER_* paths are
+    redirected into tmp_path (so this never reads or writes
+    ~/.config/tuicc); PACKAGED_PRESETS_DIR/DEFAULT_CONFIG_PATH
     stay pointed at the real package files, same as a genuine fresh
     install would use them.
     """
@@ -80,4 +80,5 @@ def load_packaged_default_config(tmp_path, monkeypatch):
     shutil.copy(config_module.DEFAULT_CONFIG_PATH, user_config)
     monkeypatch.setattr(config_module, "USER_CONFIG_PATH", user_config)
     monkeypatch.setattr(config_module, "USER_PRESETS_DIR", tmp_path / "presets")
+    monkeypatch.setattr(config_module, "USER_THEME_PRESETS_DIR", tmp_path / "theme_presets")
     return config_module.load_config()

@@ -5,6 +5,7 @@ rationale lives in CLAUDE/NOTES/design-decisions.md and the other
 CLAUDE/NOTES/*.md files — check there before re-deriving a "why".
 """
 
+import contextlib
 import curses
 import dataclasses
 import errno
@@ -72,9 +73,33 @@ from tuicc.modules import connectivity as connectivity_mode
 from tuicc.modules import sidebar as sidebar_mode
 
 
-# Module-level, not closures: touch none of main()'s LoopState fields
-# (CLAUDE/NOTES/design-decisions.md#loopstate-migration). Still not
-# moved into winrestore.py/sysmon.py/connectivity.py — winrestore_naming
+def _what_is_wrong(error) -> str:
+    """What to say about a settings file that can't be read or written."""
+    if isinstance(error, OSError) and error.strerror:
+        # It's written as <name>.tmp first, see config._write_atomically().
+        name = Path(error.filename).name.removesuffix(".tmp") if error.filename else None
+        return f"{name}: {error.strerror}" if name else error.strerror
+    return f"{error} is missing" if isinstance(error, KeyError) else str(error)
+
+
+@contextlib.contextmanager
+def file_errors_shown(loop_state, failed, help_state=None):
+    """A settings file that can't be read or written (a config.toml that
+    is managed by something else, a full disk, a typo) is a message, not
+    the end of tuicc. help_state: the colors page covers the usual place
+    for messages and has its own line for them."""
+    try:
+        yield
+    except (OSError, ValueError) as e:
+        message = f"{failed}: {_what_is_wrong(e)}"
+        show_toast(loop_state, message, 5.0, urgent=True)
+        if help_state is not None:
+            help_state.color_message = message
+
+
+# Module-level, not closures (CLAUDE/NOTES/design-decisions.md
+# #loopstate-migration). Still not moved into
+# winrestore.py/sysmon.py/connectivity.py — winrestore_naming
 # needs cfg.winrestore_names/set_winrestore_name, and no module here imports
 # config.py.
 
@@ -82,13 +107,14 @@ def do_enter_resize(resize):
     resize_mode.enter_edit_mode(resize)
 
 
-def handle_winrestore_naming(key, cfg):
+def handle_winrestore_naming(key, loop_state, cfg):
     if key == cfg.keybinds["confirm"]:
         result = winrestore_mode.apply_naming()
         if result is not None:
             slot, new_name = result
             cfg.winrestore_names[slot] = new_name or f"Slot {slot}"
-            set_winrestore_name(slot, new_name)
+            with file_errors_shown(loop_state, "Name not saved"):
+                set_winrestore_name(slot, new_name)
             return False
         return True
     return winrestore_mode.handle_naming_key(key)
@@ -371,7 +397,15 @@ def do_dismiss(loop_state, resize, spawn_picker, help_state, launcher, provider,
 # "active theme preset" is tracked anywhere — next_preset() re-derives
 # "where am I now" from the live config.toml values on every press.
 def do_cycle_theme_preset(loop_state, cfg, help_state, stdscr, app):
-    user_presets = {n: load_theme_preset(n) for n in available_theme_preset_numbers()}
+    user_presets, skipped = {}, ""
+    for number in available_theme_preset_numbers():
+        try:
+            values = load_theme_preset(number)
+            for value in values.values():
+                resolve_color(value)
+            user_presets[number] = values
+        except (OSError, ValueError) as e:
+            skipped = f" ({number}.toml skipped: {_what_is_wrong(e)})"
     cycle_list = preset_cycle_list(user_presets)
     result = next_preset(get_raw_theme_values(), cycle_list)
     if result is None:
@@ -392,16 +426,16 @@ def do_cycle_theme_preset(loop_state, cfg, help_state, stdscr, app):
     app.control_colors = assign_control_toggle_pairs(
         cfg.control_toggles, len(loop_state.theme_pairs) + 1, cfg.theme.get("background", -1)
     )
-    set_theme_colors(values)
-    help_state.color_message = f"Applied {name}"
-    loop_state.resize_message = f"Applied {name}"
-    loop_state.resize_message_until = time.monotonic() + 3.0
-    loop_state.resize_message_urgent = False
+    help_state.color_message = f"Applied {name}{skipped}"
+    show_toast(loop_state, help_state.color_message, 5.0 if skipped else 3.0, urgent=bool(skipped))
+    with file_errors_shown(loop_state, f"Applied {name}, but not saved", help_state):
+        set_theme_colors(values)
 
 
 def do_save_theme_preset(loop_state, cfg, help_state):
-    new_number = save_new_theme_preset(get_raw_theme_values())
-    help_state.color_message = f"Saved as new preset {new_number}"
+    with file_errors_shown(loop_state, "Preset not saved", help_state):
+        new_number = save_new_theme_preset(get_raw_theme_values())
+        help_state.color_message = f"Saved as new preset {new_number}"
 
 
 # "help" can push "help_colors" on top of itself; popping lands back on
@@ -439,10 +473,9 @@ def handle_help(key, loop_state, cfg, help_state, stdscr, app):
 # loop_state.py.
 
 def do_save_layout(loop_state, cfg, resize):
-    save_layout_to_preset(cfg.layout, cfg.preset_number)
-    loop_state.resize_message = f"Saved preset {cfg.preset_number}"
-    loop_state.resize_message_until = time.monotonic() + 3.0
-    loop_state.resize_message_urgent = False
+    with file_errors_shown(loop_state, "Layout not saved"):
+        save_layout_to_preset(cfg.layout, cfg.preset_number)
+        show_toast(loop_state, f"Saved preset {cfg.preset_number}", 3.0)
     resize_mode.exit_edit_mode(resize)
 
 
@@ -465,7 +498,9 @@ def handle_help_colors(key, loop_state, cfg, help_state, stdscr, app):
             app.control_colors = assign_control_toggle_pairs(
                 cfg.control_toggles, len(loop_state.theme_pairs) + 1, cfg.theme.get("background", -1)
             )
-            set_theme_color(role, typed_value)
+            help_state.color_message = None
+            with file_errors_shown(loop_state, "Color not saved", help_state):
+                set_theme_color(role, typed_value)
             return False
         return True
     if not help_mode.type_color_key(help_state, key):
@@ -478,12 +513,12 @@ def do_new_preset(loop_state, cfg, resize):
     # overwriting the active one (that's do_save_layout). Unlike
     # do_cycle_preset(), cfg.layout itself doesn't change here, so
     # active_module stays valid — no reset needed.
-    new_number = save_new_preset(cfg.layout)
-    set_active_preset(new_number)
-    cfg.preset_number = new_number
-    loop_state.resize_message = f"Saved as new preset {new_number}"
-    loop_state.resize_message_until = time.monotonic() + 3.0
-    loop_state.resize_message_urgent = False
+    with file_errors_shown(loop_state, "Preset not saved"):
+        new_number = save_new_preset(cfg.layout)
+        cfg.preset_number = new_number
+        show_toast(loop_state, f"Saved as new preset {new_number}", 3.0)
+        with file_errors_shown(loop_state, f"Saved as new preset {new_number}, but it won't be the one tuicc starts with"):
+            set_active_preset(new_number)
     resize_mode.exit_edit_mode(resize)
 
 
@@ -492,21 +527,26 @@ def do_new_preset(loop_state, cfg, resize):
 
 def do_cycle_preset(loop_state, cfg, resize):
     numbers = available_preset_numbers()
-    if numbers:
-        idx = numbers.index(cfg.preset_number) if cfg.preset_number in numbers else -1
-        next_number = numbers[(idx + 1) % len(numbers)]
-        cfg.layout = build_layout_from_preset(next_number)
+    idx = numbers.index(cfg.preset_number) if cfg.preset_number in numbers else -1
+    skipped = ""
+    for number in numbers[idx + 1:] + numbers[:idx + 1]:
+        try:
+            layout = build_layout_from_preset(number)
+        except (OSError, ValueError, KeyError) as e:
+            skipped = f" ({number}.toml skipped: {_what_is_wrong(e)})"
+            continue
         # Same reasoning as build_app()'s own call — a freshly loaded
         # preset can carry fh_auto boxes needing (re)computation, and
         # cfg is already fully built here (a live running app switching
         # presets), unlike load_config()'s own bootstrapping order.
-        apply_auto_fh(cfg.layout, cfg)
-        set_active_preset(next_number)
-        cfg.preset_number = next_number
+        apply_auto_fh(layout, cfg)
+        cfg.layout = layout
+        cfg.preset_number = number
         loop_state.active_module = cfg.layout.boxes[0].name if cfg.layout.boxes else None
-        loop_state.resize_message = f"preset {next_number}"
-        loop_state.resize_message_until = time.monotonic() + 3.0
-        loop_state.resize_message_urgent = False
+        show_toast(loop_state, f"preset {number}{skipped}", 5.0 if skipped else 3.0, urgent=bool(skipped))
+        with file_errors_shown(loop_state, f"preset {number}, but not saved"):
+            set_active_preset(number)
+        break
     resize_mode.exit_edit_mode(resize)
 
 
@@ -897,7 +937,7 @@ def main(stdscr):
     }
 
     MODE_HANDLERS = {
-        "winrestore_naming": lambda key: handle_winrestore_naming(key, cfg),
+        "winrestore_naming": lambda key: handle_winrestore_naming(key, loop_state, cfg),
         "sysmon_nice": lambda key: handle_sysmon_nice(key, loop_state, cfg),
         "connectivity_passphrase": lambda key: handle_connectivity_passphrase(key, cfg, wifi_agent, status_worker),
         "connectivity_pairing": lambda key: handle_connectivity_pairing(key, cfg, bluez_agent),
