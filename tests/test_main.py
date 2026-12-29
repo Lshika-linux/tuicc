@@ -236,6 +236,22 @@ def test_do_apply_toast_is_a_no_op_when_nothing_was_set():
     assert loop_state.resize_message == "unrelated"
 
 
+# ==================== startup ====================
+
+@pytest.mark.parametrize("escdelay, expected", [(None, [25]), ("200", [])], ids=["ours", "the user's own"])
+def test_escape_is_not_held_back_for_a_second(monkeypatch, escdelay, expected):
+    calls = []
+    monkeypatch.setattr(main.curses, "set_escdelay", calls.append)
+    if escdelay is None:
+        monkeypatch.delenv("ESCDELAY", raising=False)
+    else:
+        monkeypatch.setenv("ESCDELAY", escdelay)
+
+    main.shorten_escape_wait()
+
+    assert calls == expected
+
+
 # ==================== winrestore/sysmon naming/nice-edit ====================
 
 def test_handle_winrestore_naming_confirm_applies_and_releases_the_claim(monkeypatch):

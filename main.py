@@ -7,6 +7,7 @@ CLAUDE/NOTES/*.md files — check there before re-deriving a "why".
 
 import curses
 import dataclasses
+import os
 import shlex
 import sys
 import time
@@ -756,8 +757,18 @@ def handle_resize_editing(key, loop_state, resize, cfg, direction_keys, boxes, t
     return result.still_claiming
 
 
+def shorten_escape_wait():
+    """After an Escape curses waits for the rest of a function key's
+    sequence, by default for a whole second. A terminal sends all of it
+    at once, so there is hardly anything to wait for. ESCDELAY is where
+    the user can set that for every curses program."""
+    if "ESCDELAY" not in os.environ:
+        curses.set_escdelay(25)
+
+
 def main(stdscr):
     curses.curs_set(0)
+    shorten_escape_wait()
     stdscr.nodelay(False)
     stdscr.timeout(1000)
     stdscr.keypad(True)
