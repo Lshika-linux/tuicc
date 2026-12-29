@@ -81,7 +81,7 @@ One of them is enough. `setsid app >/dev/null 2>&1 &` in a wrapper loses the fir
 - **The variable doesn't count for a process with a controlling terminal.** Everything typed into a terminal that was launched from tuicc inherits it as well, and a window opened that way is the user's, not the launch's. The same goes for stdout: a shell in a terminal writes to the terminal, not into the log.
 - `Window.pid` is the process that owns the connection to the compositor. For `footclient` or a second Firefox window that is the first copy, which is how "it comes from an older process" is recognized (`_was_running_before()` compares start times).
 
-What is seen of this from outside: apps started from the launcher have one more environment variable, and a log file each in `~/.config/tuicc/logs`.
+What is seen of this from outside: apps started from the launcher have one more environment variable, and a log file each in `~/.config/tuicc/logs` (`old_logs.py` deletes the old ones, `[logs] delete_after_days`).
 
 ## Why `PID_GRACE_SECONDS` is 6.0s {#pid-grace-seconds}
 

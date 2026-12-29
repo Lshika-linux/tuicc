@@ -371,6 +371,7 @@ src/tuicc/
 ├── window_placement.py                      # a tile, group or floating spot of its own for a launched window,
 │                                          #   shared by providers/sway.py and providers/i3.py
 ├── terminal.py                              # which terminal runs an app that has no window of its own (htop, vim)
+├── old_logs.py                              # deletes logs older than [logs] delete_after_days when tuicc starts
 ├── tab_groups.py                             # stacked/tabbed container detection, shared by providers/sway.py
 │                                          #   and providers/i3.py (con.layout/con.focus are WM-agnostic)
 ├── wm_config_parser.py                        # best-effort workspace identity from the WM's own config text

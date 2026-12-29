@@ -388,6 +388,24 @@ def test_a_terminal_command_that_cannot_be_split_is_refused_at_load_time(tmp_pat
         _load_with_extra(tmp_path, monkeypatch, "\n[launcher]\nterminal_command = \"foot -T 'my\"\n")
 
 
+# ---------- [logs] delete_after_days ----------
+
+def test_logs_are_deleted_after_30_days_when_the_section_is_absent(tmp_path, monkeypatch):
+    assert _load_with_extra(tmp_path, monkeypatch, "").delete_logs_after_days == 30
+
+
+@pytest.mark.parametrize("days", [0, 1, 365])
+def test_the_number_of_days_is_read_from_config(tmp_path, monkeypatch, days):
+    assert _load_with_extra(tmp_path, monkeypatch, f"\n[logs]\ndelete_after_days = {days}\n").delete_logs_after_days == days
+
+
+@pytest.mark.parametrize("days", ["-1", "true", "false", "0.5", "nan", '"30"', "[30]"])
+def test_anything_but_a_number_of_days_is_refused_at_load_time(tmp_path, monkeypatch, days):
+    # A misread one would cost files.
+    with pytest.raises(ValueError, match="delete_after_days"):
+        _load_with_extra(tmp_path, monkeypatch, f"\n[logs]\ndelete_after_days = {days}\n")
+
+
 # ---------- which file is wrong ----------
 
 @pytest.mark.parametrize("file, content, reason", [

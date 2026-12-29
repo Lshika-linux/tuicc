@@ -67,7 +67,7 @@ from tuicc.terminal import terminal_argv
 from tuicc.theme import resolve_color
 from tuicc.theme_setup import reassign_theme_pairs, apply_background, assign_control_toggle_pairs
 from tuicc.theme_presets import preset_cycle_list, next_preset
-from tuicc import app_setup, frame_update, resize_mode, help_mode, pending_moves, winrestore
+from tuicc import app_setup, frame_update, resize_mode, help_mode, old_logs, pending_moves, winrestore
 from tuicc.modules import launcher as launcher_mode
 from tuicc.modules import winrestore as winrestore_mode
 from tuicc.modules import media as media_mode
@@ -939,6 +939,9 @@ def main(stdscr):
     # first point main() actually has both theme_pairs and stdscr
     # together. See apply_background()'s own docstring.
     apply_background(stdscr, loop_state.theme_pairs)
+
+    with file_errors_shown(loop_state, "Old logs not deleted"):
+        old_logs.delete(pending_moves.SPAWN_LOG_DIR, cfg.delete_logs_after_days, time.time())
 
     resize = resize_mode.ResizeState()
     spawn_picker = resize_mode.SpawnPickerState()

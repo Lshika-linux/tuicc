@@ -344,6 +344,13 @@ browser_title_names = ["librewolf", "mozilla firefox", "firefox", "chromium"]
 # the whole thing, e.g. "gnome-terminal --".
 terminal_command = ""
 
+[logs]
+# Every app you start leaves a file with what it prints in
+# ~/.config/tuicc/logs, and so does every crash of tuicc itself. When
+# tuicc starts, it deletes those that nothing has been written to for
+# this many days. 0 = never.
+delete_after_days = 30
+
 [network]
 wifi_backend = "iwd"  # "iwd" or "networkmanager"
 bluetooth_backend = "bluez"

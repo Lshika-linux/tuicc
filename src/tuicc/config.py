@@ -114,6 +114,7 @@ class Config:
     media_visible_slots: int
     connectivity_visible_slots: int
     launcher_terminal_command: str
+    delete_logs_after_days: int
 
 def ensure_user_config_exists() -> None:
     if not USER_CONFIG_PATH.exists():
@@ -987,6 +988,13 @@ def _build_config(user_data: dict, preset_override: int | None) -> Config:
     except ValueError as e:
         raise ValueError(f"[launcher] terminal_command {launcher_terminal_command!r} is not valid shell syntax: {e}") from e
 
+    delete_logs_after_days = user_data.get("logs", {}).get("delete_after_days", 30)
+    # Not isinstance(): true counts as an int, and would mean one day.
+    if type(delete_logs_after_days) is not int or delete_logs_after_days < 0:
+        raise ValueError(
+            f"[logs] delete_after_days must be a whole number of days, or 0 for never, got {delete_logs_after_days!r}"
+        )
+
     return Config(
         layout=layout,
         preset_number=preset_number,
@@ -1026,4 +1034,5 @@ def _build_config(user_data: dict, preset_override: int | None) -> Config:
         media_visible_slots=media_visible_slots,
         connectivity_visible_slots=connectivity_visible_slots,
         launcher_terminal_command=launcher_terminal_command,
+        delete_logs_after_days=delete_logs_after_days,
     )
