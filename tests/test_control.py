@@ -10,6 +10,7 @@ same pattern).
 
 import os
 import subprocess
+import time
 
 import pytest
 
@@ -235,8 +236,10 @@ def test_quick_failure_with_no_output_still_reports_the_exit_code():
     assert "exit 1" in str(excinfo.value) or "code 1" in str(excinfo.value)
 
 
-def test_quick_success_does_not_raise():
-    control._run_detached_detecting_quick_failure("true", shell_true=True, window_seconds=0.3)
+def test_quick_success_neither_raises_nor_waits_out_the_window():
+    start = time.monotonic()
+    control._run_detached_detecting_quick_failure("true", shell_true=True, window_seconds=30)
+    assert time.monotonic() - start < 15
 
 
 def test_a_command_still_running_past_the_window_is_left_alone():

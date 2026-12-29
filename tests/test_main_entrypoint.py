@@ -12,6 +12,7 @@ an unrelated cwd — __file__ only means anything when the file is really
 executed, not when its contents are imported or exec'd from elsewhere.
 """
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -24,9 +25,11 @@ def test_imports_succeed_when_launched_from_an_unrelated_directory(tmp_path):
     # tmp_path is guaranteed to not be the repo root — the actual scenario
     # that broke: a WM keybind spawning tuicc from $HOME (or wherever),
     # not from inside the tuicc checkout.
+    # A home of its own, because failing leaves a crash log there.
     result = subprocess.run(
         [sys.executable, str(MAIN_PY)],
         cwd=tmp_path,
+        env={**os.environ, "HOME": str(tmp_path)},
         capture_output=True,
         text=True,
         timeout=10,
