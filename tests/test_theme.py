@@ -2,7 +2,14 @@
 
 import pytest
 
-from tuicc.theme import hex_to_curses_color, nearest_level_index, resolve_color, rgb_to_curses_color
+from tuicc.theme import (
+    BASIC_THEME, THEME_ROLES, hex_to_curses_color, nearest_level_index, resolve_color, rgb_to_curses_color,
+)
+
+
+def test_there_is_a_basic_color_for_every_role():
+    assert set(BASIC_THEME) == set(THEME_ROLES)
+    assert all(color < 8 for color in BASIC_THEME.values())
 
 
 def test_inherit_returns_minus_one():

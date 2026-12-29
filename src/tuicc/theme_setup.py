@@ -7,6 +7,14 @@ every frame, not once at startup).
 
 import curses
 
+from tuicc.theme import BASIC_THEME
+
+
+def _has_color(color: int) -> bool:
+    """Whether the terminal has this color. init_pair() raises for one it
+    doesn't have."""
+    return color < getattr(curses, "COLORS", 256)  # only there once start_color() ran
+
 
 def setup_theme(theme_config: dict) -> dict:
     curses.start_color()
@@ -58,6 +66,9 @@ def reassign_theme_pairs(theme_config: dict) -> dict:
     """
     pairs = {}
     pair_number = 1
+    theme_config = {
+        role: color if _has_color(color) else BASIC_THEME.get(role, -1) for role, color in theme_config.items()
+    }
     bg_color = theme_config.get("background", -1)
 
     for role, color_value in theme_config.items():
@@ -99,8 +110,9 @@ def assign_control_toggle_pairs(control_toggles: list, start_pair_number: int, b
     `color` (see config.py's _build_control_toggles). start_pair_number
     must be one past whatever theme roles already claimed
     (len(theme_pairs) + 1 in main.py) so the two ranges never collide.
-    States without an explicit `color` are simply absent from the
-    result — modules/control.py's draw() falls back to a theme default.
+    States without an explicit `color`, or with one the terminal doesn't
+    have, are simply absent from the result — modules/control.py's draw()
+    falls back to a theme default.
 
     bg_color is the same "background" role color reassign_theme_pairs()
     puts on every OTHER role's own pair — a control.toggle state color
@@ -113,9 +125,10 @@ def assign_control_toggle_pairs(control_toggles: list, start_pair_number: int, b
     """
     pairs = {}
     pair_number = start_pair_number
+    bg_color = bg_color if _has_color(bg_color) else BASIC_THEME["background"]
     for i, toggle in enumerate(control_toggles):
         for j, state in enumerate(toggle["states"]):
-            if state["color"] is None:
+            if state["color"] is None or not _has_color(state["color"]):
                 continue
             curses.init_pair(pair_number, state["color"], bg_color)
             pairs[(i, j)] = curses.color_pair(pair_number)

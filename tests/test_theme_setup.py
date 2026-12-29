@@ -38,6 +38,20 @@ def test_non_background_roles_default_to_bg_minus_one_when_background_is_inherit
     assert (2, 6, -1) in calls
 
 
+def test_a_terminal_with_8_colors_gets_only_those(monkeypatch):
+    # init_pair() raises for any other, which ended tuicc at startup under
+    # TERM=screen or xterm: the packaged border is #808080.
+    calls = _patch_curses(monkeypatch)
+    monkeypatch.setattr(theme_setup_module.curses, "COLORS", 8, raising=False)
+
+    reassign_theme_pairs({"background": 16, "border": 102, "text": 2, "urgent": 203})
+    states = [{"color": 114}, {"color": 2}, {"color": None}]
+    pairs = assign_control_toggle_pairs([{"states": states}], 5, bg_color=16)
+
+    assert calls == [(1, -1, -1), (2, 7, -1), (3, 2, -1), (4, 1, -1), (5, 2, -1)]
+    assert pairs == {(0, 1): 5}
+
+
 def test_background_role_puts_color_on_the_background_component(monkeypatch):
     calls = _patch_curses(monkeypatch)
 

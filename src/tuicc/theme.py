@@ -38,6 +38,19 @@ NAMED_COLORS = {
     "white": 7,
 }
 
+# For a role whose color the terminal doesn't have (TERM=screen or xterm
+# only knows the 8 named ones): what the packaged theme looks like there.
+BASIC_THEME = {
+    "background": -1,
+    "border": NAMED_COLORS["white"],
+    "border_selected": NAMED_COLORS["white"],
+    "text": NAMED_COLORS["white"],
+    "accent": NAMED_COLORS["cyan"],
+    "selected": NAMED_COLORS["blue"],
+    "warning": NAMED_COLORS["yellow"],
+    "urgent": NAMED_COLORS["red"],
+}
+
 CUBE_LEVELS = [0, 95, 135, 175, 215, 255]
 
 
