@@ -569,7 +569,7 @@ def do_new_preset(loop_state, cfg, resize):
         new_number = save_new_preset(cfg.layout)
         cfg.preset_number = new_number
         show_toast(loop_state, f"Saved as new preset {new_number}", 3.0)
-        with file_errors_shown(loop_state, f"Saved as new preset {new_number}, but it won't be the one tuicc starts with"):
+        with file_errors_shown(loop_state, f"Saved as new preset {new_number}, but tuicc will start with the old one"):
             set_active_preset(new_number)
     resize_mode.exit_edit_mode(resize)
 
@@ -596,7 +596,7 @@ def do_cycle_preset(loop_state, cfg, resize):
         cfg.preset_number = number
         loop_state.active_module = cfg.layout.boxes[0].name if cfg.layout.boxes else None
         show_toast(loop_state, f"preset {number}{skipped}", 5.0 if skipped else 3.0, urgent=bool(skipped))
-        with file_errors_shown(loop_state, f"preset {number}, but not saved"):
+        with file_errors_shown(loop_state, f"preset {number}, but tuicc will start with the old one"):
             set_active_preset(number)
         break
     resize_mode.exit_edit_mode(resize)

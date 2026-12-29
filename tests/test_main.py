@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 import main
+import tuicc.config
 from tuicc.loop_state import LoopState
 from tuicc.model import WMState, Region, Window
 from tuicc.modules.launcher import LauncherState
@@ -232,11 +233,16 @@ def _no_colors_needed(monkeypatch):
     monkeypatch.setattr(main, "assign_control_toggle_pairs", lambda *args: {})
 
 
-def _config_dir_is_read_only(monkeypatch):
+def _config_dir_is_read_only(monkeypatch, only=None):
+    """only: the name of the one file that can't be written."""
+    write = tuicc.config._write_atomically
+
     def refuse(path, text):
+        if only is not None and path.name != only:
+            return write(path, text)
         raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(path))
 
-    monkeypatch.setattr("tuicc.config._write_atomically", refuse)
+    monkeypatch.setattr(tuicc.config, "_write_atomically", refuse)
 
 
 def _cycle_theme(loop_state, cfg, resize, help_state):
@@ -257,7 +263,7 @@ def _rename_slot(loop_state, cfg, resize, help_state):
 @pytest.mark.parametrize("do, message", [
     (lambda state, cfg, resize, help_state: main.do_save_layout(state, cfg, resize), "Layout not saved: 1.toml"),
     (lambda state, cfg, resize, help_state: main.do_new_preset(state, cfg, resize), "Preset not saved: 3.toml"),
-    (lambda state, cfg, resize, help_state: main.do_cycle_preset(state, cfg, resize), "preset 2, but not saved: config.toml"),
+    (lambda state, cfg, resize, help_state: main.do_cycle_preset(state, cfg, resize), "preset 2, but tuicc will start with the old one: config.toml"),
     (_cycle_theme, "Applied Dracula, but not saved: config.toml"),
     (_edit_color, "Color not saved: config.toml"),
     (_rename_slot, "Name not saved: config.toml"),
@@ -272,6 +278,20 @@ def test_a_settings_file_that_cant_be_written_is_a_message(tmp_path, monkeypatch
     do(loop_state, cfg, ResizeState(), HelpState())
 
     assert loop_state.resize_message == f"{message}: Read-only file system"
+    assert loop_state.resize_message_urgent is True
+
+
+def test_new_preset_is_there_even_if_config_toml_cant_be_changed(tmp_path, monkeypatch):
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    _config_dir_is_read_only(monkeypatch, only="config.toml")
+    loop_state = LoopState()
+
+    main.do_new_preset(loop_state, cfg, ResizeState())
+
+    assert cfg.preset_number == 3
+    assert (tmp_path / "presets" / "3.toml").exists()
+    assert loop_state.resize_message == (
+        "Saved as new preset 3, but tuicc will start with the old one: config.toml: Read-only file system")
     assert loop_state.resize_message_urgent is True
 
 

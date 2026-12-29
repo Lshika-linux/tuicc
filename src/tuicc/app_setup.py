@@ -167,7 +167,7 @@ def build_app(preset_override: int | None = None) -> AppContext:
                 "scan": "WiFi scan",
                 "forget": "Forgetting the network",
                 "connect_hidden": "Connecting to the hidden network",
-                "set_powered": "WiFi power",
+                "set_powered": "WiFi on/off",
             },
         ),
         # Single-object poll (not a list) — same precedent "battery"/
@@ -207,8 +207,8 @@ def build_app(preset_override: int | None = None) -> AppContext:
             },
             announce={
                 "discover": "Bluetooth scan",
-                "set_powered": "Bluetooth power",
-                "set_pairable": "Pairable",
+                "set_powered": "Bluetooth on/off",
+                "set_pairable": "Pairable on/off",
                 "set_trusted": "Bluetooth trust",
             },
         ),
