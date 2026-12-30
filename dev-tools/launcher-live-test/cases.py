@@ -487,6 +487,27 @@ def use_another_window(session: Session) -> list[str]:
     return wrong + step_out(session, HOME, {other})
 
 
+def two_tuiccs(first_is_hidden: bool, session: Session) -> list[str]:
+    """Each knows its own window, so Escape hides the one it is pressed
+    in. Two of them run after pressing the toggle key twice, for example."""
+    prepare(session, {})
+    first = session.tuicc_window()
+    if first_is_hidden:
+        session.press("escape")
+        session.wait_for(lambda: not is_visible_tuicc(session.tuicc_window()), 5, "the first tuicc to hide")
+    session.start_tuicc()
+    session.press("escape")
+    time.sleep(0.5)
+    wrong = []
+    for tuicc in session.tuicc_windows():
+        name, hidden = ("the first", first_is_hidden) if tuicc.id == first.id else ("the second", True)
+        if len(tuicc.marks) != 1:
+            wrong.append(f"{name} has {len(tuicc.marks)} marks")
+        if is_visible_tuicc(tuicc) == hidden:
+            wrong.append(f"{name} is {'still there' if hidden else 'hidden'} after Escape in the second")
+    return wrong
+
+
 for fullscreen in (True, False):
     look = "fullscreen" if fullscreen else "window"
     for name, run in {
@@ -510,6 +531,8 @@ for fullscreen in (True, False):
         "step-out/here-and-there": open_here_and_there,
         "step-out/opened-elsewhere": open_elsewhere_and_stay,
         "step-out/another-window-used-since": use_another_window,
+        "two-tuiccs": partial(two_tuiccs, False),
+        "two-tuiccs-one-hidden": partial(two_tuiccs, True),
     }.items():
         CASES[f"focus/{name}/{look}"] = Case(run, fullscreen=fullscreen)
 # Only fullscreen: otherwise focus_on_window_activation in the WM's

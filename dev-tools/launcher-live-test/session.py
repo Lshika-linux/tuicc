@@ -69,8 +69,11 @@ class Session:
         """Every window but tuicc's own."""
         return [c for c in (tree or self.tree()).descendants() if is_window(c) and name_of(c) != SELF_APP_ID]
 
+    def tuicc_windows(self, tree=None) -> list:
+        return [c for c in (tree or self.tree()).descendants() if is_window(c) and name_of(c) == SELF_APP_ID]
+
     def tuicc_window(self, tree=None):
-        return next((c for c in (tree or self.tree()).descendants() if is_window(c) and name_of(c) == SELF_APP_ID), None)
+        return next(iter(self.tuicc_windows(tree)), None)
 
     def workspace(self, number: int, tree=None):
         return next((w for w in (tree or self.tree()).workspaces() if w.num == number), None)

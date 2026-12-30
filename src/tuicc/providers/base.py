@@ -45,8 +45,8 @@ class Provider(ABC):
 
     def mark_self(self, app_id: str | None = None) -> None:
         """Mark tuicc's own window (called once at startup) so get_state()
-        excludes it from the Windows it reports. app_id, if given, marks
-        by WM criteria instead of "whatever's focused at call time" — see
+        excludes it from the Windows it reports. app_id, if given, tells
+        what to look for instead of "whatever's focused at call time" — see
         CLAUDE/NOTES/known-limitations.md#mark-self-focus-race for the
         race that fallback has, and design-decisions.md
         #optional-provider-methods for why this defaults to a no-op.

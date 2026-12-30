@@ -134,29 +134,72 @@ def test_i3_mark_self():
     assert conn.commands == [f"mark --add _tuicc_self_{os.getpid()}"]
 
 
-def test_sway_mark_self_with_app_id_uses_criteria():
-    import os
-    conn = FakeConnection()
-    provider = SwayProvider(conn=conn)
+# ---------- mark_self() with an app_id ----------
 
-    provider.mark_self("tuicc_scratch")
-
-    assert conn.commands == [f'[app_id="tuicc_scratch"] mark --add _tuicc_self_{os.getpid()}']
+ANOTHER_PROCESS = 999999999
+OWN_MARK = f"_tuicc_self_{os.getpid()}"
 
 
-def test_i3_mark_self_with_app_id_uses_class_criteria():
-    import os
-    conn = FakeConnection()
-    provider = I3Provider(conn=conn)
+@pytest.fixture(params=["sway", "i3"])
+def wm(request):
+    return request.param
 
-    provider.mark_self("tuicc_scratch")
 
-    assert conn.commands == [f'[class="tuicc_scratch"] mark --add _tuicc_self_{os.getpid()}']
+@pytest.fixture
+def mark_self(wm, monkeypatch):
+    """Runs mark_self("tuicc_scratch") with these windows open, a tuple
+    (id, app, process, marks) each, and returns the commands."""
+    provider_class, name = {"sway": (SwayProvider, "app_id"), "i3": (I3Provider, "window_class")}[wm]
+
+    def run(*windows):
+        monkeypatch.setattr(i3_module, "_x11_pid_for_window", {id_: pid for id_, _app, pid, _marks in windows}.get)
+        conn = FakeConnection(tree=_tree_with_workspace(1, [
+            _window_node(id_, **{name: app}) | {"pid": pid, "window": id_, "marks": marks}
+            for id_, app, pid, marks in windows
+        ]))
+        provider_class(conn=conn).mark_self("tuicc_scratch")
+        return conn.commands
+
+    return run
+
+
+def test_mark_self_picks_the_window_it_runs_in(mark_self):
+    assert mark_self(
+        (50, "tuicc_scratch", ANOTHER_PROCESS, []),
+        (51, "kitty", os.getpid(), []),
+        (52, "tuicc_scratch", os.getpid(), []),
+        (53, "tuicc_scratch", ANOTHER_PROCESS, []),
+    ) == [f"[con_id=52] mark --add {OWN_MARK}"]
+
+
+def test_mark_self_leaves_another_tuiccs_window_alone(mark_self):
+    # One process with several windows, like footclient's server.
+    assert mark_self(
+        (50, "tuicc_scratch", os.getpid(), [f"_tuicc_self_{ANOTHER_PROCESS}"]),
+        (51, "tuicc_scratch", os.getpid(), ["m"]),
+    ) == [f"[con_id=51] mark --add {OWN_MARK}"]
+
+
+@pytest.mark.parametrize("pid", [ANOTHER_PROCESS, None])
+def test_mark_self_goes_by_the_app_id_if_no_process_tells(wm, mark_self, pid):
+    criterion = {"sway": "app_id", "i3": "class"}[wm]
+
+    assert mark_self((50, "tuicc_scratch", pid, [])) == [f'[{criterion}="tuicc_scratch"] mark --add {OWN_MARK}']
+
+
+def test_sway_mark_self_finds_an_x11_terminal():
+    # Under XWayland a window has a class and no app_id.
+    terminal = _window_node(50, window_class="tuicc_scratch") | {"pid": os.getpid()}
+    conn = FakeConnection(tree=_tree_with_workspace(1, [terminal]))
+
+    SwayProvider(conn=conn).mark_self("tuicc_scratch")
+
+    assert conn.commands == [f"[con_id=50] mark --add {OWN_MARK}"]
 
 
 def test_sway_dismiss_self():
     import os
-    conn = FakeConnection()
+    conn = FakeConnection(tree=_tree_with_workspace(1, []))
     provider = SwayProvider(conn=conn)
     provider.mark_self("tuicc_scratch")
     conn.commands.clear()
@@ -183,7 +226,7 @@ def test_sway_dismiss_self_does_nothing_after_a_focus_based_mark():
 
 def test_i3_dismiss_self():
     import os
-    conn = FakeConnection()
+    conn = FakeConnection(tree=_tree_with_workspace(1, []))
     provider = I3Provider(conn=conn)
     provider.mark_self("tuicc_scratch")
     conn.commands.clear()

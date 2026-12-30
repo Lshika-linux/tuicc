@@ -128,6 +128,18 @@ def _stale_self_marks(tree, is_descendant=is_descendant_of) -> list:
     return stale
 
 
+def _window_to_mark(tree, app_id: str, is_descendant=is_descendant_of):
+    """Same as sway.py's version (see its docstring), with the window's
+    process looked up like in _stale_self_marks() above."""
+    for node in tree:
+        if node.window_class != app_id or not node.window or _is_tuicc_self(node):
+            continue
+        pid = _x11_pid_for_window(node.window)
+        if pid is not None and is_descendant(os.getpid(), pid):
+            return node
+    return None
+
+
 def _own_window(tree):
     """The window with THIS process's own exact mark, None if there is
     none (mark_self() hasn't run or found anything yet). Not
@@ -256,12 +268,14 @@ class I3Provider(Provider):
         mark = f"{MARK_PREFIX}{os.getpid()}"
         self._marked_by_app_id = bool(app_id)
         if app_id:
-            # Marks by WM criteria — no focus-timing assumption at all,
-            # so this is immune to the race the fallback below has. i3
-            # is X11-only, no "app_id" concept — its criteria keyword is
-            # "class" (see _leaf_to_window mapping window_class into the
-            # generic model's app_id field for the same reason).
-            self.conn.command(f'[class="{app_id}"] mark --add {mark}')
+            # No focus-timing assumption at all, so this is immune to the
+            # race the fallback below has. i3 is X11-only, no "app_id"
+            # concept — its criteria keyword is "class" (see
+            # _leaf_to_window mapping window_class into the generic
+            # model's app_id field for the same reason).
+            own = _window_to_mark(self.conn.get_tree(), app_id)
+            criteria = f"con_id={own.id}" if own is not None else f'class="{app_id}"'
+            self.conn.command(f"[{criteria}] mark --add {mark}")
             return
         # KNOWN LIMITATION (fallback only, when no self_app_id is
         # configured): assumes tuicc's own window is whichever one is

@@ -91,6 +91,24 @@ def _stale_self_marks(tree, is_descendant=is_descendant_of) -> list:
     return stale
 
 
+def _window_to_mark(tree, app_id: str, is_descendant=is_descendant_of):
+    """The window with this app_id that this very process runs in. By
+    the app_id alone, two tuiccs at once would mark each other's window.
+
+    None if no process tells, inside tmux for example. A window another
+    tuicc has marked is never the one, because some terminals run all
+    their windows in one process.
+    """
+    return next(
+        (
+            node for node in tree
+            if app_id in (node.app_id, node.window_class) and node.pid is not None
+            and not _is_tuicc_self(node) and is_descendant(os.getpid(), node.pid)
+        ),
+        None,
+    )
+
+
 def _own_window(tree):
     """The window with THIS process's own exact mark, None if there is
     none (mark_self() hasn't run or found anything yet). Not
@@ -189,9 +207,11 @@ class SwayProvider(Provider):
         mark = f"{MARK_PREFIX}{os.getpid()}"
         self._marked_by_app_id = bool(app_id)
         if app_id:
-            # Marks by WM criteria — no focus-timing assumption at all,
-            # so this is immune to the race the fallback below has.
-            self.conn.command(f'[app_id="{app_id}"] mark --add {mark}')
+            # No focus-timing assumption at all, so this is immune to the
+            # race the fallback below has.
+            own = _window_to_mark(self.conn.get_tree(), app_id)
+            criteria = f"con_id={own.id}" if own is not None else f'app_id="{app_id}"'
+            self.conn.command(f"[{criteria}] mark --add {mark}")
             return
         # KNOWN LIMITATION (fallback only, when no self_app_id is
         # configured): assumes tuicc's own window is whichever one is
