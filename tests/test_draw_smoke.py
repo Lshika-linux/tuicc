@@ -369,16 +369,20 @@ def test_no_module_draws_outside_its_box_during_a_search(tmp_path, monkeypatch, 
 
 # ---------- sidebar: during a search ----------
 
-def test_sidebar_says_where_the_app_opens_and_how(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode, name", [
+    ("tiled", "tiled"), ("stack_new", "stacked"), ("tab_new", "tabbed"), ("floating", "floating"), ("S1", "into S1"),
+])
+def test_sidebar_says_where_the_app_opens_and_how(tmp_path, monkeypatch, mode, name):
     state = _sway_fixture_state()
     ctx = _ctx(load_packaged_default_config(tmp_path, monkeypatch), state=state, focus_id=state.focused_region_id, active_module="launcher")
-    ctx.typing_mode, ctx.launcher_placement_mode = True, "floating"
+    ctx.typing_mode, ctx.launcher_placement_mode = True, mode
     stdscr = _FakeStdscr()
 
-    render.MODULES["sidebar"](stdscr, (0, 0, 50, 40), ctx, "sidebar")
+    # As wide as the packaged preset has it on a 1920x1080 screen.
+    render.MODULES["sidebar"](stdscr, (0, 0, 36, 40), ctx, "sidebar")
 
     label, = [text for _row, _col, text, _attr in stdscr.calls if "launching" in text]
-    assert label.endswith(" - launching here [floating] ")
+    assert label.endswith(f" - launching here [{name}] ")
 
 
 # ---------- launcher: which app comes first ----------

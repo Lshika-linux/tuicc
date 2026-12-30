@@ -446,38 +446,24 @@ def chosen_mode(state: LauncherState, target, groups: list[dict]) -> str:
 
 
 def placement_mode_display(mode: str) -> str:
-    """Human-friendly text for the sidebar's own "launching here (...)"
-    label (modules/sidebar.py) — "S1"/"T1"/etc already read naturally on
-    their own ("into S1"), everything else needs a small friendly name.
+    """What a mode is called in the sidebar's "launching here [...]"
+    label. That one has some 30 columns for everything, so a new group is
+    just "stacked": one that is there already reads "into S1".
     """
     if mode == "stack_new":
-        return "stacked (new)"
+        return "stacked"
     if mode == "tab_new":
-        return "tabbed (new)"
+        return "tabbed"
     if mode in ("tiled", "floating"):
         return mode
     return f"into {mode}"
 
 
 def _row_label(mode: str) -> str:
-    """Short, row-specific label for one placement_mode_options() entry
-    — the 4 fixed modes get a plain capitalized word (matching the
-    row's own established look), a real existing group's own label
-    ("S1"/"T1"/...) reuses placement_mode_display()'s "into S1" text
-    verbatim (asked for live: "taky by se v tom seznamu měl objevovat
-    into S1, T1 cokoliv if applicable" — every REAL option the picker
-    can reach shows up as its own entry, not collapsed into a generic
-    "Stacked"/"Tabbed" bucket).
-    """
-    if mode == "tiled":
-        return "Tiled"
-    if mode == "stack_new":
-        return "Stacked"
-    if mode == "tab_new":
-        return "Tabbed"
-    if mode == "floating":
-        return "Floating"
-    return placement_mode_display(mode)
+    """The same name in the launcher's row of all the modes there are,
+    where the fixed ones are capitalized."""
+    name = placement_mode_display(mode)
+    return name.capitalize() if mode in FIXED_PLACEMENT_MODES else name
 
 
 def _draw_placement_row(stdscr, row, x, w, mode, options, tab_key_label, theme, prefix=None):
@@ -549,7 +535,7 @@ def cycle_placement_mode(current: str, options: list[str], step: int) -> str:
 
 def _placement_hint_position(box_x: int, box_w: int, query_width: int, mode_width: int) -> int | None:
     """Where draw() should put the placement-mode hint text (e.g.
-    "[stacked (new)]") on the launcher's own query row, right-aligned
+    "[stacked]") on the launcher's own query row, right-aligned
     against the box's own inner right edge — or None if there isn't
     room without it overlapping the search query text itself. The
     query always wins that fight (a search in progress is the more

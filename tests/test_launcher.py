@@ -657,8 +657,8 @@ def test_default_placement_mode_is_first_existing_group():
 
 
 def test_placement_mode_display_new_stack_and_tab():
-    assert placement_mode_display("stack_new") == "stacked (new)"
-    assert placement_mode_display("tab_new") == "tabbed (new)"
+    assert placement_mode_display("stack_new") == "stacked"
+    assert placement_mode_display("tab_new") == "tabbed"
 
 
 def test_placement_mode_display_tiled_and_floating_verbatim():
