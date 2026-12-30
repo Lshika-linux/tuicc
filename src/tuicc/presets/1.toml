@@ -78,15 +78,15 @@ h = 0.705882
 name = "connectivity"
 x = 0.1875
 y = 0.784314
-w = 0.197917
+w = 0.208334
 fh = 11
 fh_auto = true
 
 [[box]]
 name = "media"
-x = 0.384375
+x = 0.394792
 y = 0.784314
-w = 0.314583
+w = 0.304166
 fh = 11
 fh_auto = true
 
