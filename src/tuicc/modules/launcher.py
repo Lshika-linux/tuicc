@@ -1,5 +1,5 @@
-"""Launcher module: fuzzy-search .desktop apps by typing from anywhere,
-launch the selected one on the workspace the sidebar marks for it
+"""Launcher module: find .desktop apps by typing from anywhere, launch
+the selected one on the workspace the sidebar marks for it
 (ctx.focus_id). Meanwhile the preview lists all of those found, see
 draw_preview(), or the launcher's own box a row of them if the layout
 has no preview.
@@ -265,45 +265,78 @@ def _fuzzy_score(query, target):
     return span + positions[0]
 
 
-def _match(query, text):
-    """How well query matches text, lower is better, None if it doesn't:
-    (kind, _fuzzy_score()). kind is 0 if a word in text starts with it, 1
-    if it's inside of one, 2 if its letters are only there in that order.
-    """
-    score = _fuzzy_score(query, text)
-    if score is None:
+# Where a word starts. LibreWolf is two of them.
+_WORD_START = r"(?:\b|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))"
+
+WORD, INSIDE = range(2)  # how a search fits a text, see _match()
+NAME, TERM = range(2)  # and what text: the app's name or one of its extra terms
+
+# The ways a search finds an app, as (group, place in it). What the best
+# group finds is shown, the other groups are for when it finds nothing.
+# One or two letters are inside of nearly every name, so for them it's
+# mostly the starts of words that count.
+_WAYS = {(NAME, WORD): (0, 0), (NAME, INSIDE): (0, 1), (TERM, WORD): (0, 2), (TERM, INSIDE): (1, 0)}
+_WAYS_OF_ONE_OR_TWO_LETTERS = {(NAME, WORD): (0, 0), (TERM, WORD): (1, 0), (NAME, INSIDE): (2, 0), (TERM, INSIDE): (3, 0)}
+# If there's nothing else: the letters are in the name in that order, "vsc"
+# in Visual Studio Code. Not in a term, "cal" is in "command-line".
+_LOOSELY = (4, 0)
+
+
+def _match(query, text) -> tuple[int, int] | None:
+    """(WORD if a word in text starts with query, INSIDE if it's further on
+    in one, where that is), None if it's nowhere."""
+    position = text.lower().find(query.lower())
+    if position < 0:
         return None
-    query, text = query.lower(), text.lower()
-    if re.search(r"\b" + re.escape(query), text):
-        return 0, score
-    return (1 if query in text else 2), score
+    word = re.search(f"{_WORD_START}(?i:{re.escape(query)})", text)
+    return (WORD, word.start()) if word else (INSIDE, position)
+
+
+class Reason(NamedTuple):
+    """What a search finds an app by."""
+    way: tuple[int, int]  # lower is better, see _WAYS
+    position: int  # how far back in the name
+    text: str  # the name or the term
+
+
+def _reason(query, app, terms) -> Reason | None:
+    ways = _WAYS if len(query) > 2 else _WAYS_OF_ONE_OR_TWO_LETTERS
+    reasons = []
+    for what, text in ((NAME, app[0]), *((TERM, term) for term in terms)):
+        match = _match(query, text)
+        if match is not None:
+            reasons.append(Reason(ways[what, match[0]], match[1] if what == NAME else 0, text))
+    if reasons:
+        return min(reasons, key=lambda reason: reason.way)
+    score = _fuzzy_score(query, app[0])
+    return None if score is None else Reason(_LOOSELY, score, app[0])
 
 
 def filter_apps(query, apps, terms=None, launches=None):
     """The apps query finds, best ones first. launches says how often each
     was started, by AppDetails.desktop_id.
 
-    How well the name matches comes first (typed in full, else see
-    _match()), or a much used app would be in the way of every other one.
-    Among equal matches the app that's started more often wins. Apps that
-    are only found by one of their extra search terms (see _apps_terms)
-    follow after all of those, ordered the same way. Where nothing makes
-    a difference, they stay as they are in apps: in alphabetical order.
+    How they are found comes first (by a name typed in full, else see
+    _WAYS), or a much used app would be in the way of every other one.
+    Among equal ones the app that's started more often wins, then the one
+    with the search further in front in its name. Where nothing makes a
+    difference, they stay as they are in apps: in alphabetical order.
     """
     terms = terms or {}
     launches = launches or {}
-    ranked = []
-    for app in apps:
-        match = _match(query, app[0])
-        by_name = match is not None
-        if not by_name:
-            match = min((m for m in (_match(query, term) for term in terms.get(app, ())) if m is not None), default=None)
-        if match is not None:
-            kind, score = match
-            used = launches.get(app_details(app).desktop_id, 0)
-            ranked.append(((not by_name, app[0].lower() != query.lower(), kind, -used, score), app))
-    ranked.sort(key=lambda entry: entry[0])
-    return [app for _rank, app in ranked]
+
+    def by_use(app):
+        return -launches.get(app_details(app).desktop_id, 0)
+
+    if not query:
+        return sorted(apps, key=by_use)
+    found = [(reason, app) for app in apps if (reason := _reason(query, app, terms.get(app, ())))]
+    shown = min((reason.way[0] for reason, _app in found), default=None)
+    ranked = [
+        ((app[0].lower() != query.lower(), reason.way, by_use(app), reason.position), app)
+        for reason, app in found if reason.way[0] == shown
+    ]
+    return [app for _rank, app in sorted(ranked, key=lambda entry: entry[0])]
 
 
 @dataclass

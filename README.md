@@ -386,7 +386,7 @@ src/tuicc/
 │   ├── sidebar.py                # workspace list, reports nav items
 │   ├── sidebar_compact.py        # compact workspace picker, no window listing
 │   ├── preview.py                 # windows of the currently focused workspace
-│   ├── launcher.py                 # fuzzy app search + launch
+│   ├── launcher.py                 # app search + launch
 │   ├── connectivity.py              # wifi/bluetooth status + toggle
 │   ├── control.py                    # [[control.toggle]] rows — status dot + advance-on-confirm
 │   ├── media.py                       # MPRIS now-playing + transport + output switching + cava visualizer

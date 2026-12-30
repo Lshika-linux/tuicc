@@ -110,12 +110,10 @@ def test_filter_apps_filters_non_matches():
 def test_filter_apps_ranks_better_matches_first():
     apps = [("LibreWolf", "librewolf", "librewolf"), ("Wofi", "wofi", "wofi")]
 
-    # "wo" matches both: a tight prefix match in "Wofi" (score 1) vs.
-    # a wider, later span in "LibreWolf" (the W...o at positions 5-6,
-    # score 6) — Wofi should rank first.
+    # A word starts with it in both, but in Wofi it's the first one.
     result = filter_apps("wo", apps)
 
-    assert result[0][0] == "Wofi"
+    assert [name for name, _cmd, _app_id in result] == ["Wofi", "LibreWolf"]
 
 
 def test_filter_apps_no_matches_returns_empty_list():
@@ -142,12 +140,53 @@ def _found(query, apps, **kwargs):
     return [name for name, _cmd, _app_id in filter_apps(query, apps, **kwargs)]
 
 
-def test_the_name_typed_in_full_comes_first_then_words_then_the_middle_then_loose_letters():
+def test_the_name_typed_in_full_comes_first_then_words_then_the_middle():
     apps = _apps("Codium", "Cool Desk", "Supercoder", "Visual Studio Code", "Code")
 
     # "Cool Desk" has c, o, d, e right at the front, but nobody who types
     # "code" means that one.
-    assert _found("code", apps) == ["Code", "Visual Studio Code", "Supercoder", "Cool Desk"]
+    assert _found("code", apps) == ["Code", "Visual Studio Code", "Supercoder"]
+
+
+@pytest.mark.parametrize("query, found", [
+    ("a", ["Anki", "GNOME Archive Manager"]),  # and not everything with an a in it
+    ("vi", ["Vim", "Document Viewer"]),
+    ("ma", ["Document Mapper", "GNOME Archive Manager"]),
+    ("man", ["GNOME Archive Manager", "Roman Numerals"]),  # three letters inside of a word are no accident
+    ("wo", ["LibreWolf"]),
+    ("st", ["RStudio"]),
+    ("dio", ["RStudio"]),
+])
+def test_what_a_name_is_found_by(query, found):
+    apps = _apps("Anki", "Document Mapper", "Document Viewer", "GNOME Archive Manager", "LibreWolf", "Roman Numerals", "RStudio", "Vim")
+
+    assert _found(query, apps) == found
+
+
+@pytest.mark.parametrize("query, found", [
+    ("vsc", ["Visual Studio Code"]),
+    ("um", ["Document Viewer"]),
+    ("x", ["Firefox"]),
+    ("fx", ["Firefox"]),
+    ("xf", []),
+])
+def test_a_looser_match_is_shown_if_there_is_no_better_one(query, found):
+    assert _found(query, _apps("Document Viewer", "Firefox", "Visual Studio Code")) == found
+
+
+def test_every_app_is_found_by_the_start_of_each_word_in_its_name():
+    names = ["Anki", "C++ Reference (old)", "LibreOffice Writer", "mpv Media Player", "NixOS Manual", "Přehrávač hudby", "RStudio", "XMLReader", "微信", "⚙️ Tune"]
+    words = {"Anki": ["Anki"], "C++ Reference (old)": ["C++ Reference (old)", "Reference (old)", "old)"], "LibreOffice Writer": ["LibreOffice Writer", "Office Writer", "Writer"],
+             "mpv Media Player": ["mpv Media Player", "Media Player", "Player"], "NixOS Manual": ["NixOS Manual", "Manual"], "Přehrávač hudby": ["Přehrávač hudby", "hudby"],
+             "RStudio": ["RStudio", "Studio"], "XMLReader": ["XMLReader", "Reader"], "微信": ["微信"], "⚙️ Tune": ["Tune"]}
+    for name in names:
+        for word in words[name]:
+            for length in range(1, len(word) + 1):
+                assert name in _found(word[:length].lower(), _apps(*names)), word[:length]
+
+
+def test_a_name_without_any_letters_is_in_the_list_of_all_apps():
+    assert _found("", _apps("…", "Files")) == ["…", "Files"]
 
 
 def test_a_match_further_in_front_wins_if_nothing_else_does():
@@ -167,10 +206,10 @@ def test_an_app_that_is_started_more_often_comes_first():
 
 
 def test_how_often_only_decides_between_equally_good_matches():
-    apps = _apps("Discord", "Micro", "Visual Studio Code", "Code", "Code Browser")
-    launches = {"discord": 100, "micro": 50, "code browser": 10, "visual studio code": 20}
+    apps = _apps("Decoder", "Visual Studio Code", "Code", "Code Browser")
+    launches = {"decoder": 100, "code browser": 10, "visual studio code": 20}
 
-    assert _found("co", apps, launches=launches) == ["Visual Studio Code", "Code Browser", "Code", "Discord", "Micro"]
+    assert _found("cod", apps, launches=launches) == ["Visual Studio Code", "Code Browser", "Code", "Decoder"]
     # Or there'd be no typing the way to it.
     assert _found("code", apps, launches=launches)[0] == "Code"
 
@@ -251,6 +290,39 @@ def test_filter_apps_ranks_term_matches_below_name_matches():
     # "Files" only matches "fold" through its Keywords= term, so the app
     # actually named Folderize comes first even though its match is looser.
     assert filter_apps("fold", apps, terms) == [folderize, files]
+
+
+@pytest.mark.parametrize("query, found", [
+    ("fi", ["Firefox"]),  # not Dolphin, a "File Manager", as long as there's a name with it
+    ("fil", ["Dolphin"]),
+    ("te", ["Dolphin", "Vim"]),  # "terminal", "Text Editor", not the "te" in Kate
+    ("kat", ["Kate"]),
+    ("brow", ["Firefox"]),  # b, r, o and w are in LibreOffice Writer, too
+    ("nager", ["Dolphin"]),
+    ("fmg", []),  # File ManaGer: anything is in there somewhere
+])
+def test_what_an_app_is_found_by_besides_its_name(query, found):
+    apps = dolphin, firefox, _kate, _writer, vim = _apps("Dolphin", "Firefox", "Kate", "LibreOffice Writer", "Vim")
+    terms = {dolphin: ("dolphin", "File Manager", "terminal"), firefox: ("firefox", "Web Browser"), vim: ("vim", "Text Editor")}
+
+    assert _found(query, apps, terms=terms) == found
+
+
+def test_a_name_counts_for_more_than_what_else_an_app_is_found_by():
+    apps = dolphin, krusader, _manual, _roman = _apps("Dolphin", "Krusader", "NixOS Manual", "Roman Numerals")
+    terms = {dolphin: ("File Manager",), krusader: ("Norton Commander",)}
+
+    # Without Krusader: next to these, a "man" somewhere in "Commander" is
+    # no reason to show it.
+    assert _found("man", apps, terms=terms) == ["NixOS Manual", "Roman Numerals", "Dolphin"]
+
+
+def test_where_in_its_terms_an_app_is_found_makes_no_difference():
+    # It isn't to be seen, so the order would look like no order at all.
+    apps = kate, micro, _vim = _apps("Kate", "Micro", "Vim")
+    terms = {app: ("Editor",) for app in apps} | {kate: ("Advanced Text Editor",), micro: ("Text Editor",)}
+
+    assert _found("editor", apps, terms=terms) == ["Kate", "Micro", "Vim"]
 
 
 def test_filter_apps_without_terms_matches_name_only():

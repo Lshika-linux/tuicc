@@ -131,7 +131,11 @@ On sway the window floats while it has its turn:
 
 How well the name matches comes first, how often the app was started second (`filter_apps()`). The other way round a much used app would be in the way of all the others: whoever writes a lot would get LibreOffice Writer for "ter", ahead of every terminal.
 
-For the number of launches to decide anything, many matches have to count as equally good. The fuzzy score is almost never the same twice, so there are only three kinds of match: a word of the name starts with the search, the search is inside of a word, its letters are only there in that order. The score is what's left to decide between apps started equally often. Two things come before the kinds: a name typed in full is always first, and apps found only by an extra search term (`GenericName=`, `Keywords=`) follow after all those found by name.
+For the number of launches to decide anything, many matches have to count as equally good. So there are only a few ways to find an app (`_WAYS`): the search is the start of a word or it's inside of one, and that in the name or in an extra search term (the program in `Exec=`, `GenericName=`, `Keywords=`). Within a way the launches decide, and how far in front of the name it is only between apps started equally often. A name typed in full is always first.
+
+**Only the best ways are shown.** Everything that fits somehow used to be in the list: on a machine with 34 apps "a" found 27 of them and "te" 23, ten of those by nothing one could see on the screen. Nobody can pick from that at a glance. So as long as the ways in the first group find something, the ones after it stay out: the middles of words in the terms, and for one or two letters, which are inside of nearly every name, the middles of words altogether. If only they find something, they are shown: "ox" finds Firefox. The last resort is a name that has the letters in that order ("vsc"). The terms don't get that one. There "cal" found a terminal, by its keyword "command-line".
+
+Measured with 69 well known apps, the average number found by the first one, two, three and four letters of a name: 47, 23, 7 and 3 before, 7, 2, 2 and 2 now. The app itself is as far in front as it was.
 
 **Plain counts**, as rofi, fuzzel and wofi keep them, in `~/.config/tuicc/launches.toml`. The user can read the file and understand the order, and take a line out of it. Weighing recent launches more would need dates, and nobody could tell from the file why an app is where it is.
 
