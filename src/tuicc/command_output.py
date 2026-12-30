@@ -19,7 +19,10 @@ def command_output(*command, timeout=5) -> str:
     with "?".
     """
     env = {**os.environ, "LC_ALL": "C.UTF-8", "LANGUAGE": ""}
-    result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=timeout, env=env)
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=timeout, env=env)
+    except FileNotFoundError:
+        raise FileNotFoundError(f"{command[0]} is not installed") from None
     if result.returncode != 0:
         said = result.stderr.strip().splitlines()
         raise RuntimeError(said[-1] if said else f"{command[0]} failed (exit code {result.returncode})")

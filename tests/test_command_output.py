@@ -22,7 +22,8 @@ def test_a_silent_failure_still_names_the_tool():
 
 
 def test_a_missing_tool_is_not_an_empty_answer():
-    with pytest.raises(FileNotFoundError):
+    # This text is on the screen, so it must not be "[Errno 2] No such file".
+    with pytest.raises(FileNotFoundError, match="^no-such-tool-here is not installed$"):
         command_output("no-such-tool-here")
 
 
