@@ -1,17 +1,9 @@
-"""CombinedStatus: the single object ctx.status/ActionContext.status
-actually is — routes each domain name to whichever underlying worker
-(status_worker.StatusWorker, the pull/poll worker, or
-push_worker.PushWorker, the event-driven one) actually owns it, so no
-module ever needs to know or care which mechanism a given domain uses.
-See push_worker.py's own module docstring for why tuicc has two worker
-classes instead of one — this facade is the seam that makes that an
-internal wiring decision (main.py's), invisible everywhere else.
+"""CombinedStatus: the object ctx.status that all modules use.
 
-Every method here just looks up the owning worker and forwards — this
-class owns no state of its own (no lock, no snapshots), matching how
-thin main.py's own dispatch code stays elsewhere in this codebase
-(render.py's draw_all/collect_nav_items, same "look it up, delegate,
-nothing clever" shape).
+Some domains are in the StatusWorker (polls) and some in the PushWorker
+(events), see push_worker.py. This class finds the worker for a domain and
+calls it. Thus a module does not need to know which worker a domain uses.
+The class has no state of its own.
 """
 
 
@@ -21,13 +13,8 @@ class CombinedStatus:
         push_names = push_worker.domain_names()
         overlap = pull_names & push_names
         if overlap:
-            # A domain registered with BOTH workers is a wiring bug in
-            # main.py, not a runtime condition to degrade gracefully
-            # from — silently letting one shadow the other would mean
-            # main.py's own domain list changed the app's behavior
-            # depending on dict iteration order, exactly the kind of
-            # silent-wrong-answer this codebase's no-silent-failure
-            # principle rules out.
+            # A domain in both workers is a mistake in app_setup.py. Raise
+            # an error, or only one of them would be used without a message.
             raise ValueError(f"domain(s) registered with both pull and push workers: {sorted(overlap)}")
 
         self._pull = pull_worker
@@ -36,31 +23,15 @@ class CombinedStatus:
         self._owner.update({name: push_worker for name in push_names})
 
     def _worker_for(self, domain_name):
-        # An unregistered domain name is a caller bug (every real call
-        # site passes a name main.py actually registered) — falling
-        # back to the pull worker here just reproduces whatever error
-        # StatusWorker's own direct-indexing get()/get_error() already
-        # raises for an unknown name, rather than masking it with a
-        # DIFFERENT failure mode depending on which worker happens to
-        # be "first".
+        # An unknown domain is a mistake of the caller. The StatusWorker
+        # raises a KeyError for it.
         return self._owner.get(domain_name, self._pull)
 
     def domain_names(self) -> set:
-        """Every domain name registered with EITHER underlying worker —
-        the combined view neither one has on its own. Exists so a
-        module backing a genuinely optional domain (weather.py's own
-        "weather" — only registered when [weather] is configured, see
-        app_setup.py) can check "is this even registered" before
-        calling get()/get_error() on it, instead of assuming an absent
-        domain safely returns None the way a registered-but-not-yet-
-        polled one does. Found live: it didn't — get()/get_error() on
-        an unregistered name hit StatusWorker's own direct dict
-        indexing (self._snapshots[domain_name]) and raised a bare
-        KeyError, crashing rwb.py's draw() on every single frame for
-        anyone running the packaged default config as-is (weather
-        commented out, exactly the documented fresh-install state) —
-        not a rare edge case, the literal default. modules/rwb.py is
-        the one real caller of this method today.
+        """The names of all domains in both workers.
+
+        Some domains are optional, such as "weather". Use this before get(),
+        because get() raises a KeyError for a domain that does not exist.
         """
         return set(self._owner.keys())
 

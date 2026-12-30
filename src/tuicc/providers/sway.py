@@ -1,4 +1,4 @@
-"""Sway provider — translates sway's IPC tree into tuicc's generic model."""
+"""Provider for sway: changes the sway tree into the model of tuicc."""
 
 import os
 import subprocess
@@ -14,21 +14,12 @@ from tuicc import tiled_tree, window_placement
 from tuicc.providers import ipc_events
 
 
-# The mark mark_self() applies to tuicc's own window, so parse_tree() can
-# filter it back out — otherwise tuicc would list itself as a window in
-# its own sidebar/preview.
+# The start of the mark on the window of tuicc. parse_tree() leaves out
+# windows with this mark.
 #
-# This is a PREFIX, not a fixed mark, because sway/i3 marks must be
-# globally unique across the whole tree — "each identifier can only be
-# set on a single window at a time" (sway(5)). A shared literal string
-# breaks the moment a second tuicc instance runs: its mark_self() call
-# would silently STEAL the mark away from the first instance (marks
-# move, they don't duplicate), so the first instance would immediately
-# stop filtering itself out. Suffixing with the process's own PID makes
-# each instance's mark genuinely unique, so multiple tuicc windows can
-# coexist without stealing each other's mark — and since filtering below
-# checks the prefix, not an exact match, every tuicc instance still
-# correctly excludes every OTHER tuicc window too, not just its own.
+# The pid comes after it, because a mark can be on only one window. If two
+# instances used the same mark, the second would take it from the first. All
+# instances look only for the start, so each one also leaves out the others.
 MARK_PREFIX = "_tuicc_self_"
 
 # The name of the workspace that holds what is in the scratchpad.
@@ -65,13 +56,13 @@ def _is_tuicc_self(leaf) -> bool:
 
 
 def _stale_self_marks(tree, is_descendant=is_descendant_of) -> list:
-    """(window_id, mark) pairs for every _tuicc_self_<pid> mark that
-    doesn't belong on its window. A legit mark's pid is the tuicc
-    process, which runs INSIDE the terminal that owns the window, so it
-    must be a live descendant of the window's own pid — not equal to
-    it. See CLAUDE/NOTES/known-limitations.md#mark-self-focus-race and
-    design-decisions.md#stale-self-mark-descendant-check. Pure apart
-    from is_descendant (injected so tests don't touch the real /proc).
+    """(window id, mark) for the marks of tuicc on windows that are not tuicc.
+
+    tuicc runs in a terminal, so the pid in the mark must be a descendant of
+    the process of the window. If it is not, the mark is incorrect. See
+    CLAUDE/NOTES/known-limitations.md#mark-self-focus-race and
+    design-decisions.md#stale-self-mark-descendant-check. Tests can give a
+    different is_descendant.
     """
     stale = []
 
@@ -81,7 +72,7 @@ def _stale_self_marks(tree, is_descendant=is_descendant_of) -> list:
                 try:
                     mark_pid = int(mark[len(MARK_PREFIX):])
                 except ValueError:
-                    continue  # not this format at all — not ours to touch
+                    continue  # a different format, so not a mark of tuicc
                 if node.pid is not None and not is_descendant(mark_pid, node.pid):
                     stale.append((str(node.id), mark))
         for child in node.nodes + node.floating_nodes:
@@ -92,12 +83,12 @@ def _stale_self_marks(tree, is_descendant=is_descendant_of) -> list:
 
 
 def _window_to_mark(tree, app_id: str, is_descendant=is_descendant_of):
-    """The window with this app_id that this very process runs in. By
-    the app_id alone, two tuiccs at once would mark each other's window.
+    """The window with this app_id that contains this instance, or None.
 
-    None if no process tells, inside tmux for example. A window another
-    tuicc has marked is never the one, because some terminals run all
-    their windows in one process.
+    The app_id is not sufficient, because two instances have the same one.
+    If the processes do not show it (for example in tmux), the result is
+    None. A window with the mark of a different instance is never the
+    result, because some terminals have one process for all windows.
     """
     return next(
         (
@@ -110,25 +101,23 @@ def _window_to_mark(tree, app_id: str, is_descendant=is_descendant_of):
 
 
 def _own_window(tree):
-    """The window with THIS process's own exact mark, None if there is
-    none (mark_self() hasn't run or found anything yet). Not
-    _is_tuicc_self()'s broader prefix check: this must never find
-    another tuicc's window."""
+    """The window of this instance, or None if it has no mark. This compares
+    the full mark, so it does not find other instances.
+    """
     mark = f"{MARK_PREFIX}{os.getpid()}"
     return next((node for node in tree if mark in node.marks), None)
 
 
 def _self_focused(tree) -> bool | None:
-    """Whether tuicc's own window has the focus, None if it isn't in the
-    tree. Provider.self_focused() is the thin IPC-issuing wrapper around
-    it, same shape as i3.py's own."""
+    """True if the window of tuicc has the focus, None if it is not in the
+    tree. See Provider.self_focused().
+    """
     own = _own_window(tree)
     return own.focused if own is not None else None
 
 
 def _self_region_id(tree) -> str | None:
-    """The workspace tuicc's own window is on, None while it's in the
-    scratchpad."""
+    """The workspace of the window of tuicc, or None in the scratchpad."""
     own = _own_window(tree)
     workspace = own.workspace() if own is not None else None
     return str(workspace.num) if workspace is not None and workspace.name != SCRATCHPAD else None
@@ -187,8 +176,8 @@ def parse_tree(tree) -> WMState:
 class SwayProvider(Provider):
     def __init__(self, conn=None):
         self.conn = conn or Connection()
-        # Set by mark_self(): only a criteria-based mark is known to sit
-        # on tuicc's own window, see can_hide_self().
+        # mark_self() sets this. Only a mark by app_id is always on the
+        # window of tuicc, see can_hide_self().
         self._marked_by_app_id = False
 
     def focus_region(self, region_id: str) -> None:
@@ -213,12 +202,9 @@ class SwayProvider(Provider):
             criteria = f"con_id={own.id}" if own is not None else f'app_id="{app_id}"'
             self.conn.command(f"[{criteria}] mark --add {mark}")
             return
-        # KNOWN LIMITATION (fallback only, when no self_app_id is
-        # configured): assumes tuicc's own window is whichever one is
-        # currently focused at call time — see
-        # CLAUDE/NOTES/known-limitations.md#mark-self-focus-race for the
-        # concrete failure mode and why setting self_app_id sidesteps it
-        # entirely (see defaults/config.toml's own comment on it).
+        # No self_app_id in the config: mark the focused window. It can be a
+        # different window, see
+        # CLAUDE/NOTES/known-limitations.md#mark-self-focus-race.
         self.conn.command(f"mark --add {mark}")
 
     def cleanup_stale_self_marks(self) -> None:
@@ -286,11 +272,8 @@ class SwayProvider(Provider):
         return tiled_tree.move_window_to_group(self.conn, window_id, container_id)
 
     def copy_to_clipboard(self, text: str) -> bool:
-        """wl-copy — the standard Wayland clipboard CLI (wl-clipboard),
-        not a sway-specific tool, but sway is always Wayland so this is
-        the right choice for this provider. Missing binary/any
-        subprocess failure both just return False — see Provider's own
-        docstring for why this degrades rather than raising.
+        """Copy text with wl-copy and return True if this worked. If wl-copy is
+        not installed or fails, the result is False.
         """
         try:
             subprocess.run(["wl-copy"], input=text.encode(), check=True)

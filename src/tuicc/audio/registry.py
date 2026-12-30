@@ -1,6 +1,4 @@
-"""Registry mapping backend names (from config) to backend classes —
-same pattern as connectivity/registry.py.
-"""
+"""The audio backends by their name in the config."""
 
 from tuicc.audio.base import AudioBackend
 from tuicc.audio.wpctl import WpctlBackend

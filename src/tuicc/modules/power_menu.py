@@ -1,15 +1,5 @@
-"""Power menu module: a vertical list of lock/logout/reboot/shutdown-style
-actions (one per row).
-
-Reads from its own [power_menu] config section, not [quick_actions] —
-quick_actions.py is a separate, generic module left unused in the
-current layout, reserved for whatever it becomes later. This module
-owns its own data source on purpose, so the two don't end up coupled
-just because they happen to look similar today.
-
----
-IMPORTANT: Each module owns both how it draws itself and where its own focusable
-items are — the core never guesses a module's internal layout.
+"""Module "Power": one row for each action, such as lock, logout and shutdown.
+The actions come from [power_menu] in the config.
 """
 
 import curses
@@ -95,14 +85,7 @@ def handle(ctx, item, cfg):
     action_index = int(item.id.split(":")[1])
     action = cfg.power_menu_actions[action_index]
     if action["confirm"]:
-        # A copy, not the config dict itself — "module" tags which
-        # module's draw() should show this, config.power_menu_actions
-        # is shared, shouldn't be mutated by a single confirm.
-        # dismiss_after_confirm=True, always: these are all destructive/
-        # session-ending actions (shutdown/reboot/logout) or lock —
-        # tuicc dismisses once confirmed either way; this no longer
-        # means the process exits, only that it hides (see VISION.md's
-        # lifecycle model — logout/reboot/shutdown end the session/
-        # machine regardless of whether tuicc raced to exit itself).
+        # A copy, because the config must not change. "module" tells which
+        # module shows the question. tuicc always hides after these actions.
         return False, {**action, "module": "power_menu", "dismiss_after_confirm": True}
     return run_menu_command(ctx, action), None

@@ -1,18 +1,11 @@
-"""System monitor module (CLAUDE/VISION.md's R6): a scrollable per-window
-CPU/RAM list on top (fixed VISIBLE_SLOTS window, same windowed_list.py
-mechanic media.py's sections use), a compact multi-column system-stats
-block in the middle (CPU/RAM/disk/load/temp/hottest-sensor/throttle/
-swap, columns side by side since the row budget can't fit one value per
-line), and a one-line diagnostics summary at the bottom (failed units +
-OOM + deduped general errors; hover shows the full breakdown via
-preview.py).
+"""System monitor module: a list of windows with their CPU and RAM, a grid of
+system values, and one row for problems.
 
-Window rows use the same two-level browsing/expanded row model as
-winrestore.py (CLOSE/KILL/NICE), and NICE opens its own inline numeric
-input like winrestore.py's rename field. See
-CLAUDE/NOTES/design-decisions.md#sysmon-module-design for the full
-reasoning, NICE's write-range restriction, and how CLOSE/KILL reuse
-existing pieces rather than adding new ones.
+Enter on a window expands its row with CLOSE, KILL and NICE. NICE opens a
+field for a number. If the problems row is selected, the preview shows the
+details.
+
+See CLAUDE/NOTES/design-decisions.md#sysmon-module-design.
 """
 
 import curses
@@ -28,8 +21,8 @@ from tuicc.windowed_list import VISIBLE_SLOTS, header_with_count, section_nav_in
 
 WINDOW_ACTIONS = ["close", "kill", "nice"]
 
-_expanded_window_id = None  # str | None — which window's CLOSE/KILL/NICE actions are showing, if any
-_nice_target = None         # {"window_id", "pid", "current"} | None — set while NICE's own input is open
+_expanded_window_id = None  # str | None: the window whose actions are open
+_nice_target = None  # {"window_id", "pid", "current"} | None, set while the NICE field is open
 _nice_input = ""
 
 
@@ -40,13 +33,10 @@ def is_expanded() -> bool:
 
 
 def collapse() -> str | None:
-    """Mirrors winrestore.py's collapse() exactly — returns the window_id
-    that WAS expanded (None if none was) so the caller can reselect
-    "sysmon:<window_id>:row" directly; nav_items() stops reporting the
-    just-selected action id the instant this collapses, which would
-    otherwise trip main.py's stale-selection recovery into jumping to
-    the sidebar (see winrestore.py's own collapse() docstring for the
-    full live-found reasoning).
+    """Close the open row and return its window id, or None if no row is open.
+
+    The caller then selects "sysmon:<window_id>:row", see collapse() in
+    media.py.
     """
     global _expanded_window_id
     window_id = _expanded_window_id
@@ -55,10 +45,7 @@ def collapse() -> str | None:
 
 
 def _reconcile_expanded_state(windows: list) -> None:
-    """Clears _expanded_window_id if that window has closed/vanished
-    from the current snapshot — same reasoning media.py's own
-    _reconcile_expanded_state gives for players that quit.
-    """
+    """Close the open row if its window does not exist now."""
     global _expanded_window_id
     if _expanded_window_id is None:
         return
@@ -79,10 +66,8 @@ def start_nice_edit(window_id: str, pid: int, current: int | None) -> None:
 
 
 def handle_nice_key(key: int) -> bool:
-    """Same still_claiming shape as winrestore.py's handle_naming_key —
-    False only on Escape. Accepts digits only (see this module's own
-    docstring for why NICE is positive-only 0..19, no sign character
-    needed at all as a result).
+    """Process one key of the NICE field. Return False on Esc. Only digits are
+    possible, because the range is 0 to 19.
     """
     global _nice_target, _nice_input
     if key == 27:  # Escape
@@ -98,12 +83,12 @@ def handle_nice_key(key: int) -> bool:
 
 
 def apply_nice_edit() -> tuple[str, int] | None:
-    """(window_id, applied_value) on success. Applies immediately, no
-    confirm dialog on top (NICE is safe enough not to need one, unlike
-    KILL). None (edit stays open) when the typed value is empty,
-    unparseable, or outside 0..19. A real failure closes the edit and
-    raises OSError, for main.py to show: a normal user can only raise
-    the value, and the process may be gone by now.
+    """Set the new NICE value and return (window_id, value).
+
+    If the text is not a number from 0 to 19, return None, and the field
+    stays open. If the system refuses the change, close the field and raise
+    an OSError, which main.py shows. A normal user can only increase the
+    value.
     """
     global _nice_target, _nice_input
     if _nice_target is None:
@@ -125,10 +110,8 @@ def apply_nice_edit() -> tuple[str, int] | None:
 # ---------- selection / windowing ----------
 
 def _selected_window_index(windows: list, selected_id: str | None, expanded_window_id: str | None) -> int | None:
-    """Mirrors media.py's _selected_player_index — checks
-    expanded_window_id FIRST (an expanded row's own action ids still
-    embed the same window_id, but checking the expansion directly is
-    more direct than reparsing one of the three action-id shapes).
+    """The index of the selected window, or None. An expanded window comes
+    first.
     """
     target = expanded_window_id
     if target is None and selected_id and selected_id.startswith("sysmon:") and selected_id.endswith(":row"):
@@ -142,16 +125,11 @@ def _selected_window_index(windows: list, selected_id: str | None, expanded_wind
 
 
 def visible_window_ids(windows: list, selected_id: str | None, visible_slots: int = VISIBLE_SLOTS) -> set:
-    """Which window_ids fall within the CURRENT VISIBLE_SLOTS scroll
-    window — main.py calls this, main-thread, right after building this
-    frame's flattened window list and BEFORE handing pids off to the
-    background "windows" Domain, to decide which windows are worth an
-    on-demand Provider.resolve_pid() call at all (i3 has no native pid
-    on its own IPC tree — see providers/base.py's resolve_pid()
-    docstring, and procmon.py's own module docstring for why this has
-    to stay main-thread-only). Not resolving every window's pid on
-    every frame regardless of visibility matters because resolve_pid()
-    is a real, possibly-slow on-demand X11 lookup on i3.
+    """The ids of the windows that are visible in the list.
+
+    main.py asks for the pid of only these windows, before the background
+    thread reads their values. On i3, resolve_pid() is an X11 call and can
+    be slow. See procmon.py for why it runs in the main thread.
     """
     selected_index = _selected_window_index(windows, selected_id, _expanded_window_id)
     start = window_start(len(windows), selected_index, visible_slots)
@@ -159,23 +137,16 @@ def visible_window_ids(windows: list, selected_id: str | None, visible_slots: in
 
 
 def _resource_drain_key(cpu_percent: float | None, rss_kb: int | None):
-    """CPU% primary (the live, right-now-draining signal), RSS as a
-    tiebreak — same convention top/htop's own default CPU-sort uses.
-    An unknown value sorts LAST within its tier, not first: "unknown"
-    isn't "draining a lot", it's "we don't know yet" — same None-vs-0
-    discipline as everywhere else in this codebase.
-    """
+    """Sort by CPU, then by memory. Unknown values come last."""
     return (cpu_percent is None, -(cpu_percent or 0), rss_kb is None, -(rss_kb or 0))
 
 
 def sort_windows_by_drain(windows: list, known_stats: list | None = None) -> list:
-    """Most resource-intensive window first. `windows` items normally
-    carry their own .cpu_percent/.rss_kb (procmon.WindowStat) unless
-    `known_stats` is given (matched by .window_id) — main.py needs that
-    form since its own per-frame window list has no cpu/rss until the
-    background "windows" Domain's next poll runs, so it sorts by the
-    most recently known sample instead, keeping visible_window_ids()
-    in the same order draw()/nav_items() show.
+    """Sort the windows, with the highest CPU use first.
+
+    Usually the windows contain their values. The list of main.py does not,
+    so it gives `known_stats`, the last known values. Then
+    visible_window_ids() uses the same sequence as the screen.
     """
     lookup = {s.window_id: s for s in known_stats} if known_stats is not None else None
 
@@ -199,9 +170,8 @@ def _pid_for_window(ctx, window_id: str) -> int | None:
 
 
 def _current_nice(pid: int) -> int | None:
-    """None if this process can't read the target's priority at all
-    (already exited, or a permission boundary) — NICE's own input
-    still opens either way, just without a "current: N" hint.
+    """The current NICE value, or None if it cannot be read. The field then
+    opens without it.
     """
     try:
         return os.getpriority(os.PRIO_PROCESS, pid)
@@ -210,13 +180,10 @@ def _current_nice(pid: int) -> int | None:
 
 
 def _friendly_app_name(app_id: str | None) -> str:
-    """The app's own display name ("Firefox"), not the raw app_id
-    ("firefox") or the window title. See
-    CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid for why, and how
-    it's resolved via launcher.py's scan_desktop_apps() cache rather
-    than a hardcoded table. Falls back to the raw app_id when no
-    .desktop entry matches — a window from an app with no .desktop file
-    (a dev build, a custom script) is a real, expected case.
+    """The name of the app ("Firefox") for an app_id ("firefox").
+
+    It comes from the .desktop files. If there is none, the result is the
+    app_id. See CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid.
     """
     if not app_id:
         return "?"
@@ -228,18 +195,15 @@ def _friendly_app_name(app_id: str | None) -> str:
 
 
 def _format_window_label(win_stat, available_w: int) -> str:
-    """"[13% 24M] Visual Studio Code…" — the CPU/RAM readout always
-    shows in full; the friendly app name (see _friendly_app_name) gets
-    whatever width is left over, truncated with a trailing "…". See
-    CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid for why the
-    numbers take priority over the name.
+    """The text of a window row: "[13% 24M] Visual Studio Code…".
+
+    The numbers are always complete. The name gets the space that remains.
+    See CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid.
     """
     cpu_str = f"{win_stat.cpu_percent:.0f}%" if win_stat.cpu_percent is not None else "?%"
     ram_str = f"{win_stat.rss_kb / 1024:.0f}M" if win_stat.rss_kb is not None else "?M"
     stats_str = f"[{cpu_str} {ram_str}]"
-    # app_id-derived, typically ASCII in practice, but not guaranteed —
-    # a misbehaving app can set anything, so this stays width-aware
-    # rather than assuming.
+    # An app can set any app_id, so its width is measured in columns.
     name = _friendly_app_name(win_stat.app_id)
 
     name_w = max(available_w - len(stats_str) - 1, 0)  # -1 for the space between stats and name
@@ -251,20 +215,18 @@ def _format_window_label(win_stat, available_w: int) -> str:
 
 # ---------- middle "compact stats" section ----------
 
-# Fixed width per grid cell ("LABEL value", left-justified/truncated to
-# this) — see CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid for
-# why a real fixed-column table reads better than a loose run-on line.
+# The width of one cell of the grid, see
+# CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid.
 GRID_COL_WIDTH = 18
 
 
 def _grid_row(cells: list[tuple[str, list[tuple[str, str]]]]) -> list[tuple[str, str]]:
-    """Joins (label, value_segments) pairs into one row of (text, role)
-    segments — role in {"label", "value", "urgent"}, resolved to a
-    theme color by draw() (stays pure/curses-free). value_segments lets
-    one value carry a differently-colored suffix (HOT's THROTTLED
-    marker). Every cell except the last is padded/truncated to
-    GRID_COL_WIDTH; the last keeps its natural length — see
-    CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid for why.
+    """Make one row of the grid from (label, value_segments): a list of (text,
+    role).
+
+    The role is "label", "value", "warning" or "urgent", and draw() selects
+    the color. A value can have more than one segment. All cells except the
+    last have the width GRID_COL_WIDTH.
     """
     segments: list[tuple[str, str]] = []
     for i, (label, value_segments) in enumerate(cells):
@@ -283,25 +245,21 @@ def _grid_row(cells: list[tuple[str, list[tuple[str, str]]]]) -> list[tuple[str,
                     remaining -= len(piece)
                 cell = trimmed
             elif cell_len < GRID_COL_WIDTH:
-                # Padding's own color is irrelevant (it's blank), but
-                # needs SOME role to satisfy the (text, role) shape.
+                # Spaces have no visible color, but each segment needs a
+                # role.
                 cell = cell + [(" " * (GRID_COL_WIDTH - cell_len), "value")]
         segments.extend(cell)
-    # Trailing all-blank segments (the padding on a cell that turned
-    # out to be last after all, e.g. a single-cell row) don't need to
-    # be drawn — same "rstrip()" idea the old string-based version used.
+    # Remove empty segments at the end of the row.
     while segments and not segments[-1][0].strip():
         segments.pop()
     return segments
 
 
 def _severity_role(value: float | None, warning: float, urgent: float) -> str:
-    """"value" (normal), "warning" (degraded, theme.warning), or
-    "urgent" (bad, theme.urgent) — a value at/above `urgent` wins over
-    `warning` even if it also clears that lower bar. None (a poll that
-    hasn't completed, or a real error) is always "value" — unknown
-    isn't "bad", it's just unknown, same None-vs-0 discipline as
-    everywhere else in this module.
+    """The role for a value: "value", "warning" or "urgent".
+
+    "urgent" is examined first. If the value is None (not known), the role
+    is "value".
     """
     if value is None:
         return "value"
@@ -322,12 +280,10 @@ def _temp_text(value: float | None) -> str:
 
 def _compute_metric_cell(metric: str, sysinfo_data: dict | None, sensors_data: dict | None,
                           block: dict) -> tuple[str, list[tuple[str, str]]]:
-    """(label, value_segments) for ONE configured [[sysmon.block]]
-    entry — turns a metric name into display text + severity role (see
-    _severity_role). `block` carries warning/urgent thresholds; None
-    for either means never threshold-colored (load/swap's default, see
-    DEFAULT_SYSMON_BLOCKS). An unknown value shows "?", not a
-    misleading 0.
+    """Make (label, value_segments) for one [[sysmon.block]] entry.
+
+    `block` contains the limits. If a limit is None, it does not apply. An
+    unknown value is "?", not 0.
     """
     label = block.get("label") or metric.upper()
     warning, urgent = block.get("warning"), block.get("urgent")
@@ -344,11 +300,10 @@ def _compute_metric_cell(metric: str, sysinfo_data: dict | None, sensors_data: d
         ram = sysinfo_data.get("ram") if sysinfo_data else None
         if not ram:
             return label, [("?/? GiB", "value")]
-        gib = 1024 * 1024  # ram's own values are in kB (see sysinfo.get_ram_info)
-        # RAM/DISK show used/available amounts, not a bare percent — see
-        # CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid. The color
-        # still follows the real usage percent even though the
-        # displayed text doesn't show one.
+        gib = 1024 * 1024  # RAM is in kB
+        # RAM and DISK show amounts, but the color comes from the
+        # percentage. See
+        # CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid.
         text = f"{ram['used_kb'] / gib:.1f}/{ram['available_kb'] / gib:.1f} GiB"
         return label, [(text, _role(ram["percent"]))]
 
@@ -356,21 +311,18 @@ def _compute_metric_cell(metric: str, sysinfo_data: dict | None, sensors_data: d
         disk = sysinfo_data.get("disk") if sysinfo_data else None
         if not disk or disk.get("used") is None or disk.get("free") is None:
             return label, [("?/? GB", "value")]
-        # GB (decimal, /1e9) matching how disk capacity is
-        # conventionally reported everywhere else (drive packaging,
-        # `df`'s own default) — GiB is RAM's own convention, not this.
+        # GB (1e9), because disk sizes usually use it. RAM uses GiB.
         text = f"{disk['used'] / 1e9:.0f}/{disk['free'] / 1e9:.0f} GB"
         return label, [(text, _role(disk.get("percent")))]
 
     if metric == "load":
         load = sysinfo_data.get("load_average") if sysinfo_data else None
         text = f"{load[0]:.1f}/{load[1]:.1f}/{load[2]:.1f}" if load else "?/?/?"
-        return label, [(text, "value")]  # never threshold-colored — see module docstring
+        return label, [(text, "value")]  # no limits, so no color
 
     if metric == "cputemp":
-        # "CPUTEMP", not just "TEMP" — see
-        # CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid for why,
-        # against the HOT block often sitting right below it.
+        # "CPUTEMP" and not "TEMP", because HOT also shows a temperature.
+        # See CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid.
         entry = sensors_data.get("cpu_temp") if sensors_data else None
         value = entry[0] if entry else None
         return label, [(_temp_text(value), _role(value))]
@@ -384,11 +336,8 @@ def _compute_metric_cell(metric: str, sysinfo_data: dict | None, sensors_data: d
         else:
             text, role = "?°C", "value"
         segments = [(text, role)]
-        # THROTTLED is a CPU-thermal flag (core_throttle_count deltas,
-        # see sysinfo.py) — rides along on HOT's own cell specifically,
-        # its own urgent-colored segment. See
-        # CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid for why
-        # that placement matters (column-width clipping risk).
+        # THROTTLED is in the HOT cell, see
+        # CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid.
         if sysinfo_data and sysinfo_data.get("throttled_recently"):
             segments.append((" THROTTLED", "urgent"))
         return label, segments
@@ -398,24 +347,19 @@ def _compute_metric_cell(metric: str, sysinfo_data: dict | None, sensors_data: d
         swap_out = sysinfo_data.get("swap_out_kb_s") if sysinfo_data else None
         text = (f"{swap_in:.0f}↓/{swap_out:.0f}↑ KB/s"
                 if swap_in is not None and swap_out is not None else "?/? KB/s")
-        return label, [(text, "value")]  # never threshold-colored — see module docstring
+        return label, [(text, "value")]  # no limits, so no color
 
-    # config.py's own _build_sysmon_blocks already validates `metric`
-    # against SYSMON_METRICS at load time — reaching here would mean
-    # that validation and this dispatch drifted out of sync, a real
-    # programming error, not a user-facing config mistake.
+    # config.py examines all metric names. If this line is reached,
+    # SYSMON_METRICS and this function do not agree.
     raise ValueError(f"No renderer for sysmon metric {metric!r}")
 
 
 def _format_stats_grid(sysinfo_data: dict | None, sensors_data: dict | None,
                         blocks: list[dict]) -> list[list[tuple[str, str]]]:
-    """The System module's compact stats block — one column per
-    distinct `block["column"]`, one row per block within it, in
-    `block["row"]` order (a sort key, not a literal shared index).
-    `blocks` is ctx.config.sysmon_blocks — see CLAUDE/VISION.md's R6
-    section for why layout/thresholds are config-driven. Rendered
-    row-by-row via _grid_row; a disabled block is skipped, not an
-    empty cell.
+    """Make the rows of the grid from the [[sysmon.block]] entries.
+
+    Each `column` value is one column. `row` gives the sequence in the
+    column. A disabled block is left out and leaves no empty cell.
     """
     enabled_blocks = [b for b in blocks if b.get("enabled", True)]
     columns: dict[int, list[tuple[str, list[tuple[str, str]]]]] = {}
@@ -433,10 +377,8 @@ def _format_stats_grid(sysinfo_data: dict | None, sensors_data: dict | None,
 # ---------- bottom diagnostics line ----------
 
 def _diagnostics_has_issues(diag: dict | None) -> bool:
-    """Shared by draw()'s own status dot and nav_items()'s
-    NavItem.preview_urgent — one definition of "this is actually a
-    problem" (real issues, not "all clear" and not "couldn't check")
-    so the two can never silently disagree with each other.
+    """True if there is a problem. draw() and nav_items() both use this for the
+    color. "Not known" is not a problem.
     """
     return diag is not None and diag["summary"] not in ("All clear", "Diagnostics unavailable")
 
@@ -448,12 +390,8 @@ def _diagnostics_summary_text(diag: dict | None) -> str:
 
 
 def _diagnostics_preview_text(diag: dict | None, theme) -> list[tuple[str, int]] | None:
-    """The hover-preview breakdown shown in preview.py when the
-    diagnostics summary row is selected (see NavItem.preview_text's own
-    docstring for the mechanism this reuses, unchanged, from every
-    other module's hover-preview). None only when the poll hasn't
-    completed at all yet — draw()'s own summary text already covers
-    that case ("checking...").
+    """The details that the preview shows for the problems row, or None if
+    there are no data yet.
     """
     if diag is None:
         return None
@@ -475,7 +413,7 @@ def _diagnostics_preview_text(diag: dict | None, theme) -> list[tuple[str, int]]
     return lines
 
 
-# ---------- row building (shared by draw()/nav_items(), see media.py's own reasoning) ----------
+# ---------- rows, for draw() and nav_items() ----------
 
 def _build_rows(ctx, box_h):
     windows = ctx.status.get("windows") if ctx.status is not None else None
@@ -548,14 +486,8 @@ def draw(stdscr, box, ctx, module_name):
             pass
 
         elif kind == "stats_line":
-            # payload is a list of (text, role) segments from
-            # _format_stats_grid — role in {"label","value","urgent"} —
-            # drawn one after another so metric labels read in accent
-            # color and values in plain text (see
-            # CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid).
-            # Clipped to inner_w across the whole row, not per-segment,
-            # so a long last segment (HOT's own describe_sensor label)
-            # still degrades the same way a plain string would have.
+            # A grid row is a list of (text, role). Each segment has its own
+            # color. The row is cut at the end of the box.
             col_x = x + 2
             remaining = max(inner_w, 0)
             role_colors = {
@@ -568,12 +500,8 @@ def draw(stdscr, box, ctx, module_name):
                 for text, role in payload:
                     if remaining <= 0:
                         break
-                    # Most segments here are internally-formatted ASCII
-                    # numbers, but HOT's own describe_sensor() label is
-                    # real hardware-reported text (lm-sensors) — always
-                    # ASCII in practice, but not a guarantee worth
-                    # baking in when the width-safe version costs
-                    # nothing extra.
+                    # The name of a sensor comes from the hardware, so it
+                    # can contain any character.
                     clipped = wc_truncate(text, remaining)
                     stdscr.addstr(row, col_x, clipped, role_colors.get(role, theme.get("text", 0)))
                     clipped_w = display_width(clipped)
@@ -583,10 +511,8 @@ def draw(stdscr, box, ctx, module_name):
                 pass
 
         elif kind == "diagnostics":
-            # Same "●/○ dot signals status, independent of selection;
-            # text color signals selection" split control.py's own
-            # toggle rows already use — a plain text line didn't read
-            # as a status the way every other module's dot-led rows do.
+            # The dot shows the state, the color of the text shows the
+            # selection.
             diag = payload
             has_issues = _diagnostics_has_issues(diag)
             is_row_selected = "sysmon:diagnostics" == ctx.selected_id
@@ -601,13 +527,7 @@ def draw(stdscr, box, ctx, module_name):
             text_color = theme.get("selected", 0) if is_row_selected else theme.get("text", 0)
             attr = curses.A_BOLD if is_row_selected else 0
             summary = _diagnostics_summary_text(diag)
-            # Discoverability for handle_diagnostics()'s copy action used
-            # to be an inline "(Enter = copy to clipboard)" appended
-            # right here — moved to its own boxed preview_footer (see
-            # nav_items()'s diagnostics NavItem below and NavItem.
-            # preview_footer's own docstring) for the same "controls
-            # visually stand apart from information" reasoning
-            # connectivity.py's own hints were moved there for.
+            # The key for "copy" is in the preview_footer, see nav_items().
             rest = wc_truncate(f" {summary}", max(inner_w - 1, 0))
             try:
                 stdscr.addstr(row, x + 2, dot, dot_color)
@@ -699,24 +619,17 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
                 target_kind="sysmon_diagnostics",
                 preview_text=_diagnostics_preview_text(diag, theme),
                 preview_urgent=has_issues,
-                # Discoverability for handle_diagnostics()'s copy action
-                # — a separate boxed preview_footer (see NavItem.
-                # preview_footer's own docstring, same pattern
-                # connectivity.py's interaction hints use), not mixed
-                # into preview_text itself: item.preview_text is what
-                # handle_diagnostics() actually copies to the clipboard
-                # verbatim, so the hint line living anywhere in THAT
-                # list would get copied right along with the real
-                # diagnostics breakdown. Only when there's something
-                # worth copying (has_issues) — "All clear" needs no hint.
+                # The hint for "copy" is in the footer, not in preview_text,
+                # because handle_diagnostics() copies the full preview_text.
+                # It shows only if there is a problem.
                 preview_footer=(
                     [(f"[{key_label(ctx.config.keybinds['confirm'])}] Copy to clipboard", theme.get("urgent", 0))]
                     if has_issues else None
                 ),
             ))
 
-    # peek items for the scrollable window section, same mechanism
-    # media.py's own nav_items() uses for Now Playing/Output.
+    # The hidden items before and after the visible rows, see nav_items() in
+    # media.py.
     selected_index = _selected_window_index(windows, ctx.selected_id, _expanded_window_id)
     before_i, after_i = section_nav_indices(len(windows), selected_index,
                                              visible_slots=ctx.config.sysmon_visible_slots)
@@ -739,9 +652,8 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
 
 
 def handle_row(ctx, item, cfg):
-    """Enter on a browsing-level window row expands it — mirrors
-    winrestore.py's handle_row exactly, including the reselect_item_id
-    fix-up (see ActionContext's own docstring).
+    """Enter on a window expands its row and selects the first action, see
+    handle_row() in media.py.
     """
     global _expanded_window_id
     _expanded_window_id = item.focus_target  # window_id
@@ -782,25 +694,10 @@ def handle_action(ctx, item, cfg):
 
 
 def handle_diagnostics(ctx, item, cfg):
-    """Enter on the diagnostics summary row copies its own hover-preview
-    breakdown (item.preview_text — the exact same lines shown in
-    preview.py, not a re-fetch of raw diagnostics data) to the system
-    clipboard, so a real journal/kernel error dump can be pasted into a
-    search engine or bug report instead of only ever being readable
-    inside tuicc's own narrow preview box. No confirm dialog, no
-    dismiss — same "state action, stays visible" category as a toggle
-    (VISION.md section 2), not a focus/power action.
+    """Copy the text of the preview to the clipboard.
 
-    item.preview_text is None only when nothing's selected here at all
-    (shouldn't happen — this handler only runs because the row WAS
-    selected — but checked anyway rather than assumed, matching this
-    codebase's own no-silent-failure discipline: a bug in that
-    assumption should be a silent no-op, not a crash).
-
-    Provider.copy_to_clipboard()'s own success/failure now surfaces as a
-    real toast (ctx.toast_message/toast_urgent — see ActionContext's own
-    docstring) instead of being silently swallowed — closes the gap this
-    docstring used to flag as accepted-but-open.
+    The user can then paste the error into a search or a bug report. A
+    message shows if this worked. If there is no text, do nothing.
     """
     if item.preview_text is None:
         return False, None

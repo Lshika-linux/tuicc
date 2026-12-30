@@ -1,18 +1,10 @@
-"""bluez_agent.py — the D-Bus "Agent" tuicc registers with bluez so
-that pairing a new device (driven by bluez.py's connect(), which calls
-Device1.Pair() first for an unpaired device) can prompt the user
-interactively instead of failing. Structurally mirrors iwd_agent.py —
-see that module's docstring and agent_mailbox.py's own module
-docstring for the shared cross-thread handoff design and why the
-dispatch loop never blocks waiting for an answer. bluez.py's
-PAIR_TIMEOUT_SECONDS is the other half of the same round-trip this
-file drives.
+"""The agent for bluez: receives the questions about pairing.
 
-Registered capability is "KeyboardDisplay" (bluez's own default for
-an empty string) — the maximally-compatible choice for a curses TUI,
-which can both display text and accept typed input, so every method
-bluez might call stays reachable regardless of which one the pairing
-negotiation on the remote device's side picks.
+connect() in bluez.py calls Pair() for a new device, and bluez then calls
+this agent. The user answers in the main thread, see agent_mailbox.py.
+
+The capability is "KeyboardDisplay", because tuicc can show text and read
+keys. bluez can then use all pairing methods.
 """
 
 import time
@@ -37,10 +29,8 @@ SAME_ATTEMPT_SECONDS = 60
 REJECTED_ERROR = "org.bluez.Error.Rejected"
 UNKNOWN_METHOD_ERROR = "org.freedesktop.DBus.Error.UnknownMethod"
 
-# kind values: "confirm" (RequestConfirmation, has a passkey to show
-# for the user to compare against the device's own display) or
-# "authorize" ("Just Works" pairing, RequestAuthorization, nothing to
-# compare — plain accept/reject).
+# "confirm": the user compares the number with the one on the device.
+# "authorize": there is no number, the user only accepts or rejects.
 CONFIRM = "confirm"
 AUTHORIZE = "authorize"
 
@@ -50,26 +40,20 @@ class PairingRequest:
     kind: str
     device_path: str
     device_name: str
-    device_id: str  # the device's Address (MAC) — same identity bluez.py's own BluetoothDevice.id and
-    # request_action()'s own pending_key use, needed so main.py's "waiting for the real pair/connect
-    # result" state can check StatusWorker.is_pending()/get_action_error_for() against the right key
+    device_id: str  # the address, the same as BluetoothDevice.id
     passkey: int | None  # only set for kind == CONFIRM
-    _msg: object  # the raw jeepney Message this request answers — internal, agent-only
+    _msg: object  # the D-Bus message that gets the answer
 
 
 def build_reply_for(member, request, answer):
-    """Pure logic, same split as iwd_agent.py's build_reply_for — kept
-    separate from the live dispatch loop so it's fixture-testable with
-    no D-Bus connection.
-    """
+    """The answer for a D-Bus call, see build_reply_for() in iwd_agent.py."""
     if member in ("RequestConfirmation", "RequestAuthorization"):
         if answer:
             return "return", None, ()
         return "error", REJECTED_ERROR, ()
     if member in ("RequestPasskey", "DisplayPasskey", "RequestPinCode", "DisplayPinCode"):
-        # Legacy/rare device-capability combinations, out of MVP scope
-        # (VISION.md's R4 section) — a real, honest D-Bus error, not
-        # silence.
+        # These methods are for old or rare devices. tuicc does not support
+        # them and replies with an error.
         return "error", REJECTED_ERROR, ()
     if member == "AuthorizeService":
         # A device that isn't trusted wants to connect by itself. See
@@ -123,10 +107,8 @@ class BluezAgent(DBusAgentBase):
         )
 
     def reply_pairing(self, accept: bool) -> None:
-        """Called from the render thread once the UI has a yes/no
-        answer. Works for both RequestConfirmation and
-        RequestAuthorization — same reply shape (empty return on
-        accept, Rejected error on reject) for either kind.
+        """Send the answer of the user: accept or reject. The main thread calls
+        this.
         """
         request = self.mailbox.pop_request()
         if request is None:
@@ -136,17 +118,13 @@ class BluezAgent(DBusAgentBase):
         self._send_reply(request._msg, kind, name_or_sig, body)
 
     def cancel_current(self) -> None:
-        """User pressed Escape — same as an explicit reject. Distinct
-        from the daemon-initiated Cancel/Release path in
-        _handle_message below, which sends no reply at all."""
+        """Reject the pairing, because the user pressed Esc."""
         self.reply_pairing(False)
 
     def _handle_message(self, msg):
         member = msg.header.fields.get(HeaderFields.member)
-        # Unlike iwd's Cancel(reason)/Release(), bluez's Cancel()/
-        # Release() aren't necessarily [noreply] in every bluez
-        # version — checked generically via the message's own header
-        # flag rather than assumed per interface, same as iwd_agent.py.
+        # Some versions of bluez wait for a reply to Cancel() and Release(),
+        # so the flag in the message is examined.
         no_reply = bool(msg.header.flags & MessageFlag.no_reply_expected)
 
         if member in ("Cancel", "Release"):
@@ -169,17 +147,14 @@ class BluezAgent(DBusAgentBase):
         if member == "AuthorizeService":
             self._note_refused(msg.body[0])
 
-        # Rare/unimplemented method — reply with a real error rather
-        # than silence, per VISION.md's R3 discipline.
+        # An unknown method. Reply with an error, so that bluez does not
+        # wait.
         kind, name, body = build_reply_for(member, None, None)
         if not no_reply:
             self._send_reply(msg, kind, name, body)
 
     def _device_props(self, device_path):
-        # Alias is always present (bluez defaults it to Name, or the
-        # address itself) — same reasoning as bluez.py's own
-        # _device_from_props. Address is always present too — it's the
-        # same MAC-as-id identity bluez.py's BluetoothDevice.id uses.
+        # Alias and Address always exist.
         return dbus_call(
             self._router, BUS_NAME, device_path, "org.freedesktop.DBus.Properties", "GetAll",
             "s", ("org.bluez.Device1",),

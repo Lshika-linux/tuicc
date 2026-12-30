@@ -1,34 +1,18 @@
-"""Connectivity module: wifi networks and bluetooth devices, in two
-sections of one box. WiFi/Bluetooth headers are the only level-1
-(cross-module Tab-reachable) items — Enter on one claims mode_stack
-("connectivity_browsing") and browses that section's own networks/
-devices exclusively; see this module's own "level-2 browsing" section
-docstring for the full design (a genuine input claim, not the
-orthogonal two-level-expand mechanism winrestore.py/media.py/sysmon.py
-use). Within browsing, Enter connects/disconnects the selected item —
-actual connect/disconnect happens on the StatusWorker's background
-thread (ctx.status), never blocking the render loop.
+"""Connectivity module: WiFi networks and Bluetooth devices, in two sections of
+one box.
 
-CLAUDE/VISION.md's R4 added two more input claims this module owns the
-display state for, same "module-level state, main.py notices and pushes
-onto mode_stack on its behalf" idiom winrestore.py's naming field
-established: a wifi passphrase prompt (is_entering_passphrase()'s own
-quartet, driven by iwd_agent.py's IwdAgent registering a D-Bus agent
-with iwd) and a bluetooth pairing confirm (is_confirming_pairing(),
-driven by bluez_agent.py's BluezAgent). Both are triggered from
-outside normal navigation entirely — an iwd/bluez daemon callback can
-arrive at any time, not just right after a keypress — so main.py
-notices them via IwdAgent.mailbox.has_pending()/BluezAgent.mailbox.
-has_pending() each frame, not via dispatch_action() the way every
-other mode_stack tier in this codebase is entered. See
-agent_mailbox.py's own module docstring for the cross-thread handoff
-this all rests on.
+At level 1, Tab reaches only the two headers. Enter on a header starts level
+2 ("browsing"): the section gets all keys until Esc. See the "level-2
+browsing" comment below. A connect or disconnect runs on the StatusWorker
+thread, so it does not block the render loop.
 
----
-IMPORTANT: draw() and nav_items() must agree on exactly which row
-each item lands on. Rather than computing row positions twice (and
-risking the two computations drifting apart), _build_rows() is the
-single source of truth both functions iterate over.
+The module also keeps the state of two questions: the WiFi password and the
+Bluetooth pairing. The iwd or BlueZ daemon asks them at any time, not only
+after a key. Thus main.py looks at the agent's mailbox in each frame. See
+agent_mailbox.py.
+
+draw() and nav_items() must agree on the row of each item. Both use
+_build_rows() for this.
 """
 
 import curses
@@ -59,18 +43,15 @@ def _signal_bars(signal):
     """
     if signal is None:
         return "▯" * SIGNAL_SEGMENTS
-    # Integer ceiling division into 5 equal 20%-wide buckets — any
-    # nonzero signal shows at least 1 filled segment (never looks like
-    # "no signal" when there IS one, however weak), 100% shows all 5.
+    # Round up into 5 steps of 20 %. A weak signal still shows 1 segment,
+    # and only 0 shows none.
     level = min(SIGNAL_SEGMENTS, max(0, (signal + 19) // 20))
     return "▮" * level + "▯" * (SIGNAL_SEGMENTS - level)
 
 
 def _selected_wifi_index(networks, selected_id):
-    """Which index into `networks` the current selection corresponds
-    to, if any — used to anchor the scroll window (windowed_list.
-    window_start) so navigating onto a network keeps its row in view.
-    Same pattern media.py's own _selected_output_index uses.
+    """The index of the selected network, or None. The scroll window uses it to
+    keep the selected row visible.
     """
     if not selected_id or not selected_id.startswith("connectivity:wifi:") \
             or selected_id == "connectivity:wifi:header":
@@ -94,46 +75,23 @@ def _selected_bt_index(devices, selected_id):
 
 
 def required_fh(cfg) -> int:
-    """How many rows this box needs: WiFi header + visible_slots WiFi
-    rows + a spacer + Bluetooth header + visible_slots Bluetooth rows,
-    plus 2 for the top/bottom border — 2*visible_slots + 5. Constant
-    regardless of how many real networks/devices actually exist (the
-    windowed-list section always renders exactly visible_slots rows,
-    real or "[empty]" placeholder), so this only depends on the
-    CONFIG value, never runtime state. Used by render.py's
-    apply_auto_fh() for boxes with fh_auto set.
+    """The number of rows that this box needs: 2 * visible_slots + 5.
+
+    This is two headers, the slots of two sections, a spacer and the border.
+    The number of networks has no effect, because empty slots are also
+    drawn. render.apply_auto_fh() uses this for boxes with fh_auto.
     """
     return 2 * cfg.connectivity_visible_slots + 5
 
 
 def connected_first(devices):
-    """Neither WiFi nor Bluetooth has an inherent relevance ordering
-    guaranteed across every backend — this client-side sort is what
-    actually provides it, applied uniformly to both rather than relied
-    on being "free" from any one daemon. Originally written Bluetooth-
-    only: bluez's GetManagedObjects() walk (get_devices()) returns
-    devices in whatever order the D-Bus object tree happens to
-    iterate, arbitrary from tuicc's own point of view, while iwd's
-    Station.GetOrderedNetworks() (IwdBackend.get_networks()'s own
-    D-Bus call) DOES hand back the connected network sorted first on
-    its own — confirmed live, no client-side sort needed there, which
-    is why this used to be called only for ctx.bluetooth_devices.
-    Found live testing the NetworkManager backend for real: its own
-    get_networks() (a manual per-BSSID walk + merge, no equivalent
-    "ordered" D-Bus call to lean on — see networkmanager.py's own
-    module docstring for why its whole approach differs from iwd's)
-    carries no such guarantee either, so a connected network could
-    just as easily land third in a 3-slot view as bluez's own devices
-    once did (found live, Rafi's own report, the original reason this
-    function exists at all) — now applied to WiFi too, harmless on iwd
-    since sorting an already-sorted list changes nothing. `None` stays
-    `None` (a poll error, nothing to sort); Python's own sorted() is
-    stable, so items tied on `connected` keep their original relative
-    order rather than being shuffled for no reason.
+    """Put the connected networks or devices at the start of the list.
 
-    Whatever walks the list instead of drawing it (Enter on a header,
-    Up/Down in main.py, the selection's upkeep in frame_update.py) has
-    to go by this order too, or the selection jumps around on screen.
+    Some backends do not sort the list. Functions that move through the list
+    (Up/Down) must use the same sequence. If they do not, the selection
+    moves to an incorrect position on the screen.
+
+    If the poll has an error, the list is None and the result is None.
     """
     if devices is None:
         return None
@@ -141,13 +99,12 @@ def connected_first(devices):
 
 
 def _build_rows(ctx, box_h):
-    """One row per line the box will render, in order — the single
-    source of truth draw() and nav_items() both walk, so their row
-    indices can never drift apart. WiFi/Bluetooth each get a
-    fixed-slot-plus-scroll window (windowed_list.py, shared with
-    media.py/sysmon.py) — see CLAUDE/NOTES/design-decisions.md
-    #connectivity-module-design. box_h is accepted for signature
-    symmetry with media.py's _build_rows but unused here.
+    """Return one row for each line in the box, in sequence.
+
+    draw() and nav_items() both use these rows, so their row numbers always
+    agree. Each section has a fixed number of slots and scrolls, see
+    CLAUDE/NOTES/design-decisions.md#connectivity-module-design. box_h is
+    not used here. It is a parameter because media.py's _build_rows has it.
     """
     wifi_networks = connected_first(ctx.wifi_networks)
     bluetooth_devices = connected_first(ctx.bluetooth_devices)
@@ -168,23 +125,19 @@ def _build_rows(ctx, box_h):
     return rows
 
 
-# ---------- R4: wifi passphrase entry (iwd_agent.py's RequestPassphrase) ----------
-# Same "module-level state, quartet of functions" shape as winrestore.py's
-# naming field — see this module's own docstring for why main.py
-# notices and drives this differently (IwdAgent.mailbox.has_pending(),
-# not a dispatch_action() call).
+# ---------- WiFi password (RequestPassphrase from iwd_agent.py) ----------
+# main.py starts this when the agent's mailbox has a request, see the module
+# docstring.
 
-_entering_passphrase_ssid = None  # str | None — set for the whole flow: typing, waiting, AND showing an error
+# str | None: set while the user types, while tuicc waits, and while an error
+# shows.
+_entering_passphrase_ssid = None
 _passphrase_input = ""
-# True from the moment the typed passphrase is actually sent to iwd
-# until the real connect result (success/failure) is known — see
-# CLAUDE/NOTES/design-decisions.md#connectivity-module-design for why
-# this must stay open rather than close the instant Enter is pressed.
-# StatusWorker.is_pending("wifi", ssid) stays True for the whole
-# duration, from the first Enter on the network row through the agent
-# round-trip to the final success/error.
+# True from the moment tuicc sends the password until the result of the
+# connection is known. The question must stay open for all of this time, see
+# CLAUDE/NOTES/design-decisions.md#connectivity-module-design.
 _passphrase_waiting = False
-_passphrase_error = None  # str | None — the most recent failed attempt's real error message
+_passphrase_error = None  # str | None: the error of the last attempt
 _passphrase_visible = False  # show-hide toggle (Tab, see toggle_passphrase_visibility())
 _passphrase_asked_again = False  # the daemon wasn't content with the last answer
 
@@ -194,20 +147,17 @@ def is_entering_passphrase() -> bool:
 
 
 def entering_passphrase_ssid() -> str | None:
-    """The ssid this flow is currently for, or None if nothing's in
-    progress — main.py's own top-of-loop resolution check (is the real
-    connect attempt still running, has it failed) needs this to know
-    WHICH network's StatusWorker state to look at."""
+    """The network that the password is for, or None. main.py uses it to find
+    the result of the connection in the StatusWorker.
+    """
     return _entering_passphrase_ssid
 
 
 def start_passphrase_entry(ssid: str) -> None:
-    """Called for the FIRST prompt (a brand new RequestPassphrase) AND
-    for a RETRY — iwd asking again after a wrong passphrase calls
-    RequestPassphrase a second time, which main.py notices the exact
-    same way as the first (see its own "connectivity_passphrase" tier)
-    — always resets back to a fresh typing state, discarding whatever
-    was typed/shown before.
+    """Open the password question with an empty field.
+
+    This runs for the first request and also when iwd asks again after an
+    incorrect password.
     """
     global _entering_passphrase_ssid, _passphrase_input, _passphrase_waiting, _passphrase_error, _passphrase_visible
     global _passphrase_asked_again
@@ -220,12 +170,11 @@ def start_passphrase_entry(ssid: str) -> None:
 
 
 def cancel_passphrase_entry() -> None:
-    """Discards the whole flow without producing a further answer —
-    called on the user pressing Escape (only reachable while typing or
-    looking at an error, never while _passphrase_waiting — see
-    main.py's own tier) and on main.py noticing the daemon itself
-    already cancelled the request (IwdAgent.mailbox.has_pending() went
-    False on its own — see agent_mailbox.py's module docstring)."""
+    """Close the question and give no answer.
+
+    This runs when the user presses Esc, and when the daemon cancels the
+    request.
+    """
     global _entering_passphrase_ssid, _passphrase_input, _passphrase_waiting, _passphrase_error, _passphrase_visible
     _entering_passphrase_ssid = None
     _passphrase_input = ""
@@ -235,13 +184,10 @@ def cancel_passphrase_entry() -> None:
 
 
 def handle_passphrase_key(key: int) -> bool:
-    """Same shape as winrestore.py's handle_naming_key — Enter isn't
-    handled here (submitting needs the live IwdAgent this function
-    doesn't have), so the caller checks for confirm before falling
-    back to this for everything else. Returns still_claiming (False
-    only on Escape, though main.py's own Escape branch already
-    short-circuits before reaching this — kept for the same shape/
-    safety-net reasoning handle_naming_key's own comment gives).
+    """Process one key. Return False when the question closes.
+
+    Enter does not come here, because the answer needs the agent and only
+    main.py has it.
     """
     global _passphrase_input
     if key == 27:  # Escape
@@ -255,19 +201,12 @@ def handle_passphrase_key(key: int) -> bool:
 
 
 def toggle_passphrase_visibility() -> None:
-    """Bound to wifi_passphrase_visibility_toggle (default Tab — see
-    that keybind's own comment in defaults/config.toml for why Tab and
-    not, say, a Ctrl+ combo: this overlay is a full mode_stack tier
-    that swallows every key, and any printable character typed here
-    becomes part of the passphrase itself via handle_passphrase_key
-    above, so the toggle can't be a plain letter without also typing
-    itself into the field. Global_shortcuts fire before module-local
-    keys ever see them (main.py's loop order — see GUIDE.md), so a
-    Ctrl+<letter> pick would risk silently triggering an unrelated
-    power_menu action (e.g. Ctrl+R already means Reboot) instead of
-    ever reaching here — Tab carries no such risk and, being a fully
-    modal overlay, doesn't compete with Tab's usual next-item meaning
-    either."""
+    """Show or hide the password while the user types.
+
+    The default key is Tab. A letter would become part of the password. A
+    Ctrl combination can also be a global shortcut (Ctrl+R is Reboot), and
+    global shortcuts run first.
+    """
     global _passphrase_visible
     _passphrase_visible = not _passphrase_visible
 
@@ -277,16 +216,12 @@ def is_passphrase_visible() -> bool:
 
 
 def apply_passphrase() -> str | None:
-    """The typed passphrase (may be empty — an empty submit is still a
-    real answer main.py hands to IwdAgent.reply_passphrase(), not
-    treated as a cancel; iwd itself will simply reject an empty
-    passphrase and the connect fails the normal way), or None if
-    nothing's in progress. Does NOT clear the flow — main.py still
-    needs is_entering_passphrase()/the ssid while it waits for the
-    real connect result; call mark_passphrase_submitted() right after
-    actually handing this to IwdAgent.reply_passphrase(). Unlike
-    winrestore.py's apply_naming(), also never writes anything to cfg —
-    the caller is the one that knows how to deliver this answer.
+    """The typed password, or None if there is no question.
+
+    An empty password is an answer, not a cancel: iwd refuses it and the
+    connection fails. The question stays open, because main.py must still
+    wait for the result. main.py calls mark_passphrase_submitted() after it
+    sends the answer.
     """
     if _entering_passphrase_ssid is None:
         return None
@@ -294,9 +229,7 @@ def apply_passphrase() -> str | None:
 
 
 def mark_passphrase_submitted() -> None:
-    """Called right after main.py hands the typed text to
-    IwdAgent.reply_passphrase() — switches the overlay from "typing"
-    to "waiting for the real result", see is_passphrase_waiting()."""
+    """Change from "typing" to "waiting for the result"."""
     global _passphrase_waiting
     _passphrase_waiting = True
 
@@ -306,10 +239,7 @@ def is_passphrase_waiting() -> bool:
 
 
 def set_passphrase_error(message: str) -> None:
-    """Called once main.py sees the connect attempt actually failed
-    (StatusWorker.get_action_error_for("wifi", ssid)) — moves back out
-    of "waiting" so the overlay shows the real error instead of
-    silently sitting there or vanishing."""
+    """Stop the wait and show why the connection failed."""
     global _passphrase_waiting, _passphrase_error
     _passphrase_waiting = False
     _passphrase_error = message
@@ -319,15 +249,11 @@ def passphrase_error() -> str | None:
     return _passphrase_error
 
 
-# ---------- R4: bluetooth pairing confirm (bluez_agent.py's RequestConfirmation/RequestAuthorization) ----------
-# Same "typing/confirm -> waiting -> error-or-close" shape as the wifi
-# passphrase flow above, minus the typing step (plain yes/no) — see
-# that flow's own comments for the "why wait at all" reasoning
-# (StatusWorker.is_pending("bluetooth", device_id) stays True for the
-# WHOLE Pair()+Connect() round-trip, not just the instant confirm_yes/
-# confirm_no is pressed).
+# ---------- Bluetooth pairing (questions from bluez_agent.py) ----------
+# This works like the WiFi password, but the answer is yes or no. The
+# question stays open until Pair() and Connect() are complete.
 
-_pairing_request = None  # bluez_agent.PairingRequest | None — set for the whole flow, waiting AND error included
+_pairing_request = None  # bluez_agent.PairingRequest | None. Set until the question closes.
 _pairing_waiting = False
 _pairing_error = None  # str | None
 
@@ -337,10 +263,9 @@ def is_confirming_pairing() -> bool:
 
 
 def current_pairing_request():
-    """The request this flow is currently for, or None — same role
-    entering_passphrase_ssid() plays for the wifi side; main.py's own
-    resolution check needs .device_id to know which device's
-    StatusWorker state to look at."""
+    """The open pairing request, or None. main.py uses its device_id to find
+    the result in the StatusWorker.
+    """
     return _pairing_request
 
 
@@ -352,9 +277,7 @@ def start_pairing_confirm(request) -> None:
 
 
 def cancel_pairing_confirm() -> None:
-    """Clears the whole flow — called after main.py has already told
-    BluezAgent the answer (or the daemon cancelled on its own), same
-    role cancel_passphrase_entry() plays for the wifi side."""
+    """Close the pairing question. It does not send an answer."""
     global _pairing_request, _pairing_waiting, _pairing_error
     _pairing_request = None
     _pairing_waiting = False
@@ -380,27 +303,15 @@ def pairing_error() -> str | None:
     return _pairing_error
 
 
-# ---------- level-2 browsing: a real input claim over one section ----------
-# WiFi/Bluetooth headers are the only level-1 (cross-module Tab-
-# reachable) items — Enter on one claims mode_stack ("connectivity_
-# browsing", pushed by main.py right after dispatch_action(), same
-# "module sets its own state, main.py notices and pushes" idiom as
-# winrestore.py's is_naming()) and browses that section's own items
-# exclusively, via main.py's handle_connectivity_browsing hand-rolling
-# every key itself — NOT the same mechanism as winrestore.py/media.py/
-# sysmon.py's own two-level expand (that one stays orthogonal to
-# mode_stack; this one is a genuine modal claim, same shape as
-# resize_mode.py's editing level, chosen specifically so a dedicated
-# "scan" key becomes safe to bind without colliding with ambient
-# typing or global shortcuts). Grew three more wifi-only dedicated keys
-# after "scan" — forget a known network (request_forget()/
-# is_confirming_forget() below, a Y/N sub-state of browsing itself, not
-# its own tier), connect to a hidden network by typed SSID
-# (is_entering_hidden_ssid()'s own quartet below, a genuine second
-# tier, "connectivity_hidden_ssid" — typed text is a different KIND of
-# interaction than a plain y/n), and toggle the radio's power (handled
-# entirely in main.py's handle_connectivity_browsing, no module state
-# of its own needed beyond reading the "wifi_adapter" domain).
+# ---------- level-2 browsing: one section gets all keys ----------
+# Enter on a header starts this. main.py then adds "connectivity_browsing"
+# to the mode_stack, and handle_connectivity_browsing processes all keys.
+# Thus single letters (scan, forget, power) are safe here: they cannot start
+# a search or a global shortcut.
+#
+# Two keys open something more. "Forget" asks yes or no and stays in this
+# mode. "Hidden network" needs typed text, so it has its own mode,
+# "connectivity_hidden_ssid".
 _browsing_section = None  # "wifi" | "bluetooth" | None
 
 
@@ -422,29 +333,17 @@ def stop_browsing() -> None:
     _browsing_section = None
 
 
-# ---------- header action flash: instant feedback for P/S/A ----------
-# A brief accent flash on just the ONE bracket group ([PWR ...]/
-# [SCAN ...]/[PAIRABLE ...]) whose key was actually just pressed —
-# Rafi's own ask, found live: the header's own status legend (see
-# _wifi_header_status_segments/_bt_header_status_segments) shows real
-# state, but nothing confirmed a keypress itself LANDED the instant you
-# pressed it — StatusWorker.is_pending() alone isn't a fit here (its
-# own window is a single D-Bus round trip, often too brief to actually
-# see even at the app's own idle 300ms redraw cadence — see scan's own
-# similar timing story, this same session). A dedicated, real minimum-
-# duration flash instead: main.py calls flash_header_action() directly
-# at each request_action() call site (scan/power/pairable), draw()
-# checks it via _is_header_action_flashing() when building that one
-# group's own segments.
+# ---------- header flash: shows that tuicc received the key ----------
+# When the user presses P, S or A, the related part of the header flashes
+# for a minimum time. The pending state of the StatusWorker is often too
+# short to see.
 _flash_until = {}  # {(section, action): monotonic deadline}
 _FLASH_DURATION_SECONDS = 0.4  # long enough to survive the idle 300ms redraw cadence with room to spare
 
 
 def flash_header_action(section: str, action: str) -> None:
-    """action is "power"/"scan"/"pairable" — matches the StatusWorker
-    pending_key each request_action() call already uses for that same
-    action, kept as the same vocabulary rather than inventing a second
-    one.
+    """Start the flash. The action is "power", "scan" or "pairable", the same
+    words as the pending_key of the StatusWorker.
     """
     _flash_until[(section, action)] = time.monotonic() + _FLASH_DURATION_SECONDS
 
@@ -454,27 +353,13 @@ def _is_header_action_flashing(section: str, action: str) -> bool:
     return deadline is not None and time.monotonic() < deadline
 
 
-# ---------- scan: a guaranteed reassurance blink, not a real-state readout ----------
-# _scanning_dot's own blink is driven by real is_scanning() — honest,
-# but found live to be functionally invisible on real hardware: NM/iwd
-# both complete a rescan fast enough that is_scanning() reads False
-# again before this app's own next poll ever catches a True, so
-# mashing the scan key looked like it was doing nothing even though
-# every press genuinely fired a RequestScan()/Scan(). Rafi's own
-# explicit call, after trying a keypress-confirmation redesign
-# (reverse-video "punch" flash) that read as a visual glitch instead of
-# a fix: a fixed-count reassurance blink instead — guaranteed to blink
-# 3 times after every scan/discover press, deliberately NOT tied to
-# whether a real scan is still running. is_scan_blink_guaranteed()
-# feeds into the exact same "scanning" bool _scanning_dot/the header
-# segments already render off of, so it's visually indistinguishable
-# from a real long-running scan — reassurance, not a lie about a
-# specific technical state the user would ever act on differently.
+# ---------- scan: a minimum of 3 blinks ----------
+# iwd and NetworkManager can complete a scan before the next poll. The real
+# scan state then never shows, and the key seems to do nothing. Thus each
+# scan blinks a minimum of 3 times, even if the scan is already complete.
 _scan_guarantee_until = {}  # {section: monotonic deadline}
-# 3 blinks at _pending_blink_style's own 2Hz rate (0.5s per on+off
-# cycle) = 1.5s — also folded into frame_update.py's fast-tick
-# condition (see its own comment) so this actually renders smoothly
-# instead of relying on the idle 300ms cadence to happen to catch it.
+# 3 blinks at the rate of _pending_blink_style() (0.5 s each).
+# frame_update.py draws faster during this time.
 SCAN_GUARANTEE_SECONDS = 1.5
 
 
@@ -488,8 +373,7 @@ def is_scan_blink_guaranteed(section: str) -> bool:
 
 
 def _item_id(section: str, item) -> str:
-    # "bt", not the section's own name "bluetooth": the convention of
-    # _bt_row_nav_item().
+    # "bt", not "bluetooth": _bt_row_nav_item() uses the same id.
     return f"connectivity:wifi:{item.ssid}" if section == "wifi" else f"connectivity:bt:{item.id}"
 
 
@@ -505,10 +389,13 @@ def header_id(section: str) -> str:
 
 
 def browsing_selection(section: str, items: list, selected_id: str | None) -> str:
-    """What is selected while browsing: selected_id for as long as it is
-    in the list, then the first one there is, or the placeholder of an
-    empty section. Without it the generic recovery would select something
-    in another module, while this one still gets every key."""
+    """The id of the selected item while browsing.
+
+    This is selected_id if it is in the list. If not, it is the first item,
+    or the placeholder of an empty section. Without this, frame_update.py
+    selects an item in a different module while this module still gets all
+    keys.
+    """
     if selected_browsing_item(section, items, selected_id) is not None:
         return selected_id
     if items:
@@ -517,13 +404,10 @@ def browsing_selection(section: str, items: list, selected_id: str | None) -> st
 
 
 def next_browsing_selection(section: str, items: list, current_selected_id: str | None, direction: int) -> str:
-    """The next/previous item's own "connectivity:<section>:<key>" id,
-    wrapping at both ends (same convention same_row_neighbor(wrap=True)
-    already uses for the OTHER two-level modules — a claimed list with
-    nowhere else to Tab into shouldn't have a dead end at either edge).
-    current_selected_id not matching anything in `items` (nothing
-    selected yet, or the previously-selected item just disappeared)
-    defaults to the first item, not a crash or a no-op.
+    """The id of the next or previous item. After the last item comes the first
+    one.
+
+    If current_selected_id is not in the list, the result is the first item.
     """
     current = selected_browsing_item(section, items, current_selected_id)
     if current is None:
@@ -532,11 +416,10 @@ def next_browsing_selection(section: str, items: list, current_selected_id: str 
 
 
 def toggle_wifi(status, ssid: str) -> None:
-    """Enter toggles: connect if not connected, disconnect if it is.
-    Extracted from what used to be handle_wifi's own body — individual
-    wifi rows are only ever reachable while browsing (see this
-    section's own docstring), so this is called directly from main.py's
-    handle_connectivity_browsing rather than through dispatch_action.
+    """Connect to the network, or disconnect if it is connected.
+
+    main.py calls this directly, because a network row is selected only
+    while browsing.
     """
     networks = status.get("wifi") or []
     network = next((n for n in networks if n.ssid == ssid), None)
@@ -547,7 +430,7 @@ def toggle_wifi(status, ssid: str) -> None:
 
 
 def toggle_bluetooth(status, device_id: str) -> None:
-    """Same reasoning as toggle_wifi above, for bluetooth devices."""
+    """Connect to the device, or disconnect if it is connected."""
     devices = status.get("bluetooth") or []
     device = next((d for d in devices if d.id == device_id), None)
     if device is not None and device.connected:
@@ -572,14 +455,9 @@ def _trust_hint(cfg, trusted: bool) -> str:
     return f"[{key_label(cfg.keybinds['bt_trust_toggle'])}] {'Untrust' if trusted else 'Trust'}"
 
 
-# ---------- forget confirm: a Y/N sub-state of browsing, not its own mode_stack tier ----------
-# Same shape resize_mode.py's own confirm_delete flag uses (and
-# bluetooth pairing's inline y/n, above) rather than the shared
-# pending_confirm dict — both existing "confirm while already inside a
-# claimed mode" precedents in this codebase use a small inline flag
-# checked FIRST by that mode's own key handler, not a second claim.
-# main.py's handle_connectivity_browsing checks is_confirming_forget()
-# before its normal key branches.
+# ---------- forget: a yes/no question inside browsing ----------
+# main.py's handle_connectivity_browsing looks at is_confirming_forget()
+# before it processes other keys.
 
 _confirming_forget_ssid = None  # str | None
 
@@ -602,12 +480,9 @@ def cancel_forget() -> None:
     _confirming_forget_ssid = None
 
 
-# ---------- hidden network entry: a real mode_stack tier ("connectivity_hidden_ssid") ----------
-# Genuinely a different KIND of interaction than forget's plain y/n —
-# typed text — so unlike forget above, this DOES need its own claim,
-# same shape as the R4 wifi-passphrase-entry quartet above (typing/
-# apply/cancel), just user-initiated (the "n" key while browsing)
-# rather than daemon-initiated.
+# ---------- hidden network: the user types its name ----------
+# This has its own mode ("connectivity_hidden_ssid"), because all keys must
+# go to the text field.
 
 _hidden_ssid_input = ""
 _entering_hidden_ssid = False
@@ -630,9 +505,7 @@ def cancel_hidden_ssid_entry() -> None:
 
 
 def handle_hidden_ssid_key(key: int) -> bool:
-    """Same shape as handle_passphrase_key above — Enter isn't handled
-    here (the caller checks for confirm before falling back to this for
-    everything else)."""
+    """Process one key. Enter does not come here, the caller processes it."""
     global _hidden_ssid_input
     if key == 27:  # Escape
         return False
@@ -645,22 +518,20 @@ def handle_hidden_ssid_key(key: int) -> bool:
 
 
 def apply_hidden_ssid() -> str | None:
-    """The typed SSID (may be empty), or None if nothing's in progress
-    — same "hand the raw answer to the caller, don't decide here
-    whether it's usable" shape apply_passphrase() already has. Unlike
-    apply_passphrase(), the caller (main.py) treats an empty submit as
-    a silent cancel rather than a real answer — there's no legitimate
-    reason to fire connect_hidden("") at a backend."""
+    """The typed network name, or None if the field is not open.
+
+    If the name is empty, main.py closes the field and does not connect.
+    """
     if not _entering_hidden_ssid:
         return None
     return _hidden_ssid_input
 
 
 def _pending_blink_style(theme):
-    """Blinks between selected and dim twice a second — no per-frame
-    state needed, since time.time() is already a shared clock every
-    frame reads the same way. Only reached while the main loop is
-    running its fast (50ms) tick, via StatusWorker.has_pending().
+    """Blink between selected and dim, two times each second.
+
+    The main loop draws fast enough for this only while the StatusWorker has
+    a pending action.
     """
     blink_on = int(time.time() * 2) % 2 == 0
     if blink_on:
@@ -811,11 +682,8 @@ def draw_question(stdscr, box, question, theme) -> None:
 
 
 def _connection_dot(theme, connected):
-    """A dedicated connected/disconnected indicator, separate from
-    selection highlighting — '>' was overloaded (also used to mean
-    "selected" elsewhere, e.g. the launcher's chip strip), so
-    connection state gets its own glyph and color instead of sharing
-    the row's selection color.
+    """The dot that shows if an item is connected. Its color is separate from
+    the color of the selection.
     """
     if connected:
         return "\u25cf", theme.get("accent", 0)  # ●, filled
@@ -823,12 +691,8 @@ def _connection_dot(theme, connected):
 
 
 def _status_dot(theme, value):
-    """Same shape as _connection_dot above, generalized to any boolean
-    adapter-level state (Powered/Scanning/Pairable) rather than just
-    connected/disconnected. `None` (adapter not polled yet) renders as
-    the same dim outline dot a real `False` would — same "unknown reads
-    as off, never wrongly claimed on" tolerance _yes_no() already uses
-    for exactly this reason elsewhere in this module.
+    """The dot for an on/off state of the adapter. None (not known yet) looks
+    the same as off.
     """
     if value:
         return "\u25cf", theme.get("accent", 0) | curses.A_BOLD  # ●, filled
@@ -836,15 +700,7 @@ def _status_dot(theme, value):
 
 
 def _scanning_dot(theme, scanning):
-    """Same shape as _status_dot above, but the filled state BLINKS
-    while a scan/discovery is actually in progress this exact frame,
-    via the same _pending_blink_style() every other live-action
-    indicator in this module already uses — replaces the old separate
-    right-aligned "Scanning…"/"Discovering…" text entirely
-    (found live this same session: keeping both was redundant, and the
-    two segments now sit right next to the label with no spare room
-    for a second, separately-positioned indicator anyway).
-    """
+    """The dot for a scan. It blinks while the scan is in progress."""
     if not scanning:
         return "\u25cb", theme.get("text", 0) | curses.A_DIM  # ○, dim outline
     color, attr = _pending_blink_style(theme)
@@ -852,28 +708,17 @@ def _scanning_dot(theme, scanning):
 
 
 def _header_status_dim(theme, segments):
-    """Overrides every segment's own color to one flat, dim text
-    color — keeps each segment's TEXT (including which dot glyph,
-    ●/○) exactly as computed, only recolors it. Applied whenever the
-    header row itself isn't the current selection (level-1 navigation
-    — Rafi's own call: the whole legend should read as quiet/inert
-    background info until you've actually navigated onto this row,
-    same "dim until relevant" instinct winrestore.py's own LOAD/SAVE/
-    DEL/NAME and media.py's own transport glyphs already apply, just
-    keyed off row selection here rather than an expanded/collapsed
-    state).
+    """Make all segments dim, but keep their text.
+
+    The header uses this while its keys do not work.
     """
     dim = theme.get("text", 0) | curses.A_DIM
     return [(text, dim) for text, _color in segments]
 
 
 def _flash_group(theme, segments, flashing):
-    """Overrides one bracket group's own segments to flat accent
-    (bold) while `flashing` — same "keep the text, override the
-    color" shape as _header_status_dim above, just applied per-group
-    instead of to the whole row. See flash_header_action()'s own
-    docstring for why this exists (a real, minimum-duration keypress
-    confirmation, not a repurposed StatusWorker.is_pending() flicker).
+    """Show one group of segments in accent color while `flashing`, see
+    flash_header_action().
     """
     if not flashing:
         return segments
@@ -882,35 +727,17 @@ def _flash_group(theme, segments, flashing):
 
 
 def _wifi_header_status_segments(theme, powered, scanning, is_controllable, power_flashing=False, scan_flashing=False):
-    """(text, color) segments for the WiFi header row's own compact
-    "[P]WR ● [S]CAN ○" status legend — real Powered/Scanning state,
-    plus a built-in key legend: the accent-colored letter in each word
-    IS the actual keybind for that action (wifi_power_toggle resolves
-    to "p", scan to "s" — see defaults/config.toml's own comments), so
-    this one row does the job _header_enter_hint_footer's separate
-    preview-only strip used to do alone, but lives in the module's own
-    box regardless of whether preview exists in the current layout at
-    all — the first real instance of CLAUDE/NOTES/design-decisions.md
-    #module-self-sufficiency-vs-preview's own still-mostly-unbuilt
-    mechanism #2 (a module branching what it draws in its OWN box).
-    Drawn as a sequence of separately-colored segments (curses can't
-    color part of one addstr() call) — draw()'s own caller walks this
-    list left to right, advancing x by each segment's own display_width.
+    """The (text, color) segments of the WiFi header: "[P]WR ● [S]CAN ○".
 
-    is_controllable=False flattens the whole thing to one dim color
-    via _header_status_dim — see that function's own docstring. True
-    only once you've actually entered level-2 browsing for THIS
-    section (see draw()'s own comment) — not merely having the
-    collapsed header row selected/hovered at level 1, where P/S/A
-    can't actually be pressed yet.
+    They show the state of the adapter and also the keys: the accent letter
+    is the key. The header shows this in all layouts, also in one without
+    the preview.
 
-    power_flashing/scan_flashing each briefly flash JUST that one
-    bracket group accent — built as its own small segment list first
-    (_flash_group applied before the groups are ever concatenated),
-    so pressing P never flashes SCAN too. Built PER GROUP, not as one
-    combined "flash everything" flag, deliberately mirroring
-    _header_status_dim's own "override color, keep text" shape one
-    level more granular.
+    is_controllable is True only while the user browses this section. If it
+    is False, all segments are dim, because the keys do not work.
+
+    Each group is a separate list, so that a flash of one group does not
+    change the others.
     """
     text_color = theme.get("text", 0)
     accent = theme.get("accent", 0) | curses.A_BOLD
@@ -936,13 +763,10 @@ def _bt_header_status_segments(
     theme, powered, scanning, pairable, is_controllable,
     power_flashing=False, scan_flashing=False, pairable_flashing=False,
 ):
-    """Same reasoning as _wifi_header_status_segments above, plus a
-    third "P[A]IRABLE" segment/flash for bt_pairable_toggle's own key.
-    The accent letter sits at "PAIRABLE"'s own SECOND character
-    (matching where the "a" keybind actually falls, not the word's
-    first letter the way PWR/SCAN's own accent letters do) — Rafi's
-    own explicit call, not a mistake: "obarvi... A v PAIRABLE na
-    accent".
+    """The segments of the Bluetooth header, with a third group for
+    bt_pairable_toggle.
+
+    The key is "a", so the accent letter is the second letter of PAIRABLE.
     """
     text_color = theme.get("text", 0)
     accent = theme.get("accent", 0) | curses.A_BOLD
@@ -973,16 +797,9 @@ def _bt_header_status_segments(
 
 
 def _draw_segments(stdscr, row, x, segments, max_w):
-    """Draws a sequence of (text, color) segments left to right,
-    starting at (row, x), advancing x by each segment's own
-    display_width — curses can't color part of a single addstr() call,
-    so any inline multi-color text in this module (the header row's
-    own "[P]WR ● [S]CAN ○" legend) goes through this instead of one
-    big string. Stops once max_w is exhausted rather than overflowing
-    past it — each segment is wc_truncate'd to whatever room is left,
-    so a too-narrow box clips cleanly mid-segment instead of just
-    stopping abruptly between segments, same "degrade, don't corrupt"
-    tolerance every other primitive here has for a too-small box.
+    """Draw (text, color) segments from left to right, from (row, x).
+
+    One addstr() can have only one color. The last segment is cut at max_w.
     """
     cx = x
     remaining = max_w
@@ -1002,41 +819,20 @@ def _draw_segments(stdscr, row, x, segments, max_w):
 
 
 def _preview_available(cfg) -> bool:
-    """Whether the "preview" box exists anywhere in the CURRENT
-    layout — the check CLAUDE/NOTES/design-decisions.md
-    #module-self-sufficiency-vs-preview's own "mechanism #2" names but
-    never actually built until now: "a module can check any(b.name ==
-    'preview' for b in ctx.config.layout.boxes) and branch how much it
-    draws in its OWN box accordingly." First real consumer is
-    _forget_hidden_hint_segments' own border-line fallback below —
-    Rafi's own call: that hint only needs to live in-module when
-    there's nowhere ELSE (preview's own preview_footer) it could show
-    instead.
+    """True if the layout has a preview box.
+
+    Without a preview, the module must show its key hints in its own box,
+    see CLAUDE/NOTES/design-decisions.md#module-self-sufficiency-vs-preview.
     """
     return any(b.name == "preview" for b in cfg.layout.boxes)
 
 
 def _forget_hidden_hint_segments(theme, cfg):
-    """(text, color) segments for "[F]orget   [H]idden connect" — the
-    Connectivity box's own bottom-border-line fallback for wifi_forget/
-    wifi_connect_hidden's own discoverability, shown only when
-    _preview_available() is False (see draw()'s own comment for the
-    full "why only then" reasoning) and only while actually browsing
-    WiFi (same "don't hint at something not currently actionable"
-    instinct the header's own PWR/SCAN/PAIRABLE legend already applies
-    via is_controllable).
+    """The segments "[F]orget   [H]idden connect" for the bottom border.
 
-    The bracket wraps ONLY the mnemonic letter itself ("[F]orget", not
-    "[Forget]") — a different convention from the header's own
-    "[PWR ...]" (which brackets the whole group) deliberately matching
-    Rafi's own literal ask instead: a classic "underlined hotkey
-    letter in a word" menu convention. Hardcodes "F"/"H" rather than
-    reading them back out of cfg.keybinds — same known tradeoff the
-    header's own P/S/A legend already accepts (see wifi_power_toggle's
-    own comment in defaults/config.toml): correct for the packaged
-    defaults ("f"/"h"), and would read wrong if a user ever rebinds
-    wifi_forget/wifi_connect_hidden away from them, exactly like
-    rebinding wifi_power_toggle away from "p" already would for [P]WR.
+    They show only while the user browses WiFi and the layout has no
+    preview. F and H are the default keys. If the user changes wifi_forget
+    or wifi_connect_hidden in the config, this text does not change.
     """
     urgent = theme.get("urgent", 0)
     bold_urgent = urgent | curses.A_BOLD
@@ -1062,15 +858,9 @@ def draw(stdscr, box, ctx, module_name):
         draw_question(stdscr, box, question, theme)
         return
 
-    # Fallback discoverability for wifi_forget/wifi_connect_hidden and
-    # bt_trust_toggle, cut right into the box's own bottom border — only
-    # when preview isn't in the layout at all (its own preview_footer
-    # already covers this otherwise, see _browsing_hint_footer) and only
-    # while actually browsing the section that has these keys. See
-    # _forget_hidden_hint_segments' own docstring for the full design;
-    # _preview_available() is CLAUDE/NOTES/design-decisions.md
-    # #module-self-sufficiency-vs-preview's own "mechanism #2", its
-    # first real consumer.
+    # Without a preview, the bottom border shows the keys of the section
+    # that the user browses. With a preview, _browsing_hint_footer() shows
+    # them there.
     if not _preview_available(ctx.config) and is_browsing():
         if browsing_section() == "wifi":
             hint_segments = _forget_hidden_hint_segments(theme, ctx.config)
@@ -1098,34 +888,17 @@ def draw(stdscr, box, ctx, module_name):
                 header_text = header_text.replace("Bluetooth", "BT")
             item_id = "connectivity:wifi:header" if is_wifi else "connectivity:bt:header"
             is_selected = item_id == ctx.selected_id
-            # Selection shows on the header TEXT's own color (same
-            # convention every other row in this module already uses)
-            # — Enter here enters browsing (see this module's own
-            # "level-2 browsing" section docstring). Real Powered/
-            # Scanning/(Bluetooth's own Pairable) state is drawn as a
-            # compact "[P]WR ● [S]CAN ○[...]" legend right after the
-            # label — see _wifi_header_status_segments' own docstring
-            # for the full "why" (both a live status readout AND a
-            # built-in key legend in one, right in this module's own
-            # box regardless of whether preview exists in the layout
-            # at all). Replaces the old separate right-aligned
-            # "Scanning…"/"Discovering…" blink text entirely — the
-            # SCAN segment's own dot now blinks instead (_scanning_dot).
+            # The color of the label shows the selection. The state of the
+            # adapter and its keys come after the label, see
+            # _wifi_header_status_segments().
             header_color = theme.get("selected", 0) if is_selected else theme.get("accent", 0)
-            # The legend only lights up once you've actually ENTERED
-            # level-2 browsing for THIS section — merely having the
-            # collapsed header row selected/hovered at level 1 keeps it
-            # dim. Rafi's own call: P/S/A only do anything once
-            # main.py's handle_connectivity_browsing is actually
-            # dispatching keys (a real mode_stack claim), so dim-until-
-            # then honestly signals "not controllable yet", not just
-            # "not currently looked at".
+            # The keys work only while the user browses this section. Until
+            # then the state is dim, even if the header is selected.
             section = "wifi" if is_wifi else "bluetooth"
             is_controllable = is_browsing() and browsing_section() == section
             scanning_domain = "wifi_scanning" if is_wifi else "bluetooth_discovering"
             scanning = ctx.status is not None and bool(ctx.status.get(scanning_domain))
-            # Real is_scanning() OR the guaranteed reassurance window —
-            # see is_scan_blink_guaranteed()'s own docstring for why.
+            # A real scan, or the minimum of 3 blinks.
             scanning = scanning or is_scan_blink_guaranteed(section)
             if is_wifi:
                 adapter = ctx.status.get("wifi_adapter") if ctx.status is not None else None
@@ -1143,16 +916,8 @@ def draw(stdscr, box, ctx, module_name):
                     scan_flashing=_is_header_action_flashing(section, "scan"),
                     pairable_flashing=_is_header_action_flashing(section, "pairable"),
                 )
-            # Right-aligned to the box's own right edge (same "block's
-            # own last character sits one cell in from the border"
-            # convention render_utils.action_positions() uses),
-            # not left-anchored right after the label — Rafi's own ask:
-            # a consistent right edge regardless of how long "WiFi
-            # [19]"/"BT [3]" happens to be. The label's own available
-            # width shrinks to make room rather than risking overlap;
-            # status_segments' own leading "  " (see _wifi_header_
-            # status_segments' own construction) already supplies the
-            # visual gap between the two, no separate margin needed here.
+            # Put the state at the right edge of the box. The label gets the
+            # space that remains.
             status_w = sum(display_width(text) for text, _color in status_segments)
             # Clamped to the content area: hints wider than the whole
             # box get cut at its right border instead of starting left
@@ -1166,20 +931,15 @@ def draw(stdscr, box, ctx, module_name):
             _draw_segments(stdscr, row, status_x, status_segments, max(x + w - 1 - status_x, 0))
 
         elif kind == "error":
-            # No-silent-failure (VISION.md, R3): distinct from "empty"
-            # both visually (urgent, same role power_menu's confirm=true
-            # actions and winrestore.py's DEL use) and in meaning — the
-            # backend couldn't be reached at all, not "genuinely
-            # nothing there".
+            # An error is not the same as an empty list: here the backend
+            # gave no answer. It shows in the urgent color.
             try:
                 stdscr.addstr(row, x + 2, wc_truncate(f"⚠ {payload}", max(inner_w, 0)), theme.get("urgent", 0))
             except curses.error:
                 pass
 
         elif kind == "empty_slot":
-            # An unfilled slot within a fixed-visible_slots section
-            # (see windowed_list.section_rows) — same dim styling
-            # media.py's own "empty_slot" handling uses.
+            # An empty slot, see windowed_list.section_rows().
             try:
                 stdscr.addstr(row, x + 2, wc_truncate(payload, max(inner_w, 0)), theme.get("text", 0) | curses.A_DIM)
             except curses.error:
@@ -1188,25 +948,17 @@ def draw(stdscr, box, ctx, module_name):
         elif kind == "wifi_item":
             network = payload
             is_selected = f"connectivity:wifi:{network.ssid}" == ctx.selected_id
-            # Level 1 (not browsing this section): these rows aren't
-            # Tab-reachable — Enter the header first (see this module's
-            # own "level-2 browsing" section). Drawn visibly dimmer so
-            # that's obvious at a glance, not just discoverable by
-            # trying to Tab onto one and nothing happening.
+            # At level 1 these rows cannot be selected, so they are dim.
             browsable = _browsing_section == "wifi"
             # In a tiny box the name is worth more than the signal.
             bars = _signal_bars(network.signal) if inner_w >= 3 + SIGNAL_SEGMENTS + 4 else ""
-            # "[new] " prefix, not a " (new)" suffix — see
+            # "[new] " is before the name, see
             # CLAUDE/NOTES/design-decisions.md#connectivity-module-design.
             display_name = ("[new] " if not network.known else "") + network.ssid
             name_width = max(inner_w - 3 - len(bars), 0)
-            # network.ssid is real, uncontrolled external data — people
-            # genuinely do put emoji in WiFi network names. A plain
-            # str.ljust() pads by CHARACTER count, not display width, so
-            # a wide/VS16 SSID would under-pad and throw off the signal
-            # bars' position below (drawn past name_part's own real
-            # rendered width, not its len()) — truncate width-aware,
-            # then pad the remainder manually instead.
+            # A network name can contain emoji. str.ljust() counts
+            # characters, not columns, and the signal bars would move. Thus
+            # the name is cut and padded by its display width.
             truncated_name = wc_truncate(display_name, name_width)
             name = truncated_name + " " * max(name_width - display_width(truncated_name), 0)
 
@@ -1223,16 +975,12 @@ def draw(stdscr, box, ctx, module_name):
                     text_color = theme.get("text", 0)
                     attr = curses.A_BOLD if is_selected else curses.A_DIM
                 if not browsable:
-                    # Drop any BOLD and force DIM so the whole row
-                    # reads as inert rather than a normal selectable
-                    # item; connected/disconnected state (the ●/○ dot)
-                    # stays legible at a glance either way — only its
-                    # own color dims, not its shape.
+                    # Not selectable: remove BOLD and add DIM. The dot still
+                    # shows if the item is connected.
                     attr = (attr & ~curses.A_BOLD) | curses.A_DIM
                     dot_color |= curses.A_DIM
 
-            # The signal bars get their OWN color, independent of the
-            # name's selection/dim styling above — see
+            # The signal bars have their own color, see
             # CLAUDE/NOTES/design-decisions.md#connectivity-module-design.
             name_part = f" {name} "
             bars_color = theme.get("accent", 0) if network.connected else theme.get("text", 0)
@@ -1248,11 +996,10 @@ def draw(stdscr, box, ctx, module_name):
         elif kind == "bt_item":
             device = payload
             is_selected = f"connectivity:bt:{device.id}" == ctx.selected_id
-            # See wifi_item's own comment above — same reasoning.
+            # Dim at level 1, the same as wifi_item.
             browsable = _browsing_section == "bluetooth"
             battery = f" {device.battery}%" if device.battery is not None else ""
-            # "[new] " prefix — same reasoning as wifi_item's own
-            # display_name above.
+            # "[new] " is before the name, the same as for wifi_item.
             display_name = ("[new] " if not device.paired else "") + device.name
 
             pending = ctx.status is not None and ctx.status.is_pending("bluetooth", device.id)
@@ -1271,9 +1018,7 @@ def draw(stdscr, box, ctx, module_name):
                     attr = (attr & ~curses.A_BOLD) | curses.A_DIM
                     dot_color |= curses.A_DIM
 
-            # device.name is real, uncontrolled external data too (a
-            # real Bluetooth device's advertised name) — same risk as
-            # network.ssid above.
+            # A device name can contain emoji, the same as a network name.
             rest = wc_truncate(f" {display_name}{battery}", max(inner_w - 1, 0))
             try:
                 stdscr.addstr(row, x + 2, dot, dot_color)
@@ -1282,23 +1027,16 @@ def draw(stdscr, box, ctx, module_name):
                 pass
 
 
-# ---------- hover-preview info (preview.py's NavItem.preview_text mechanism) ----------
-# Same mechanism sysmon.py's diagnostics breakdown uses (see its own
-# _diagnostics_preview_text) — a selected NavItem's preview_text
-# replaces preview.py's normal window-preview content while that item
-# is selected. The row itself only has room for what's needed to scan
-# the list at a glance (signal bars, connected dot, [new] marker); this
-# is everything else the backends fetch for free (see model.py's own
-# field-by-field comments for which of these cost an extra D-Bus round
-# trip and which don't).
+# ---------- preview text ----------
+# When an item is selected, the preview shows its preview_text in place of
+# the windows. The row has space only for the most important data. The other
+# data are here.
 
 _WIFI_SECURITY_LABELS = {
     "open": "Open (no security)",
     "psk": "WPA/WPA2-Personal",
     "8021x": "Enterprise (802.1x)",
-    # "wep"/"sae"/"owe" — concepts iwd's own Network.Type has no
-    # equivalent of, only reachable via the NetworkManager backend's
-    # own classify_security() (see networkmanager.py's own docstring).
+    # Only the NetworkManager backend reports "wep", "sae" and "owe".
     "wep": "WEP",
     "sae": "WPA3-Personal (SAE)",
     "owe": "Enhanced Open (OWE)",
@@ -1308,21 +1046,16 @@ _WIFI_SECURITY_LABELS = {
 def _security_label(security):
     if security is None:
         return "unknown"
-    # Falls back to the raw backend string for any Type/security value
-    # not in the small known set above, rather than guessing at a
-    # label that might be wrong — same "degrade honestly, don't
-    # overclaim" instinct as everywhere else in this codebase.
+    # For an unknown value, show the text from the backend. A guess could be
+    # incorrect.
     return _WIFI_SECURITY_LABELS.get(security, security)
 
 
 def _format_timestamp(iso_string):
-    """iwd's KnownNetwork.LastConnectedTime, an ISO8601 UTC string, to
-    a plain local-time "YYYY-MM-DD HH:MM" — the raw "2026-08-10T05:35:00Z"
-    form is technically correct but not something you read at a glance
-    in a hover preview. Falls back to the raw string on anything that
-    doesn't parse instead of raising — a display nicety must never be
-    able to crash the render loop over a format iwd's own docs didn't
-    quite prepare for.
+    """Change an ISO 8601 UTC time into a local "YYYY-MM-DD HH:MM".
+
+    If the text is not a correct time, return it without a change. An
+    incorrect time must not stop the render loop.
     """
     try:
         return datetime.fromisoformat(iso_string.replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d %H:%M")
@@ -1331,18 +1064,12 @@ def _format_timestamp(iso_string):
 
 
 def _format_relative_ago(iso_string):
-    """iso_string (UTC) -> "Ns ago"/"Nm ago"/"Nh ago"/"Nd ago" — unlike
-    _format_timestamp's absolute date+time (right for "Last connected",
-    which can be days or months old), AdapterInfo.last_scan is almost
-    always seconds-to-minutes old, so "how long ago" is the actually
-    useful reading, not a calendar date. Recomputed fresh every render
-    (draw() reruns every frame regardless of redraw cadence — see
-    frame_update.py's own comment) so it live-updates with no polling
-    of its own needed. Negative deltas (clock skew, or reading a
-    timestamp from the same instant it was produced) clamp to 0 rather
-    than printing "-1s ago". Same raw-string fallback on anything that
-    doesn't parse as _format_timestamp already has — a display nicety
-    must never crash the render loop.
+    """Change an ISO 8601 UTC time into "Ns ago", "Nm ago", "Nh ago" or "Nd
+    ago".
+
+    This is for the last scan, which is usually only seconds or minutes old.
+    A time in the future gives 0 s. Incorrect text comes back without a
+    change.
     """
     try:
         then = datetime.fromisoformat(iso_string.replace("Z", "+00:00"))
@@ -1366,14 +1093,12 @@ def _yes_no(value):
 
 
 def _action_progress_line(status, domain_name, key, connected, theme):
-    """One extra preview line reflecting a live connect/disconnect
-    attempt for THIS specific item — "Connecting…"/"Disconnecting…"
-    while in flight, or the real failure message once it's done, via
-    get_action_error_for() rather than get_action_error() (see
-    status_worker.py's own docstring for why: many networks/devices
-    share one "wifi"/"bluetooth" domain, so a plain per-domain error
-    would let an old network's stale error bleed onto whatever's
-    selected now). None when there's nothing currently worth reporting.
+    """The progress of a connect or disconnect for this item: "Connecting…",
+    the error, or None.
+
+    It uses get_action_error_for(), not get_action_error(). All networks
+    share one domain, so the error of one network would also show for the
+    others.
     """
     if status is None:
         return None
@@ -1386,25 +1111,12 @@ def _action_progress_line(status, domain_name, key, connected, theme):
 
 
 def _power_progress_line(status, adapter_info, theme, domain_name="wifi"):
-    """Same role as _action_progress_line above, for a radio power
-    toggle specifically — "Powering on…"/"Powering off…" while in
-    flight, or the real failure message once it's done. Uses its own
-    fixed pending_key ("power", set explicitly by main.py's
-    handle_connectivity_browsing — see its own request_action() calls)
-    rather than the request's own target bool, so this only ever has
-    to check ONE key regardless of which direction was requested,
-    instead of checking both is_pending(domain_name, True) and
-    is_pending(domain_name, False). Direction is inferred from
-    adapter_info's own last-known `powered` (the toggle always
-    requests the opposite of what it saw) — genuinely just a best
-    guess while the real answer is still in flight, same as every
-    other "Connecting…"/"Disconnecting…" progress line already is.
-    `domain_name` defaults to "wifi" (this function's original, only
-    consumer); generalized 2026-08-16 to also serve "bluetooth" once
-    its own adapter power toggle landed — both domains' StatusWorker
-    actions use the identical "power" pending_key, so the same function
-    body works unchanged for either, just scoped by which domain it's
-    told to check.
+    """The progress of a power change: "Powering on…", the error, or None.
+
+    main.py uses the pending_key "power" for both directions, so one check
+    is sufficient. The direction comes from the last known state, because a
+    power change always asks for the opposite. domain_name is "wifi" or
+    "bluetooth".
     """
     if status is None:
         return None
@@ -1419,16 +1131,8 @@ def _power_progress_line(status, adapter_info, theme, domain_name="wifi"):
 
 
 def _header_enter_hint_footer(theme, cfg, section_label):
-    """The red "how do I get in" footer for a header's own preview —
-    the level-1 counterpart to _browsing_hint_footer's level-2 "what
-    can I do in here" one. A separate boxed-off preview_footer (see
-    NavItem.preview_footer's own docstring), not just another line of
-    preview_text, so it visually stands apart from the plain network/
-    device list above it — a raw discoverability nudge, not a status
-    readout. Enter here isn't obvious from the row itself anymore since
-    it stopped triggering a scan directly (see this module's own
-    "level-2 browsing" section) — this is what replaces that lost
-    affordance.
+    """The footer of a header's preview. It tells the user that Enter opens the
+    section.
     """
     return [(f"[{key_label(cfg.keybinds['confirm'])}] Browse {section_label}", theme.get("urgent", 0))]
 
@@ -1464,9 +1168,10 @@ def _adapter_info_table(adapter, scanning):
 
 
 def _connection_rows(diagnostics) -> list:
-    """What was negotiated for the current connection, as (label, value).
-    Only what the backend knows. "Live security" can differ from the
-    network's own "Security", see ConnectionDiagnostics."""
+    """What was negotiated for the current connection, as (label, value). It
+    contains only what the backend knows. "Live security" can be different
+    from the network's "Security", see ConnectionDiagnostics.
+    """
     rows = []
     if diagnostics.frequency is not None:
         channel = f", channel {diagnostics.channel}" if diagnostics.channel is not None else ""
@@ -1723,53 +1428,20 @@ def _bt_status_word(device, discovering) -> str:
 
 
 def _browsing_hint_footer(theme, cfg, section, connected, known=True, has_item=True, powered=True, trusted=None):
-    """The red "available keys" footer for a network/device's own
-    preview — a separate boxed-off preview_footer (see NavItem.
-    preview_footer's own docstring), not just another line of
-    preview_text. Individual rows are only ever selectable while
-    browsing (see this module's own "level-2 browsing" section), so
-    this is always relevant whenever it's reached, no is_browsing()
-    check needed.
+    """The footer of an item's preview: the keys that work now.
 
-    [Enter] Connect/Disconnect is always shown, both sections, worded
-    from `connected` — it's what toggle_wifi()/toggle_bluetooth()
-    actually do on Enter, and the hint should say so unconditionally
-    rather than only for the wifi-only extra keys below it.
+    - [Enter] is always shown for an item. Its text depends on `connected`.
+    - Forget and Hidden are only for WiFi. Forget is only for a known
+      network, because there is nothing to delete for a new one.
+    - Pairable is only for Bluetooth. Trust is only for a paired device, and
+      also works when the power is off. trusted is None for all other items.
 
-    wifi_forget/wifi_connect_hidden only ever DO anything while
-    section == "wifi" (see main.py's handle_connectivity_browsing —
-    bluetooth has no forget/hidden-network equivalent), so they're
-    only listed there. Power (wifi_power_toggle/bt_power_toggle) and,
-    for bluetooth, Pairable (bt_pairable_toggle) DO have real
-    per-section equivalents — see the powered=False branch above for
-    Power specifically, and the bluetooth branch below for Pairable.
-    [D] Forget specifically is further narrowed to `known` networks
-    only — forgetting an unknown network
-    (never actually saved, nothing to delete) isn't a real action, so
-    offering the key there would be misleading, not just redundant.
+    If has_item is False (the section is empty), Enter and Forget are not
+    shown.
 
-    has_item=False (the synthetic placeholder nav_items() emits when
-    the browsed section has zero real items — see
-    _empty_browsing_nav_item()'s own docstring) drops [Enter] Connect/
-    Disconnect and [D] Forget entirely, since neither has a selected
-    network/device to act on.
-
-    powered=False narrows the WHOLE hint down to just Power/[Esc] Back
-    (plus Connect on a bluetooth device row — see the branch itself)
-    — found live, Rafi's own report (originally wifi-only, widened
-    2026-08-16 once Bluetooth got its own adapter power toggle): with
-    the radio off, Scan/Hidden/Forget (wifi) or Scan (bluetooth) all
-    genuinely can't do anything (nothing to scan, no radio to connect a
-    hidden network on), so offering them was actively confusing, not
-    just unhelpful clutter. wifi_power_toggle and bt_power_toggle
-    resolve to the SAME physical key (config.toml default "p", not two
-    separate ones) — see defaults/config.toml's own comment: the
-    header row's own "[P]WR" legend needs one shared letter to read
-    correctly for both sections.
-
-    trusted: None for anything but a paired bluetooth device. [T] Trust
-    is only offered for those, and also with the radio off, where it
-    works just as well.
+    If powered is False, only Power and Back are shown, because a scan or a
+    connection is not possible. A Bluetooth device also keeps Enter. Both
+    sections use the same key for Power.
     """
     urgent = theme.get("urgent", 0)
     trust_hint = f"   {_trust_hint(cfg, trusted)}" if trusted is not None else ""
@@ -1786,9 +1458,8 @@ def _browsing_hint_footer(theme, cfg, section, connected, known=True, has_item=T
         return [(f"{connect_hint}[{key_label(power_key)}] Power   [Esc] Back", urgent)]
     connect_hint = f"[{key_label(cfg.keybinds['confirm'])}] {'Disconnect' if connected else 'Connect'}   " if has_item else ""
     if section != "wifi":
-        # Power belongs here too (not just the powered=False
-        # branch above) — found live, Rafi's own report: the "radio is
-        # on" hint had no way to turn it back OFF.
+        # Power is also shown when the radio is on. If not, the user does
+        # not know how to turn it off.
         return [
             (f"{connect_hint}[{key_label(cfg.keybinds['scan'])}] Scan{trust_hint}   "
              f"[{key_label(cfg.keybinds['bt_pairable_toggle'])}] Pairable   [{key_label(cfg.keybinds['bt_power_toggle'])}] Power   [Esc] Back", urgent),
@@ -1837,27 +1508,14 @@ def _bt_property_rows(device, theme):
 
 
 def _empty_browsing_nav_item(section, row, box, theme, cfg, preview, powered) -> NavItem:
-    """The synthetic placeholder nav_items() returns when browsing
-    (mode_stack "connectivity_browsing") a section that currently has
-    zero real items — WiFi radio just turned off, Bluetooth discovery
-    hasn't found anything yet, etc.
+    """The item that nav_items() returns while the user browses an empty
+    section.
 
-    Found live (2026-08-15): without SOME NavItem for loop_state.
-    selected_id to point at, frame_update.py's own stale-selection
-    recovery (which has no idea this module is mid-claimed-browse)
-    silently reassigned selection to an unrelated module (sidebar) the
-    instant the list emptied — while mode_stack kept trapping every
-    key for handle_connectivity_browsing regardless, since that check
-    is keyed purely off mode_stack, not off what's currently selected.
-    The result looked exactly like tuicc had frozen in a loop (Escape
-    "worked" once, back to the header, but re-entering the still-empty
-    section hit the identical reassignment again) even though the
-    process itself never hung — confirmed live, tuicc kept running the
-    whole time. This placeholder closes that gap: browsing always has
-    a real, stable NavItem to select, so the stale-selection recovery
-    never has a reason to fire.
+    There must always be an item to select. Without one, frame_update.py
+    selects an item in a different module, but this module still gets all
+    keys. To the user, tuicc then seems to be frozen.
 
-    powered=False narrows the keys in the footer, see
+    If powered is False, the footer shows fewer keys, see
     _browsing_hint_footer().
     """
     x, y, w, h = box
@@ -1906,22 +1564,14 @@ def _is_powered(adapter) -> bool:
 
 
 def nav_items(box, ctx, module_name) -> list[NavItem]:
-    """Level 1 (not browsing): just the two headers — WiFi/Bluetooth
-    are cross-module-Tab-reachable, individual networks/devices are
-    not. Level 2 (browsing one section): just THAT section's own real
-    (drawn, windowed) rows, exactly as ctx.config.connectivity_
-    visible_slots itself lays them out (see _build_rows), plus — for a
-    section that's actually scrolled (more real items than fit) — one
-    extra "peek" NavItem just before and/or after the window, reusing
-    the boundary row's own y (same shape as media.py's own nav_items()
-    — see _section_nav_indices' own docstring for why a peek item is
-    never something a user can see selected-but-undrawn). See this
-    module's own "level-2 browsing" section docstring for why this is
-    a real mode_stack claim (main.py's handle_connectivity_browsing)
-    rather than the orthogonal two-level-expand mechanism winrestore.py/
-    media.py/sysmon.py use — draw() keeps rendering BOTH sections in
-    full regardless of browsing state, only what's reachable here
-    changes.
+    """Level 1: only the two headers. Level 2: only the visible rows of the
+    section that the user browses.
+
+    If the section scrolls, there is one more item before and after the
+    visible rows. When the selection moves to it, the list scrolls. See
+    _section_nav_indices().
+
+    draw() always draws both sections.
     """
     x, y, w, h = box
     theme = ctx.theme or {}
@@ -1934,15 +1584,12 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
     wifi_header_item = None
     bt_header_item = None
     wifi_items: list[NavItem] = []
-    wifi_rows: list[int] = []  # one entry per REAL "wifi_item" row drawn, in order
+    wifi_rows: list[int] = []  # one entry for each wifi_item row, in sequence
     bt_items: list[NavItem] = []
     bt_rows: list[int] = []
-    # First "empty_slot" row's own y, per section — the fallback
-    # position for _empty_browsing_nav_item() below when browsing a
-    # section with zero real items. `in_wifi_section` tracks which
-    # section the loop is currently walking (wifi_header..bt_header
-    # exclusive), since "empty_slot" rows themselves carry no section
-    # marker of their own (see windowed_list.section_rows()).
+    # The position of the first empty slot of each section, for
+    # _empty_browsing_nav_item(). An empty_slot row does not know its
+    # section, so in_wifi_section keeps it.
     wifi_empty_row = None
     bt_empty_row = None
     in_wifi_section = True
@@ -2023,25 +1670,12 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
 
 
 def handle_wifi_header(ctx, item, cfg):
-    """Enter on the WiFi header enters level-2 browsing (see this
-    module's own "level-2 browsing" section) — main.py notices
-    is_browsing() right after this returns and pushes the
-    "connectivity_browsing" mode_stack tier on its own behalf, same
-    idiom as winrestore.py's start_naming()/is_naming(). Jumps straight
-    to the first real network (via ActionContext.reselect_item_id +
-    main.py's existing do_apply_reselect()) rather than leaving
-    selection sitting on the now-unreachable header id.
+    """Enter on the WiFi header starts browsing and selects the first network.
 
-    ALWAYS sets reselect_item_id, even when the section is empty — an
-    earlier version left it unset there on the theory the header id
-    "was still valid." Found live it wasn't: the instant browsing
-    starts, nav_items() stops returning the header entirely (browsing
-    only ever returns THAT section's own items — see this module's own
-    "level-2 browsing" section), so a stale header id triggered
-    frame_update.py's stale-selection recovery to reassign selection
-    to an unrelated module, while mode_stack kept every key trapped
-    here regardless — see _empty_browsing_nav_item()'s own docstring
-    for the full incident this fixes.
+    main.py sees is_browsing() and adds the mode to the mode_stack.
+    reselect_item_id is always set, also for an empty section, because
+    nav_items() no longer returns the header. See
+    _empty_browsing_nav_item().
     """
     start_browsing("wifi")
     ctx.reselect_item_id = browsing_selection("wifi", connected_first(ctx.status.get("wifi")) or [], None)
@@ -2049,7 +1683,7 @@ def handle_wifi_header(ctx, item, cfg):
 
 
 def handle_bt_header(ctx, item, cfg):
-    """Same reasoning as handle_wifi_header above, for Bluetooth."""
+    """Enter on the Bluetooth header, the same as handle_wifi_header()."""
     start_browsing("bluetooth")
     ctx.reselect_item_id = browsing_selection("bluetooth", connected_first(ctx.status.get("bluetooth")) or [], None)
     return False, None

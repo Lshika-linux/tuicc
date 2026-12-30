@@ -15,12 +15,11 @@ DAY_SECONDS = 24 * 60 * 60
 
 
 def delete(directory: Path, after_days: int, now: float) -> None:
-    """after_days counts from the last thing written to a log, so an app
-    that has been open for weeks and still prints something keeps its
-    own. 0 means never.
+    """Delete logs that did not change for after_days. 0 means never.
 
-    One that can't be deleted doesn't stop the rest: the first error is
-    raised once all of them have been tried.
+    An app that still writes to its log keeps it. If a log cannot be
+    deleted, the others are deleted first, and then the first error is
+    raised.
     """
     if after_days == 0:
         return

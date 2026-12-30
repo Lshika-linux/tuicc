@@ -1,27 +1,14 @@
-"""Failed-systemd-units + OOM + general dmesg/journalctl error scanning
-— VISION.md's R6 system monitor's bottom "diagnostics" line. This is
-a deliberately passive/read-only v1 scope: a summary
-("All clear" / "N issues") plus a deduplicated breakdown modules/
-sysmon.py shows in preview.py on hover — no "run this in a terminal"
-action (explicitly deferred to backlog, post-v0.1.0).
+"""Failed systemd units, out-of-memory kills and errors from the journal, for
+the last line of the system monitor.
 
-Three independent sources, each tolerant of its own command being
-unavailable (non-systemd init, or genuinely missing from PATH) without
-that counting as a real error — same "degraded, not broken" stance the
-rest of this codebase takes for optional system integrations:
-- `systemctl --failed --output=json` — failed unit names.
-- `journalctl -p err -o json --since <window>` — recent ERR-or-worse
-  log lines, split into OOM-kill events and everything else
-  (classify via is_oom_message), each deduplicated (dedupe_general_
-  errors) since a single flapping driver can log the identical line
-  many times in a row — live-verified on a real sandbox
-  (a Bluetooth firmware retry loop logging the exact same line
-  repeatedly within the same short window).
+The commands are:
+- `systemctl --failed --output=json`: the failed units.
+- `journalctl -p err -o json --since <window>`: the errors.
 
-Bounded to a recent `since` window (default "-1h", journalctl's own
---since syntax) rather than scanning a potentially enormous full
-journal on every poll — this diagnostics line only cares about RECENT
-state, not full history.
+If a command does not exist (no systemd), its result is None, which is not
+an error. Only the last hour is read, because the full journal can be very
+large. Equal errors are counted as one, because a driver can write the same
+line many times.
 """
 
 import json
@@ -29,14 +16,8 @@ import subprocess
 
 
 def parse_failed_units_json(text: str) -> list[str]:
-    """systemctl --failed --output=json's own array — a real failed
-    unit's JSON object always includes a "unit" field (systemd's
-    documented --output=json schema). Blank/empty-array output (the
-    genuinely common "nothing is failed" case) returns [], not an
-    error. Malformed non-empty output raises (json.JSONDecodeError),
-    propagating same as everywhere else's no-silent-failure discipline
-    — the caller is expected to have already handled "systemctl not
-    found" (FileNotFoundError) separately, before this ever runs.
+    """The names of the failed units. Empty output gives []. Output that is not
+    JSON raises an error.
     """
     if not text.strip():
         return []
@@ -45,14 +26,12 @@ def parse_failed_units_json(text: str) -> list[str]:
 
 
 def parse_journal_lines(text: str) -> list[dict]:
-    """One {"message", "identifier", "priority", "timestamp"} dict per
-    journalctl -o json line. A single malformed line is skipped, not
-    fatal — a truncated/interleaved line at the tail of a live,
-    still-growing journal is a normal streaming race (unlike
-    sensors.py's single-JSON-document output, which has no such race
-    and does raise). `identifier` falls back through
-    SYSLOG_IDENTIFIER -> _COMM -> _SYSTEMD_UNIT -> "unknown", whichever
-    the log source actually populated.
+    """Make one {"message", "identifier", "priority", "timestamp"} from each
+    line of `journalctl -o json`.
+
+    A line that is not correct is left out, because the journal can change
+    while it is read. The identifier is the first of SYSLOG_IDENTIFIER,
+    _COMM and _SYSTEMD_UNIT that exists, or "unknown".
     """
     entries = []
     for line in text.splitlines():
@@ -65,7 +44,7 @@ def parse_journal_lines(text: str) -> list[dict]:
             continue
         message = raw.get("MESSAGE", "")
         if not isinstance(message, str):
-            message = ""  # binary/non-UTF8 MESSAGE payload — journalctl -o json quirk, treat as unreadable
+            message = ""  # journalctl gives a list if the message is not UTF-8
         identifier = raw.get("SYSLOG_IDENTIFIER") or raw.get("_COMM") or raw.get("_SYSTEMD_UNIT") or "unknown"
         priority = int(raw["PRIORITY"]) if "PRIORITY" in raw else None
         timestamp = (int(raw["__REALTIME_TIMESTAMP"]) / 1_000_000) if "__REALTIME_TIMESTAMP" in raw else None
@@ -77,25 +56,18 @@ def parse_journal_lines(text: str) -> list[dict]:
 
 
 def is_oom_message(message: str) -> bool:
-    """A dedicated OOM category, not just lumped into "general errors"
-    — knowing a machine started
-    reaping processes for memory pressure is a categorically different
-    (and more urgent) signal than an arbitrary logged error.
+    """True if the kernel ended a process because there was no free memory.
+    These events are shown separately, because they are more urgent than
+    other errors.
     """
     lowered = message.lower()
     return "out of memory" in lowered or "oom-killer" in lowered or "oom_kill" in lowered
 
 
 def dedupe_general_errors(entries: list[dict]) -> list[dict]:
-    """Collapses repeated (identifier, message) pairs into one entry
-    with a "count" plus first/last-seen timestamps — a driver retry
-    loop can log the identical kernel line (e.g. "Bluetooth: hci0:
-    Reading supported features failed (-16)") many times within one
-    short window, and showing that as N separate diagnostic lines would
-    bury genuinely distinct issues under repetition of one root cause.
-    Order-preserving — first occurrence's position determines where the
-    collapsed entry lands in the result, so the breakdown reads in a
-    stable, chronological-ish order rather than being re-sorted.
+    """Join equal errors (identifier and message) into one entry with a count
+    and the times of the first and the last one. The sequence does not
+    change.
     """
     seen_order = []
     grouped = {}
@@ -119,15 +91,8 @@ def dedupe_general_errors(entries: list[dict]) -> list[dict]:
 
 
 def get_failed_units(runner=subprocess.run) -> list[str] | None:
-    """None if systemctl itself isn't available (non-systemd init, or
-    genuinely missing from PATH) — an environment limitation, not an
-    error (same "degraded, not broken" tolerance the Provider
-    contract's optional methods get). `systemctl --failed --output=
-    json` exits 0 whether or not any unit is actually failed (confirmed
-    live) — a genuine failure (e.g. can't
-    reach the system bus) surfaces via whatever exception subprocess/
-    json parsing raises instead, propagating to StatusWorker's own
-    poll-error capture same as everywhere else.
+    """The names of the failed units, or None if systemctl does not exist.
+    Other errors are raised.
     """
     try:
         result = runner(
@@ -141,11 +106,8 @@ def get_failed_units(runner=subprocess.run) -> list[str] | None:
 
 def get_journal_errors(runner=subprocess.run, since: str = "-1h",
                         priority: str = "err") -> list[dict] | None:
-    """None if journalctl itself isn't available — same tolerance as
-    get_failed_units. `since` bounds this to a recent window
-    (journalctl's own --since syntax, e.g. "-1h") — see module
-    docstring for why an unbounded full-journal scan every poll would
-    be the wrong default.
+    """The errors in the journal since `since` ("-1h"), or None if journalctl
+    does not exist.
     """
     try:
         result = runner(
@@ -159,14 +121,11 @@ def get_journal_errors(runner=subprocess.run, since: str = "-1h",
 
 def poll_diagnostics(unit_runner=subprocess.run, journal_runner=subprocess.run,
                       since: str = "-1h") -> dict:
-    """This Domain's own `poll` callable — {"failed_units",
-    "oom_events", "general_errors", "summary"}. The first three are
-    None only when their own command genuinely couldn't run, else a
-    real (possibly empty) list. `summary` is: "All clear" only when
-    every category was both checkable and empty; "N issue(s)" when N
-    deduped groups were found (see dedupe_general_errors); else
-    "Diagnostics unavailable" — never "All clear" when a category
-    couldn't be checked, since that would be an unbacked claim.
+    """Return {"failed_units", "oom_events", "general_errors", "summary"}.
+
+    A list is None if its command does not exist. The summary is "All clear"
+    only if all lists were read and are empty. If a list was not read, it is
+    "Diagnostics unavailable".
     """
     failed_units = get_failed_units(unit_runner)
     all_entries = get_journal_errors(journal_runner, since=since)

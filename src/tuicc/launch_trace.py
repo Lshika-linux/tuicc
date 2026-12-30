@@ -1,16 +1,17 @@
-"""Which launch does a process come from? pending_moves.py asks this about
-every new window, because the pid spawn_detached() returned is often not
-the one that ends up owning the window: wrapper scripts fork, updaters
-start the real app and exit, single-instance apps pass the request on to
-a copy that was already running.
+"""Finds which app start a process comes from. pending_moves.py uses this for
+each new window.
 
-Three traces survive a fork, an exec and the parent's exit: the session
-id (spawn_detached() starts every launch in a session of its own), the
-inherited stdout/stderr (every launch writes into a log file of its own)
-and the environment (LAUNCH_ENV). No app is known to keep all three, most
-keep two. See CLAUDE/NOTES/design-decisions.md#launch-traces.
+The pid from spawn_detached() is often not the pid of the window. Scripts
+start other processes, an updater starts the real app and ends, and some
+apps give the request to a process that already runs.
 
-Reads /proc only, no Provider and no curses.
+A process keeps three signs of its start:
+- the session id, because each start has its own session
+- the log file as its output
+- the environment variable LAUNCH_ENV
+
+Most apps keep two of them. See
+CLAUDE/NOTES/design-decisions.md#launch-traces.
 """
 
 import os
@@ -64,9 +65,9 @@ def _has_mark(pid: int, mark: str, proc_path: str) -> bool:
 
 
 def launch_is_running(launch_pid: int, log_path, proc_path: str = PROC_PATH) -> bool:
-    """Whether anything that comes from this launch is still running, its
-    first process included. A zombie (state Z) no longer counts. Walks
-    every process, so callers ask at most about once a second.
+    """True if a process of this app start still runs. A process that ended but
+    still has an entry (state Z) does not count. This reads all processes,
+    so do not call it more than one time each second.
     """
     for name in os.listdir(proc_path):
         if not name.isdigit():

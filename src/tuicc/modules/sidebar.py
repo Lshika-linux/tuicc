@@ -1,22 +1,11 @@
-"""Sidebar module: always shows total_workspaces slots, populated from
-whichever regions currently exist. Occupied slots grow to list every
-window inside them; empty slots stay a single thin row.
+"""Sidebar module: a list of workspaces with their windows. An empty workspace
+is one row.
 
-Scrollable, windowed around the current selection — see
-_visible_slot_range()'s own docstring for why this needs its own
-variable-height budget mechanism rather than reusing windowed_list.py's
-existing window_start() (built for N items of uniform, fixed row
-height; a workspace slot's own height depends on how many windows it
-holds, genuinely different math). Same underlying discipline as
-windowed_list.py's own peek-item mechanism (sysmon.py/media.py) though:
-nothing persisted between frames, recomputed fresh every draw() call,
-Tab past the visible edge reaches a "peek" NavItem for the next
-off-screen slot, which becomes the new selection and pulls the window
-along with it next frame.
-
----
-IMPORTANT: Each module owns both how it draws itself and where its own focusable
-items are — the core never guesses a module's internal layout.
+The list scrolls with the selection, see _visible_slot_range(). The slots
+have different heights, so windowed_list.py cannot be used here. The scroll
+position is not stored: each frame calculates it from the selection. There
+is an item for the first hidden slot on each side, so that Tab can move to
+it.
 """
 
 import curses
@@ -30,42 +19,18 @@ from tuicc.modules.launcher import placement_mode_display
 
 
 def _grouped_window_rows(windows, cfg):
-    """Pure logic: collapse windows that would show the exact same row
-    (app_id + condensed detail) into one row with a count, instead of
-    repeating it once per window — found live, an autotiling spiral
-    gone deep (16+ plain "kitty ~" shells, this session's own machine)
-    wastes a whole screen's worth of sidebar height on rows that say
-    nothing different from each other. Genuinely different windows of
-    the same app (one running htop, say) stay their own row — only
-    EXACT duplicates collapse, so nothing actually informative gets
-    hidden.
+    """Make one row from windows that would look the same, with a count.
 
-    The grouping key also includes tab_group_id (GitHub issue #8
-    follow-up, found live 2026-08-31): otherwise-identical bare shells
-    that happen to sit in DIFFERENT stacked/tabbed containers (or one
-    in a group and one not in any) would collapse together into one
-    misleading count — a "×8" that's actually "7 in one stacked group,
-    1 sitting alone elsewhere" reads as one thing when it's really two.
+    With many equal windows ("kitty ~"), the list would otherwise use the
+    full height. Windows with a different detail keep their own row.
 
-    Two more things happen here for the same underlying reason (Rafi's
-    own live ask, same session): rows are also REORDERED so every row
-    belonging to a real group sits adjacent to its own group's other
-    rows (grouped rows first, in first-seen GROUP order; ungrouped
-    rows last) — a group's rows landing scattered among ordinary
-    windows, in whatever order region.windows happened to report them,
-    made it hard to even recognize as one group at a glance. And each
-    distinct group_id gets its own numbered, layout-specific label
-    ("S1"/"S2" for separate stacked containers, "T1"/"T2" for separate
-    tabbed ones, independent counters) instead of a bare
-    "stacked"/"tabbed" — needed once a workspace has two separate
-    stack/tab systems side by side, so their rows don't read as one
-    ambiguous group. No brackets — see draw()'s own call site for why.
+    Windows are only counted together if they are in the same stack or tab
+    group. The rows of a group are next to each other, and groups come
+    before the other windows. Each group has a label: "S1", "S2" for stacks,
+    "T1", "T2" for tabs.
 
-    Returns [(app_id, detail, count, group_label), ...] — group_label
-    is None for an ungrouped row, else "S<N>"/"T<N>" as above.
-    count is always >= 1; the caller only appends a "×N" suffix when
-    it's > 1 (see draw()'s own call site) — a count of exactly 1
-    renders identically to the original, uncollapsed row.
+    Return [(app_id, detail, count, group_label), ...]. group_label is None
+    if the window is in no group.
     """
     groups = {}
     order = []
@@ -85,11 +50,8 @@ def _grouped_window_rows(windows, cfg):
             layout = groups[key]["layout"]
             counters[layout] += 1
             letter = "S" if layout == "stacked" else "T"
-            # No brackets — that's already the visual convention
-            # preview.py's own corner labels use ("[K-1]", "[K-i]",
-            # see _group_corner_labels() there); reusing it here read
-            # as colliding with that, different, thing (Rafi's own
-            # live call, 2026-08-31).
+            # No brackets here, because the preview uses "[K-1]" for
+            # windows.
             group_labels[gid] = f"{letter}{counters[layout]}"
             group_seen_order.append(gid)
 
@@ -128,33 +90,16 @@ def _preview_apps_for(ctx, ws_id) -> list[str]:
 
 
 def slot_ids(regions, wm_config, total_workspaces, workspace_mode="autodetect", manual_workspace_names=None) -> list[str]:
-    """The ordered, de-duplicated set of workspace identities to show
-    as slots — real regions are always included (union), never
-    silently hidden regardless of source. See GitHub issue #9 /
-    CLAUDE/NOTES/design-decisions.md#workspace-config-parsing for the
-    full story: total_workspaces-many numbered slots used to be the
-    ONLY source, so a workspace named "20" or "chat" (anything outside
-    "1".."total_workspaces") simply never appeared.
+    """The ids of all workspaces to show, in sequence, with no duplicates.
 
-    Three possible sources for the base list, in priority order:
-    1. workspace_mode="manual": manual_workspace_names, verbatim — the
-       explicit escape hatch for whatever autodetect genuinely can't
-       see (a dynamically exec-generated binding, no static
-       declaration anywhere at all). config.py already refuses to
-       load with this mode set and an empty/missing list, so a real
-       value is guaranteed here whenever this branch is taken.
-    2. wm_config.workspace_names (parsed from the WM's own config text
-       — bindsym/for_window/assign, see wm_config_parser.py) when
-       that's available and non-empty — the "autodetect" default.
-    3. The old "1".."total_workspaces" guess — unparseable/unsupported
-       WM config, exactly the original behavior, unchanged.
+    The list comes from the first source that applies:
+    - workspace_mode="manual": manual_workspace_names from the config.
+    - The names in the config of the WM, see wm_config_parser.py.
+    - The numbers "1" to total_workspaces.
 
-    Whichever source wins, any region that genuinely exists right now
-    but isn't already in that base list is appended at the end — a
-    workspace the chosen source missed for any reason (a dynamically
-    generated binding under autodetect, a stale manual list, a
-    workspace renamed at runtime) still shows up the moment it's
-    actually used, never silently dropped.
+    A workspace that exists but is not in the list is added at the end, so
+    no workspace is hidden. See
+    CLAUDE/NOTES/design-decisions.md#workspace-config-parsing.
     """
     if workspace_mode == "manual" and manual_workspace_names:
         ids = list(manual_workspace_names)
@@ -164,14 +109,9 @@ def slot_ids(regions, wm_config, total_workspaces, workspace_mode="autodetect", 
         ids = [str(n) for n in range(1, total_workspaces + 1)]
     seen = set(ids)
     for region in regions:
-        # A live region's own id is always the bare workspace number
-        # (providers/sway.py's parse_tree()) — resolve it against
-        # whichever base list is active first, so a populated numbered+
-        # named workspace ("8" matching "8:VIII" already in ids) merges
-        # into its own placeholder instead of appearing a second time.
-        # See wm_config_parser.resolve_workspace_target()'s own
-        # docstring for the full "why" — found live, this used to
-        # duplicate every populated workspace under this naming scheme.
+        # A region.id is only the number. Find its full name ("8" ->
+        # "8:VIII"), or the workspace is shown two times. See
+        # wm_config_parser.resolve_workspace_target().
         resolved = resolve_workspace_target(region.id, ids)
         if resolved not in seen:
             seen.add(resolved)
@@ -180,17 +120,13 @@ def slot_ids(regions, wm_config, total_workspaces, workspace_mode="autodetect", 
 
 
 def _build_slots(ctx):
-    """Return a list of (workspace_id, region_or_None) for every slot —
-    see slot_ids()'s own docstring for how that set is determined.
+    """A list of (workspace_id, region_or_None) for all slots, see slot_ids().
     """
     ids = slot_ids(
         ctx.state.regions, ctx.wm_config, ctx.config.total_workspaces,
         ctx.config.workspace_mode, ctx.config.workspace_names,
     )
-    # Keyed by the same resolved name slot_ids() already merged a
-    # numbered+named region's bare id into (see its own docstring) —
-    # a plain region.id key here would miss that merged slot entirely,
-    # since ids no longer contains the bare id for it.
+    # The key is the full name, the same as in slot_ids().
     by_id = {resolve_workspace_target(region.id, ids): region for region in ctx.state.regions}
     return [(ws_id, by_id.get(ws_id)) for ws_id in ids]
 
@@ -204,22 +140,11 @@ def shown_as_selected(ctx, module_name) -> str | None:
 
 
 def _selected_slot_index(slots, selected_id) -> int | None:
-    """Which 0-indexed slot shown_as_selected() currently points at, or
-    None if selection isn't on this module at all (tabbed elsewhere —
-    same "window resets to the top" behavior sysmon.py's own
-    _selected_window_index gives _visible_slot_range below, deliberate
-    and consistent, not a gap: nothing case (ctx.selected_id belongs to
-    a different module) needs a stale scroll position remembered
-    across it).
+    """The index of the selected slot, or None if the selection is in a
+    different module.
 
-    navigation.LAST_ITEM_QUERY is a special case, not "not selected":
-    main.py re-queries nav_items() with this in place of a real
-    selected_id specifically when rolling backward (Shift+Tab) into
-    sidebar from another module — see that constant's own docstring
-    for why plain list-scanning can't find the true last item on its
-    own. Returning the true last index here (not None) makes
-    _visible_slot_range anchor its window on it directly, the same way
-    a real selection on that slot would.
+    LAST_ITEM_QUERY gives the last slot: main.py uses it when Shift+Tab
+    enters the sidebar from below, see navigation.py.
     """
     if selected_id == LAST_ITEM_QUERY:
         return len(slots) - 1 if slots else None
@@ -230,36 +155,17 @@ def _selected_slot_index(slots, selected_id) -> int | None:
 
 
 def _visible_slot_range(heights: list[int], selected_index: int | None, available_rows: int) -> tuple[int, int]:
-    """(start, end) — the widest contiguous [start, end) range of slots
-    that fits within available_rows total rows while keeping
-    selected_index inside it. Budget-based, not slot-count-based:
-    windowed_list.py's own window_start() assumes every item is exactly
-    one row (true for sysmon/media's own lists), which doesn't hold
-    here — an occupied workspace's own slot height depends on how many
-    windows it has (see _slot_height()).
+    """The slots to draw: (start, end), where end is not included.
 
-    Anchors selected_index as the LAST slot in the window first,
-    extending backward while budget allows, THEN extends forward with
-    any budget still left over — mirrors window_start()'s own bias
-    exactly (a selection newly scrolled into view lands at the BOTTOM
-    of the window, not the top; confirmed against its own docstring:
-    "shifts by exactly enough to make it the last visible slot").
-    Extending forward-then-backfilling-backward instead (tried first,
-    live-caught by its own test suite) puts the selection at the TOP
-    of a freshly-scrolled-to window instead — technically still keeps
-    it visible, but disagrees with the one other windowing convention
-    already established in this codebase, which is worse than either
-    choice alone. No persisted scroll-offset state, recomputed fresh
-    from heights/selected_index every call (see this module's own
-    docstring).
+    The range must contain selected_index and must fit in available_rows.
+    The heights of the slots are different, see _slot_height().
 
-    A single slot taller than available_rows on its own (an absurd
-    number of windows piled onto one workspace) still returns a
-    1-slot range that itself overflows the box — nested scrolling
-    WITHIN one slot's own window list isn't solved here, an accepted
-    limit for a case this extreme, not a silent failure (the slot's
-    own content just clips at the box edge like anything else that
-    overflows a curses box).
+    First the range grows up from the selected slot, then down if there is
+    space. Thus a slot that comes into view is at the bottom, the same as in
+    windowed_list.window_start().
+
+    If one slot is higher than the box, the result is only that slot, and
+    its end is cut.
     """
     n = len(heights)
     if n == 0:
@@ -281,24 +187,12 @@ def _visible_slot_range(heights: list[int], selected_index: int | None, availabl
 
 
 def shift_workspace_id(current_id, ids: list[str], delta: int):
-    """current_id shifted by delta within ids (the real slot_ids() list
-    — GitHub issue #9's fix: this used to be pure "1..total_workspaces"
-    modulo arithmetic, blind to any non-numeric or out-of-range real
-    workspace name), wrapping at either end. Used by main.py's
-    mode_stack "launcher" tier to let PgUp/PgDn move the ambient-typing
-    launch target while still typing, without leaving typing mode.
+    """The workspace that is `delta` steps from current_id. After the last
+    comes the first.
 
-    current_id may be None, or simply not present in ids (a workspace
-    slot_ids() never generated a placeholder for, e.g. one dynamically
-    created and then renamed past whatever the WM config parser saw) —
-    falls back to ids[0] for delta=+1 / ids[-1] for delta=-1 rather
-    than raising, since this is UI convenience, not something that
-    should ever crash the render loop. (Old behavior for this same
-    "invalid current" case treated it as if positioned at slot 1 and
-    then shifted from there, landing one further along than this;
-    landing squarely on the first/last real slot instead reads more
-    sensibly now that "the slots" is a real, WM-declared list rather
-    than a guessed numeric range.)
+    PgUp/PgDn use this to move the target of the launcher. If current_id is
+    None or not in the list, the result is the first workspace (delta=+1) or
+    the last (delta=-1).
     """
     if not ids:
         return current_id
@@ -311,10 +205,9 @@ def shift_workspace_id(current_id, ids: list[str], delta: int):
 
 
 def _slot_data(ctx):
-    """(ws_id, region, preview_apps, height) for every slot — the one
-    place draw()/nav_items() both build this from, so the two can never
-    drift apart the way two independent _build_slots()+_slot_height()
-    call sites once could (each recomputed preview_apps separately).
+    """(ws_id, region, preview_apps, height) for all slots.
+
+    draw() and nav_items() both use this, so that their positions agree.
     """
     data = []
     for ws_id, region in _build_slots(ctx):
@@ -324,12 +217,9 @@ def _slot_data(ctx):
 
 
 def _hidden_summary(slots, indices) -> str:
-    """"+N ws, +M win" for the slots at these indices — how many
-    workspaces AND how many real windows inside them are currently
-    scrolled out of view. Window count matters on its own, not just
-    workspace count: "+1 workspace" undersells it when that one hidden
-    workspace happens to hold a dozen windows. "" (falsy, draw() treats
-    it as "nothing to show") when indices is empty.
+    """The text "+N ws, +M win" for hidden slots, or "" if there are none.
+
+    It also counts the windows, because one hidden workspace can have many.
     """
     indices = list(indices)
     if not indices:
@@ -352,7 +242,7 @@ def _themes(ctx):
 def draw(stdscr, box, ctx, module_name):
     x, y, w, h = box
     theme, lit_theme = _themes(ctx)
-    now = time.time()  # marquee_text()'s own clock — see the detail-line loop below
+    now = time.time()  # the clock for marquee_text()
 
     is_active = module_name == ctx.active_module
     outer_color = theme.get("border_selected", 0) if is_active else theme.get("border", 0)
@@ -363,12 +253,8 @@ def draw(stdscr, box, ctx, module_name):
     selected_index = _selected_slot_index([(s[0], s[1]) for s in slots], selected_id)
     start, end = _visible_slot_range(heights, selected_index, max(h - 2, 0))
 
-    # Plain title here — no hidden-content indicator embedded in this
-    # call. draw_hidden_indicators() below redraws just the border a
-    # second time, later in the SAME frame (see its own docstring for
-    # why it has to be a separate, later pass rather than folded in
-    # here) — reusing draw_box_outline's own title/bottom_label
-    # mechanism, not duplicating it.
+    # Only the title. draw_hidden_indicators() adds the count of hidden
+    # slots later in this frame.
     draw_box_outline(stdscr, y, x, h, w, outer_color, title="Workspaces")
 
     item_y = y + 1
@@ -380,21 +266,14 @@ def draw(stdscr, box, ctx, module_name):
 
         draw_box_outline(stdscr, item_y, x + 1, item_h, w - 2, border_color)
 
-        # Launching an app from anywhere (ambient typing — see
-        # CLAUDE/VISION.md's "start typing from anywhere" identity
-        # commitment) always targets ctx.focus_id, regardless of which
-        # module you were actually browsing when you started typing —
-        # without this, which workspace that actually is wasn't visible
-        # anywhere while typing. Label the one slot it's actually going
-        # to land on, live, for as long as typing_mode stays true.
+        # While the user types in the launcher, this shows the workspace
+        # where the app will open.
         is_launch_target = ctx.typing_mode and ctx.focus_id == ws_id
         display_id = ws_id if ctx.config.show_workspace_number else workspace_display_label(ws_id)
         if is_launch_target:
-            # See CLAUDE/NOTES/design-decisions.md#launcher-placement-mode
-            # — the placement-mode picker's own current choice, shown
-            # live right here so it's visible for as long as typing_mode
-            # stays true, same reasoning as the "launching here" label
-            # itself. Which keys move the target is in the launcher's box.
+            # The placement mode of the launcher, see
+            # CLAUDE/NOTES/design-decisions.md#launcher-placement-mode. The
+            # launcher box shows the keys that move the target.
             mode_text = placement_mode_display(ctx.launcher_placement_mode)
             label = f" {display_id} - launching here [{mode_text}] "
             label_color = lit_theme.get("accent", 0) | curses.A_BOLD
@@ -408,9 +287,8 @@ def draw(stdscr, box, ctx, module_name):
 
         existing_count = 0
         if region is not None:
-            # Collapses windows that would show the exact same row
-            # (e.g. many plain "kitty ~" shells) into one — see
-            # _grouped_window_rows()'s own docstring.
+            # Windows that look the same share one row, see
+            # _grouped_window_rows().
             grouped = _grouped_window_rows(region.windows, ctx.config)
             for i, (app, detail, count, group_label) in enumerate(grouped):
                 app_label = f"{app} ×{count}" if count > 1 else app
@@ -419,22 +297,9 @@ def draw(stdscr, box, ctx, module_name):
                 try:
                     cx = x + 2
                     if group_label:
-                        # Flags a collapsed row (or even a lone one) as
-                        # belonging to a real stacked/tabbed group,
-                        # numbered per distinct group instance ("S1",
-                        # "T2", ...) — a PREFIX at the very start of
-                        # the row, not a suffix after the app name, and
-                        # deliberately DIM rather than bold like the app
-                        # name below (Rafi's own live call, 2026-08-31
-                        # — asked for plain first, then dim once seen
-                        # live) — its own separate addstr so it can
-                        # carry its own, quieter style. No brackets
-                        # either, that's
-                        # already preview.py's own corner-label
-                        # convention (see _grouped_window_rows()'s own
-                        # docstring, which also covers why group
-                        # membership drives the row ORDER, not just
-                        # this label).
+                        # The label of the stack or tab group ("S1", "T2").
+                        # It is dim and before the name of the app, so it
+                        # needs its own addstr().
                         prefix_chunk = wc_truncate(f"{group_label} ", available)
                         stdscr.addstr(item_y + 1 + i, cx, prefix_chunk, text_color | curses.A_DIM)
                         cx += display_width(prefix_chunk)
@@ -442,17 +307,11 @@ def draw(stdscr, box, ctx, module_name):
                     chunk = wc_truncate(app_label, max(available - (cx - (x + 2)), 0))
                     stdscr.addstr(item_y + 1 + i, cx, chunk, text_color | curses.A_BOLD)
                     cx += display_width(chunk)
-                    # row_end, not end — `end` is this function's own
-                    # outer slot-range boundary (from _visible_slot_range).
+                    # `end` is already the end of the slot range.
                     row_end = x + 2 + available
                     if detail and cx + 1 < row_end:
-                        # app_id (above) stays fixed, only the detail
-                        # part scrolls when it's the one too long to
-                        # fit — same fixed-prefix/scrolling-body split
-                        # media.py's Now Playing row already uses (see
-                        # marquee_text()'s own docstring in
-                        # render_utils.py). -1 reserves the leading
-                        # space this line always draws before detail.
+                        # Only the detail scrolls, the name of the app
+                        # stays. The -1 is the space before the detail.
                         detail_w = max(row_end - cx - 1, 0)
                         scrolled = marquee_text(detail, detail_w, now)
                         stdscr.addstr(item_y + 1 + i, cx, f" {scrolled}", text_color | curses.A_DIM)
@@ -460,11 +319,8 @@ def draw(stdscr, box, ctx, module_name):
                     pass
             existing_count = len(grouped)
 
-        # Apps a currently-expanded (see winrestore.py) slot would
-        # spawn HERE if loaded — not yet real, so urgent (same role
-        # power_menu uses for its destructive actions) instead of the
-        # plain/bold style real windows get, and always listed after
-        # them rather than interleaved.
+        # The apps that a saved layout would open on this workspace. They do
+        # not exist yet, so they are urgent and come after the windows.
         for i, app in enumerate(preview_apps):
             try:
                 stdscr.addstr(item_y + 1 + existing_count + i, x + 2, wc_truncate(app, max(w - 4, 0)), urgent_color)
@@ -475,19 +331,10 @@ def draw(stdscr, box, ctx, module_name):
 
 
 def _fitting_title(base: str, indicator: str, w: int) -> str:
-    """The most informative TOP-border title that actually fits w
-    columns — "base indicator" combined, else indicator alone
-    (dropping the now-redundant base — "Workspaces" is already obvious
-    from context once scrolled, and the indicator is the more urgent
-    information when both can't fit), else bare base as the last
-    resort (still better than draw_box_outline's own blank-dashes
-    fallback for a title that doesn't fit at all).
+    """The best title that fits in w columns.
 
-    Only ever used for the TOP row: sidebar OWNS that title outright
-    (see draw_hidden_indicators()'s own docstring for why the top and
-    bottom rows need genuinely different treatment) — redrawing it
-    combined is safe because there's no OTHER module's own real
-    content on that row to preserve, just sidebar's own title.
+    This is "base indicator", or only the indicator, or only the base. The
+    indicator is more important, because the user knows what the box is.
     """
     available = max(w - 2, 0)
     for candidate in (f"{base} {indicator}".strip(), indicator, base):
@@ -497,55 +344,26 @@ def _fitting_title(base: str, indicator: str, w: int) -> str:
 
 
 def _right_aligned_overlay_col(x: int, w: int, text: str, min_left_col: int) -> int | None:
-    """Where text should start to sit right-aligned near the box's own
-    right corner (1 dash of margin before the corner, matching the 1
-    dash draw_box_outline's own title already keeps after the left
-    corner) — or None if it doesn't fit there without colliding with
-    min_left_col (whatever's already occupying the left side of this
-    same row — see draw_hidden_indicators()'s own bottom-row case for
-    why that has to stay a conservative estimate rather than exact
-    knowledge).
+    """The column where text at the right end of the border starts.
+
+    One dash stays before the corner. If the text would start before
+    min_left_col, the result is None.
     """
     col = x + w - 1 - display_width(text) - 1
     return col if col > min_left_col else None
 
 
 def draw_hidden_indicators(stdscr, box, ctx, module_name):
-    """"+N ws, +M win" wherever the scrollable window doesn't already
-    show everything — TOP row (content hidden above) and/or BOTTOM row
-    (hidden below). See draw() above for the plain first pass, and
-    CLAUDE/NOTES/design-decisions.md#sidebar-hidden-content-indicator
-    for why this has to be its own separate, LATER call rather than
-    part of draw() itself. main.py calls this once, unconditionally,
-    right after draw_all() returns — same "draw directly onto stdscr
-    after/instead of draw_all(), not through the normal per-module
-    pass" idiom this codebase already uses for resize mode's editing
-    highlight and help_mode's panel (see CLAUDE/GUIDE.md's own
-    architecture notes). Being the literal last thing drawn on this
-    box's top/bottom rows for the whole frame is the entire point:
-    this codebase's own tightly-packed presets commonly place another
-    module's box directly adjacent with zero gap, sharing that exact
-    row — whichever module draws LATER in MODULES' own normal
-    iteration order would otherwise win it, silently erasing anything
-    embedded there during the normal per-module pass.
+    """Write "+N ws, +M win" on the border where slots are hidden.
 
-    TOP and BOTTOM genuinely need DIFFERENT treatment, found live, not
-    a stylistic choice: sidebar's own top row is ALSO shared (with
-    whatever's directly above — Sessions, in the default preset), but
-    Sessions never puts real content there (plain dashes only), so
-    it's safe to fully redraw combined with "Workspaces" via
-    _fitting_title() + draw_box_outline(), degrading gracefully by
-    dropping "Workspaces" if both don't fit (confirmed needed live —
-    "Workspaces +7 ws, +9 win" routinely doesn't fit a sidebar-width
-    box). The BOTTOM row is different: whatever's directly below
-    (Control, in the default preset) has its OWN real title drawn
-    there, which a full redraw would silently clobber (confirmed live:
-    the first version did exactly this, chopping "Control" mid-word) —
-    so the bottom row gets a narrower, OVERLAY-only treatment instead,
-    writing just its own cells, right-aligned, with a conservative
-    left margin standing in for knowledge sidebar can't have about
-    another module's real title width without violating "core never
-    guesses a module's internal layout" in the other direction.
+    main.py calls this after draw_all(). A box can share its top or bottom
+    row with the box next to it, and the module that draws last overwrites
+    that row. See
+    CLAUDE/NOTES/design-decisions.md#sidebar-hidden-content-indicator.
+
+    The top row is drawn again as a full title, see _fitting_title(). The
+    bottom row can contain the title of the box below, so only the text is
+    written there, at the right end.
     """
     x, y, w, h = box
     theme, _lit_theme = _themes(ctx)
@@ -569,13 +387,9 @@ def draw_hidden_indicators(stdscr, box, ctx, module_name):
 
     if below_summary:
         text = f" {below_summary} "
-        # Reserving half the box's own width (or 12 columns, whichever
-        # is more) as a left margin is a heuristic, not a proof — it
-        # clears every real title in this codebase's own default
-        # preset (confirmed live against "Control" specifically), but
-        # a sufficiently long custom title on whatever sits below in a
-        # DIFFERENT preset could still collide. See this function's
-        # own docstring for why exact knowledge isn't available here.
+        # Keep the left half of the row (a minimum of 12 columns) free for
+        # the title of the box below. The length of that title is not known
+        # here, so a very long one can still be overwritten.
         min_left_col = x + max(w // 2, 12)
         col = _right_aligned_overlay_col(x, w, text, min_left_col)
         if col is not None:
@@ -597,23 +411,16 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
     item_y = y + 1
     rects = {}  # ws_id -> rect, so the peek items below can reuse the boundary slots' own
     for ws_id, _region, _preview_apps, item_h in slots[start:end]:
-        # Must match draw()'s own height exactly (including any preview
-        # apps) — the item's rect is what's actually clickable/
-        # highlighted, and item_y here has to track the same running
-        # offset draw() uses for every slot after this one.
+        # This must be the same height as in draw(). If not, all items below
+        # have an incorrect position.
         rect = (x + 1, item_y, w - 2, item_h)
         rects[ws_id] = rect
         items.append(NavItem(id=f"sidebar:{ws_id}", rect=rect, focus_target=ws_id))
         item_y += item_h
 
-    # Peek items for the scrollable window, same mechanism sysmon.py/
-    # media.py's own windowed_list.py-based sections use (see this
-    # module's own docstring): a hidden slot just past either edge gets
-    # a NavItem reusing the boundary VISIBLE slot's own rect, not drawn
-    # as itself — Tab reaching it updates ctx.selected_id, and since
-    # nothing here is cached, _visible_slot_range recomputes around the
-    # new selection before the next frame ever draws it as
-    # selected-but-invisible.
+    # One item for the first hidden slot on each side. It has the position
+    # of the visible slot next to it. When Tab selects it, the next frame
+    # scrolls to it.
     if start > 0:
         before_ws_id = slots[start - 1][0]
         items.insert(0, NavItem(id=f"sidebar:{before_ws_id}", rect=rects[slots[start][0]], focus_target=before_ws_id))

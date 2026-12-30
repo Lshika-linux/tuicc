@@ -36,9 +36,11 @@ def load() -> dict[str, int]:
 
 
 def add(app: str) -> dict[str, int]:
-    """Counts one more launch and returns what is in the file now. It's
-    read again before that: another tuicc or the user may have written
-    to it. One with a mistake in it stays as it is, see load().
+    """Count one more start of an app and return the new counts.
+
+    The file is read again before that, because a different tuicc or the
+    user can change it. If the file contains a mistake, it is not changed,
+    see load().
     """
     counts = load()
     counts[app] = counts.get(app, 0) + 1

@@ -1,32 +1,13 @@
-"""AgentMailbox — the single-slot, thread-safe handoff between a
-D-Bus agent's dispatch thread (iwd_agent.py/bluez_agent.py, which
-receives RequestPassphrase/RequestConfirmation/... calls from iwd/
-bluez) and the render thread (which owns the actual UI prompt and,
-eventually, the user's answer).
+"""AgentMailbox: holds the question of a D-Bus agent until it is answered.
 
-Same "expose the live object, not a snapshot" convention as
-RenderContext.cava (CavaReader) and procmon.py's PidFeed. One instance
-per agent — iwd's pending passphrase request and bluez's pending
-pairing request are unrelated and must never share a mailbox.
+The agent (iwd, bluez or NetworkManager) receives the question in its own
+thread. The main thread shows it and gets the answer from the user. Each
+agent has its own mailbox with a maximum of one question.
 
-Deliberately does NOT block anyone waiting for an answer (an earlier
-design here had the agent's own dispatch thread call a blocking
-wait_for_answer() after publish() — found, during iwd_agent.py's
-implementation, to be a real bug: that thread is the SAME one that
-must later notice the daemon sending Cancel/Release on this exact
-request, e.g. because the network went out of range or the daemon's
-own internal timeout fired. If the dispatch thread is blocked inside
-wait_for_answer(), it can never get back to receiving the Cancel/
-Release message that's supposed to end that same wait — a real
-starvation bug, not just an inefficiency). Instead, `pop_request()` is
-called directly by whichever side ends the request's life — the agent
-replying with the user's real answer (reply_passphrase()/
-reply_pairing()), the agent replying with a Canceled/Rejected error
-because the user pressed Escape (cancel_current()), or the dispatch
-loop itself when the daemon sends Cancel/Release (no reply needed at
-all there, see iwd_agent.py/bluez_agent.py's dispatch loops) — each
-call site decides what, if anything, to send back; the mailbox itself
-only tracks "is something pending right now."
+No thread waits for the answer here. The thread of the agent must continue,
+because the daemon can cancel the question at any time. The code that ends
+the question calls pop_request(). This is the answer of the user, Esc, or
+the daemon.
 """
 
 import threading
@@ -44,10 +25,9 @@ class AgentMailbox:
             self._request = request
 
     def get_request(self):
-        """Called from the render thread: the currently pending
-        request, or None if nothing's pending. Read-only — does not
-        clear it (unlike pop_request()), so the render side can keep
-        re-reading the same request across frames while it's shown."""
+        """The current question, or None. This does not remove it, so the main
+        thread can read it in each frame.
+        """
         with self._lock:
             return self._request
 
@@ -56,10 +36,8 @@ class AgentMailbox:
             return self._request is not None
 
     def pop_request(self):
-        """Atomically clear and return the current request (or None if
-        nothing's pending). The one mutator every request-ending code
-        path goes through — see this module's own docstring for why
-        there's no separate blocking "wait for an answer" mechanism.
+        """Remove the current question and return it, or None. All code that
+        ends a question uses this.
         """
         with self._lock:
             request, self._request = self._request, None

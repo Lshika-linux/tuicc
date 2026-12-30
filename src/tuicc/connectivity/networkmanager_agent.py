@@ -1,23 +1,13 @@
-"""networkmanager_agent.py — the D-Bus "secret agent" tuicc registers
-with NetworkManager so that activating an unknown/credential-needing
-network can prompt the user interactively (GetSecrets) instead of
-failing. Mirrors iwd_agent.py's shape closely — same AgentMailbox
-cross-thread handoff, same io.threading persistent connection + one
-dispatch thread, same stop()-replies-before-disconnect discipline —
-see iwd_agent.py's own module docstring for the reasoning behind both
-of those, unchanged here.
+"""The agent for NetworkManager: receives the question for a WiFi password.
 
-Differs from IwdAgent only where NetworkManager's own protocol
-genuinely differs — see each site below (AGENT_PATH being fixed
-rather than self-chosen, GetSecrets carrying the connection dict
-inline so no follow-up lookup call is needed, the nested-variant reply
-shape).
+It works the same as iwd_agent.py. These parts are different:
+- The path of the agent is fixed.
+- GetSecrets contains the name of the network, so no other call is
+  necessary.
+- The answer is a dict in a dict.
 
-Honesty note, same as networkmanager.py's own: NetworkManager isn't
-installed on the machine this was built on, so build_reply_for() is
-fixture-tested the same way iwd_agent.py's own is, but the live
-dispatch loop and RegisterWithCapabilities/GetSecrets round trip
-against a real NetworkManager have NOT been confirmed.
+This is not tested with a real NetworkManager. The tests examine only the
+messages.
 """
 
 from dataclasses import dataclass
@@ -31,10 +21,8 @@ from tuicc.connectivity.util import dbus_call, decode_ssid
 BUS_NAME = "org.freedesktop.NetworkManager"
 AGENT_MANAGER_PATH = "/org/freedesktop/NetworkManager/AgentManager"
 AGENT_MANAGER_INTERFACE = "org.freedesktop.NetworkManager.AgentManager"
-# Fixed/conventional path, NOT self-chosen like iwd's AGENT_PATH —
-# confirmed against NetworkManager's own first-party test suite
-# (src/tests/test-secret-agent.py). REGISTER_IDENTIFIER is a separate
-# reverse-DNS string, not a path.
+# NetworkManager calls all agents at this path. REGISTER_IDENTIFIER is a
+# name, not a path.
 AGENT_PATH = "/org/freedesktop/NetworkManager/SecretAgent"
 REGISTER_IDENTIFIER = "org.tuicc.WifiAgent"
 
@@ -49,15 +37,12 @@ SECRET_KEY = "psk"
 class PassphraseRequest:
     ssid: str
     network_path: str  # the connection's Settings.Connection path, NOT a device/AP path
-    _msg: object  # the raw jeepney Message this request answers — internal, agent-only
+    _msg: object  # the D-Bus message that gets the answer
 
 
 def build_reply_for(member, request, answer):
-    """Pure logic: mirrors iwd_agent.py's own build_reply_for exactly
-    in shape, different only in the reply's D-Bus signature —
-    NetworkManager expects a nested a{sa{sv}} secrets dict, not a bare
-    string. Kept separate from the live dispatch loop so it's
-    fixture-testable with no D-Bus connection.
+    """The answer for a D-Bus call, see build_reply_for() in iwd_agent.py.
+    NetworkManager needs the password in a dict of type a{sa{sv}}.
     """
     if member == "GetSecrets":
         body = ({SETTING_NAME: {SECRET_KEY: ("s", answer)}},)
@@ -82,10 +67,7 @@ class NetworkManagerAgent(DBusAgentBase, WifiAgent):
         )
 
     def reply_passphrase(self, passphrase: str) -> None:
-        """Called from the render thread once the UI has a typed
-        passphrase. Same shape as IwdAgent.reply_passphrase() — safe
-        from this thread, DBusRouter.send() is lock-protected.
-        """
+        """Send the password to NetworkManager. The main thread calls this."""
         request = self.mailbox.pop_request()
         if request is None:
             return
@@ -93,10 +75,7 @@ class NetworkManagerAgent(DBusAgentBase, WifiAgent):
         self._send_reply(request._msg, kind, sig, body)
 
     def cancel_current(self) -> None:
-        """User pressed Escape — replies with a real UserCanceled
-        error. Distinct from the daemon-initiated CancelGetSecrets path
-        in _handle_message below, which sends no reply at all.
-        """
+        """Tell NetworkManager that the user canceled the question (Esc)."""
         request = self.mailbox.pop_request()
         if request is None:
             return
@@ -107,10 +86,8 @@ class NetworkManagerAgent(DBusAgentBase, WifiAgent):
         no_reply = bool(msg.header.flags & MessageFlag.no_reply_expected)
 
         if member == "CancelGetSecrets":
-            # NetworkManager itself is giving up on whatever's
-            # currently pending — clear it without replying to the
-            # original GetSecrets; nothing is waiting for that reply
-            # anymore. Same as iwd's Cancel/Release handling.
+            # NetworkManager canceled its question. Remove it. No answer is
+            # necessary.
             self.mailbox.pop_request()
             if not no_reply:
                 self._send(new_method_return(msg))
@@ -123,23 +100,19 @@ class NetworkManagerAgent(DBusAgentBase, WifiAgent):
             return
 
         if member in ("SaveSecrets", "DeleteSecrets"):
-            # Out of MVP scope, same honest-error treatment as iwd's
-            # rare EAP methods — a real D-Bus error, not silence.
+            # tuicc supports only the WiFi password. Reply with an error.
             if not no_reply:
                 self._send_reply(msg, "error", CANCELED_ERROR, ())
             return
 
-        # Rare/unimplemented method — reply with a real error rather
-        # than silence, per VISION.md's R3 discipline.
+        # An unknown method. Reply with an error, so that NetworkManager
+        # does not wait.
         kind, name, body = build_reply_for(member, None, None)
         if not no_reply:
             self._send_reply(msg, kind, name, body)
 
     def _ssid_from_connection(self, connection_settings):
-        """GetSecrets' own call body already carries the full
-        connection settings dict — unlike IwdAgent._lookup_network_name(),
-        no follow-up D-Bus round trip is needed to find the ssid.
-        """
+        """The name of the network. The settings in the call contain it."""
         wireless = connection_settings.get("802-11-wireless", {})
         ssid_prop = wireless.get("ssid")
         if ssid_prop is None:

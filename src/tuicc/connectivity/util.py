@@ -12,9 +12,9 @@ NOT_RUNNING_ERRORS = (
 
 
 class DBusCallError(DBusErrorResponse):
-    """An error reply said in words. jeepney's own text starts with the
-    error's long name in brackets, which is all of it that fits in a
-    box."""
+    """An error reply of a daemon. The text is only its message, without the
+    long D-Bus name, so that it fits in a box.
+    """
 
     def __init__(self, reply, bus_name):
         super().__init__(reply)
@@ -45,21 +45,15 @@ def open_dbus_connection(bus):
 
 
 def dbus_call(connection, bus_name, path, interface, member, signature="", body=(), timeout=5):
-    """Make one D-Bus method call and return its reply body. Shared by
-    iwd.py/bluez.py (short-lived `io.blocking.DBusConnection`) and the
-    agents (persistent `io.threading.DBusRouter`) — both expose the
-    same `send_and_get_reply(msg, timeout=...)` shape, so this stays
-    connection-type-agnostic. `timeout` defaults to 5s; a call that can
-    legitimately take much longer (e.g. iwd.py's Network.Connect()
-    waiting on a full agent passphrase round-trip) must pass its own,
-    longer value explicitly.
+    """Call a D-Bus method and return the body of the reply.
 
-    Raises DBusCallError when the daemon answers with an error. Its body
-    is a plain string, which must never be handed to a caller as data.
+    This works with both connection types of jeepney. The default timeout is
+    5 s. A call that waits for the user needs a longer one.
 
-    Never makes the bus start the service: with the usual activation
-    files a mere poll would bring back a daemon the user has stopped,
-    or run iwd next to another program that manages the wifi.
+    If the daemon replies with an error, raise a DBusCallError.
+
+    The call never starts a service. A poll must not start a daemon that the
+    user stopped, or iwd when a different program controls the WiFi.
     """
     addr = DBusAddress(path, bus_name=bus_name, interface=interface)
     msg = new_method_call(addr, member, signature, body)
@@ -71,14 +65,9 @@ def dbus_call(connection, bus_name, path, interface, member, signature="", body=
 
 
 def decode_ssid(ssid_bytes: bytes) -> str:
-    """NetworkManager's AccessPoint.Ssid (and a saved profile's
-    802-11-wireless.ssid) is `ay`, a raw byte array — unlike iwd, which
-    already hands back a decoded Name string. 802.11 doesn't guarantee
-    valid UTF-8, so this tolerantly decodes (replacing anything
-    invalid) rather than letting a malformed SSID crash enumeration.
-    Shared between networkmanager.py and networkmanager_agent.py — a
-    deliberate exception to iwd.py/iwd_agent.py's usual "don't share
-    constants between backend and agent" precedent, since this is real
-    tested logic with an edge case, not a bare constant.
+    """Change the name of a network from bytes into text.
+
+    NetworkManager gives bytes, and they are not always correct UTF-8. Bytes
+    that are not correct are replaced.
     """
     return bytes(ssid_bytes).decode("utf-8", errors="replace")

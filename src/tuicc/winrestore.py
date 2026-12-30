@@ -1,23 +1,21 @@
-"""Saved window layouts: which app is on which workspace, tiled how or
-floating where, and bringing that back.
+"""Saves the layout of the windows and loads it again.
 
     WMState -> capture_session() -> save_session() -> TOML file
     TOML file -> load_session() -> RestoreState.begin() -> advance()
 
-A restore is a number of ordinary launches: pending_moves.py starts every
-app, recognizes its window and puts it on its workspace, just like for
-the launcher. Once a workspace has all of its windows,
-Provider.arrange_tiled() makes the saved arrangement out of them. See
+To load a layout, tuicc starts each app in the usual way, see
+pending_moves.py. When a workspace has all its windows,
+Provider.arrange_tiled() arranges them. See
 CLAUDE/NOTES/design-decisions.md#session-restore-replay.
 
-What comes back is the app, not what it had open. Two exceptions, both
-in the file: the folder a terminal was in ("directory", saved by itself)
-and whatever the user wrote down for a window as "open", which its app
-gets like a file clicked in a file manager. tuicc doesn't record what a
-process was started with, see #winrestore-app-id-capture.
+The apps come back, but not the files that were open in them. There are two
+exceptions in the file:
+- "directory": the folder of a terminal. tuicc saves it.
+- "open": a file or folder for the app. The user writes it.
 
-Floating geometry is normalized (0..1, like Window.rect), so a layout
-still makes sense on another screen.
+tuicc does not save the command of a process, see
+#winrestore-app-id-capture. Positions of floating windows are 0..1, so that
+they fit all screens.
 """
 
 import os
@@ -189,10 +187,11 @@ def _check_tree(tree: dict) -> None:
 
 
 def load_session(path: Path) -> list[dict]:
-    """Read a previously saved layout back into the same shape
-    capture_session() produces. Raises OSError, or ValueError if the
-    file isn't such a layout: it is meant to be edited by hand, and
-    everything that uses the entries relies on their shape."""
+    """Read a saved layout. The result is the same as from capture_session().
+
+    The user can edit the file, so its content is examined. If it is not
+    correct, raise a ValueError. If it cannot be read, raise an OSError.
+    """
     with open(path, "rb") as f:
         entries = tomllib.load(f).get("region", [])
     try:
@@ -223,9 +222,9 @@ CLOSE_TIMEOUT_SECONDS = 10.0
 EXIT_TIMEOUT_SECONDS = 2.0
 # Not everything at once, or a big layout brings the computer to a halt.
 LAUNCH_INTERVAL_SECONDS = 0.3
-# An app may open more windows than it was asked for, a browser those of
-# its last session. So it gets this long after each window before it is
-# launched again, and what comes by itself takes the place of a launch.
+# The time to wait after each window of an app before the app is started
+# again. Some apps open more windows by themselves, for example a browser
+# with its last session. Such a window is used in place of a new start.
 SAME_APP_PAUSE_SECONDS = 2.0
 # A workspace is arranged when all of its windows are there. If one takes
 # long, the others don't wait for it any longer than this.
@@ -255,10 +254,13 @@ class Slot:
 
 @dataclass(eq=False)
 class RegionPlan:
-    """One workspace of a saved layout. tree is the saved one with a
-    "slot" in every window, None if there is nothing to arrange.
-    arranged is which windows are arranged already, unsized what still
-    has to get its size, see Provider.size_tiled()."""
+    """One workspace of a saved layout.
+
+    - tree: the saved tree with a "slot" in each window, or None.
+    - arranged: the windows that are already arranged.
+    - unsized: the tree that still needs its sizes, see
+      Provider.size_tiled().
+    """
     target_region: str
     slots: list[Slot]
     tree: dict | None
@@ -353,9 +355,11 @@ def _give(slot: Slot, window_id: str, provider, now: float, names) -> None:
 
 
 def _use_extra(restore, slot, window_id, provider, state, now, names) -> None:
-    """window_id is a further one from slot's launch. If the first has
-    closed (an updater, a splash screen), it is the real one. Otherwise
-    it saves launching the app again."""
+    """Use one more window from the same app start.
+
+    If the first window is closed (an updater, a start screen), this is the
+    real one. If not, it takes the place of one more start of the app.
+    """
     if slot not in restore.slots:
         return
     if slot.window_id not in {w.id for w in state.all_windows()}:
@@ -464,16 +468,16 @@ def _size_where_shown(regions: list[RegionPlan], provider, state: WMState) -> No
 def advance(
     restore: RestoreState, provider, state: WMState, now: float, launch, names=None, watching: bool = True, in_front: bool = False,
 ) -> tuple[str, bool] | None:
-    """One frame's worth of loading a layout. launch(slot) starts one
-    app and returns what went wrong, None if nothing did. names are the
-    WM's configured workspace names. watching: pending_moves.py still
-    looks out for windows of the layout, which may be more than there
-    are slots (an updater's comes first). Once it doesn't, the windows
-    are the user's again and nothing is arranged any more. in_front:
-    tuicc has the focus, and may cover what still needs its size.
+    """Do the work of one frame. Return (message, True if it is about a
+    problem), or None.
 
-    Returns a message to show and whether it is about a problem, None
-    for nothing to say.
+    - launch(slot) starts one app and returns an error message or None.
+    - names: the workspace names from the config of the WM.
+    - watching: True while pending_moves.py waits for windows of the layout.
+      After that, nothing is arranged, because the windows belong to the
+      user again.
+    - in_front: True if tuicc has the focus. It can then cover windows that
+      still need their sizes.
     """
     if not in_front:
         _size_where_shown(restore.regions, provider, state)

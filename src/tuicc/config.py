@@ -1,4 +1,5 @@
-"""Config loader: combines the packaged default with the user's own config.toml.
+"""Config loader: combines the packaged default with the config.toml of the
+user.
 
     src/tuicc/defaults/config.toml (packaged)  ──┐
                                                  ├─> merged Config
@@ -7,27 +8,15 @@
     src/tuicc/presets/<N>.toml (packaged) ───────┤
     ~/.config/tuicc/presets/<N>.toml (user) ─────┘ (referenced by layout.preset)
 
-If the user's config file is missing, it is created by copying the
-packaged default — so there is always a real, editable file at a
-predictable location, never a silent in-memory fallback the user
-can't see or edit.
+If the user has no config file, tuicc makes a copy of the packaged default.
+Thus there is always a file that the user can read and change.
 
-Presets follow the exact same pattern, but per-preset-number instead of
-a single file: ~/.config/tuicc/presets/<N>.toml is where a preset ACTUALLY
-lives once it's been used — copied from the packaged src/tuicc/presets/
-templates the first time that number is requested, if the user doesn't
-already have their own. This (not a single shared layout file) is
-deliberate: [layout] preset stays live-switchable (changing the number in
-config.toml picks a different file, any time, not just on first run), a
-live resize/save-preset feature has a real per-number file to write to,
-and none of it can collide with or corrupt config.toml's hand-written
-[theme]/[navigation.keys]/etc — which Python's tomllib can't write back
-out anyway without losing comments and formatting.
+Presets work the same way, with one file for each number. The layout is not
+in config.toml, because tuicc writes layouts, and tomli_w removes all
+comments from a file.
 
-Beyond layout, this also resolves [theme] colors (via theme.py) and
-[navigation.keys] keybindings (via keybinds.py) into ready-to-use
-values — config.py is where raw TOML becomes the objects/numbers
-the rest of tuicc actually consumes.
+This module also changes [theme] into colors (theme.py) and
+[navigation.keys] into key codes (keybinds.py).
 """
 import contextlib
 import re
@@ -49,21 +38,14 @@ PACKAGED_PRESETS_DIR = PACKAGE_DIR / "presets"
 USER_CONFIG_PATH = Path.home() / ".config" / "tuicc" / "config.toml"
 USER_PRESETS_DIR = Path.home() / ".config" / "tuicc" / "presets"
 
-# Theme presets — a user-saved [theme] snapshot per numbered file,
-# same shape as USER_PRESETS_DIR's layout files but its own directory
-# (a theme preset and a layout preset sharing a number would mean
-# nothing to each other, so keeping them in one namespace would just
-# be confusing). No PACKAGED_ counterpart: the built-in named schemes
-# (theme_presets.py's BUILTIN_THEME_PRESETS) are hardcoded, not
-# shipped as files — there's no reason a user would want to hand-edit
-# "Dracula" itself in place the way a layout preset invites editing.
+# Theme presets that the user saved: one [theme] table in each numbered
+# file. They have a separate directory, because the numbers have no relation
+# to the layout presets. The built-in themes are in theme_presets.py, not in
+# files.
 USER_THEME_PRESETS_DIR = Path.home() / ".config" / "tuicc" / "theme_presets"
 
-# Must match modules/winrestore.py's own SLOT_COUNT — duplicated rather
-# than imported, since config.py sits below modules/ in the dependency
-# order (modules import from config, never the reverse). Slot count
-# isn't exposed as configurable today, same as it wasn't before
-# per-slot names existed.
+# This must be the same as SLOT_COUNT in modules/winrestore.py. It cannot be
+# imported, because modules import config.
 WINRESTORE_SLOT_COUNT = 3
 
 
@@ -88,13 +70,9 @@ class Config:
     weather_lat: float | None
     weather_lon: float | None
     weather_name: str | None
-    # A short display badge (e.g. "PRG") for the compact box line —
-    # deliberately NOT auto-derived from weather_name (a real
-    # IATA-style code needs a whole cities database this project isn't
-    # going to embed for a cosmetic detail) and NOT named weather_code:
-    # that name is already Open-Meteo's own JSON field for the WMO
-    # condition code, parsed inside weather.py — a different thing
-    # entirely, kept unambiguous even though they're unrelated.
+    # A short label for the small box, for example "PRG". The user writes
+    # it, because tuicc has no list of cities. "weather_code" is a different
+    # thing: the WMO condition code in weather.py.
     weather_city_code: str | None
     weather_geoclue: bool
     weather_ip_approx: bool
@@ -124,11 +102,10 @@ def ensure_user_config_exists() -> None:
 
 
 def ensure_preset_exists(preset_number: int) -> Path:
-    """Returns the path to preset_number's live, user-editable file —
-    ~/.config/tuicc/presets/<N>.toml — copying it there from the packaged
-    template the first time this preset number is used. Never touches an
-    already-existing user file (so live edits, or a future resize mode's
-    saves, are never silently overwritten by this).
+    """Return the path of the user's file for this preset.
+
+    If the file does not exist, make a copy of the packaged one. An existing
+    file is never changed.
     """
     user_path = USER_PRESETS_DIR / f"{preset_number}.toml"
     if user_path.exists():
@@ -147,15 +124,10 @@ def ensure_preset_exists(preset_number: int) -> Path:
 
 
 def ensure_all_packaged_presets_exist() -> None:
-    """Materializes EVERY packaged preset into USER_PRESETS_DIR up
-    front, not just whichever one [layout] preset currently points at.
-    Without this, a preset only gets copied over the first time it's
-    actually loaded — fine for load_config()'s own single number, but
-    cycle_preset (F4) and anyone browsing ~/.config/tuicc/presets/ by
-    hand should see every packaged option as a real, editable file from
-    the start, not only after switching to it once. Reuses
-    ensure_preset_exists()'s own guarantee: never touches a preset
-    number that already has a user file.
+    """Copy all packaged presets that the user does not have yet.
+
+    Then the F4 key and the preset directory show all of them from the
+    start. Existing files are never changed.
     """
     if not PACKAGED_PRESETS_DIR.exists():
         return
@@ -197,10 +169,7 @@ def _build_layout(data: dict, preset_number: int) -> Layout:
         fw = box_data.get("fw")
         h = box_data.get("h")
         fh = box_data.get("fh")
-        # Exactly one of w/fw, and independently exactly one of h/fh —
-        # see layout.py's own module docstring for why a box's
-        # width/height can't silently mean two things at once, or
-        # nothing at all, on either axis.
+        # A box needs one of w/fw and one of h/fh, see layout.py.
         if (w is None) == (fw is None):
             raise ValueError(
                 f"box {box_data['name']!r} in preset {preset_number} needs "
@@ -214,9 +183,7 @@ def _build_layout(data: dict, preset_number: int) -> Layout:
                 f"{'both' if h is not None else 'neither'}"
             )
         fh_auto = box_data.get("fh_auto", False)
-        # Only meaningful alongside fh — see layout.py's own module
-        # docstring. A ratio (h) box has no fh value for this to
-        # recompute in the first place.
+        # fh_auto calculates fh, so it needs an fh and not a ratio (h).
         if fh_auto and fh is None:
             raise ValueError(
                 f"box {box_data['name']!r} in preset {preset_number} sets "
@@ -239,10 +206,11 @@ def _build_layout(data: dict, preset_number: int) -> Layout:
 
 
 def write_atomically(path: Path, text: str) -> None:
-    """Replaces what is in path in one step: a crash or a full disk can't
-    leave half a file behind. Where path is a symlink, as in a config kept
-    in a dotfiles repository, it stays one, and the file it leads to is
-    replaced.
+    """Replace the content of a file in one step.
+
+    A crash or a full disk then cannot leave half a file. If the path is a
+    symlink (a config in a dotfiles repository), the link stays and its
+    target is replaced.
     """
     path = path.resolve()
     tmp_path = path.with_name(path.name + ".tmp")
@@ -253,11 +221,10 @@ def write_atomically(path: Path, text: str) -> None:
 
 
 def next_free_preset_number() -> int:
-    """The lowest preset number nothing currently uses — checked against
-    BOTH packaged and user preset dirs, so a resize-mode save never picks
-    a number that a not-yet-materialized packaged preset would later
-    claim (ensure_preset_exists() copies packaged -> user lazily, on
-    first use of that number).
+    """The lowest preset number that is not used.
+
+    The packaged presets also count, because tuicc can copy them to the
+    user's directory later.
     """
     existing = []
     for preset_dir in (USER_PRESETS_DIR, PACKAGED_PRESETS_DIR):
@@ -271,14 +238,10 @@ def next_free_preset_number() -> int:
 
 
 def save_new_preset(layout: Layout) -> int:
-    """Writes layout as a brand-new numbered preset file under
-    USER_PRESETS_DIR, atomically. Never touches an existing preset
-    number — picks the next free one via next_free_preset_number(),
-    since tomli_w's round-trip would silently strip any hand-written
-    comments a regenerated file can't get back. Returns the preset
-    number used; never touches config.toml itself — set_active_preset()
-    is the comment-safe companion that switches config.toml's [layout]
-    preset over to a number this wrote.
+    """Save the layout as a new preset and return its number.
+
+    Existing presets are not changed. config.toml is also not changed, see
+    set_active_preset().
     """
     preset_number = next_free_preset_number()
     save_layout_to_preset(layout, preset_number)
@@ -286,9 +249,8 @@ def save_new_preset(layout: Layout) -> int:
 
 
 def next_free_theme_preset_number() -> int:
-    """Same reasoning as next_free_preset_number(), but only over
-    USER_THEME_PRESETS_DIR — there's no packaged theme-preset dir to
-    also reserve numbers against (see that constant's own comment).
+    """The lowest theme preset number that is not used. There are no packaged
+    theme files.
     """
     existing = []
     if USER_THEME_PRESETS_DIR.exists():
@@ -301,12 +263,9 @@ def next_free_theme_preset_number() -> int:
 
 
 def save_new_theme_preset(theme_values: dict) -> int:
-    """Writes theme_values (get_raw_theme_values()'s own shape — every
-    [theme] role's current raw string/list value) as a brand-new
-    numbered file under USER_THEME_PRESETS_DIR. Returns the number
-    used. Mirrors save_new_preset()'s layout equivalent exactly, one
-    level simpler: a theme preset is just one [theme] table, no boxes
-    to convert.
+    """Save the theme as a new file and return its number.
+
+    theme_values is the result of get_raw_theme_values().
     """
     preset_number = next_free_theme_preset_number()
     USER_THEME_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
@@ -321,10 +280,7 @@ def load_theme_preset(preset_number: int) -> dict:
 
 
 def available_theme_preset_numbers() -> list[int]:
-    """Every user theme preset number that exists, sorted — feeds
-    theme_presets.py's preset_cycle_list() the same way
-    available_preset_numbers() feeds resize mode's F4 for layouts.
-    """
+    """The numbers of all saved theme presets, sorted."""
     numbers = []
     if USER_THEME_PRESETS_DIR.exists():
         for path in USER_THEME_PRESETS_DIR.glob("*.toml"):
@@ -336,29 +292,20 @@ def available_theme_preset_numbers() -> list[int]:
 
 
 def set_theme_colors(values: dict) -> None:
-    """Switches EVERY role in values over to its new value, in one
-    call — applying a whole theme preset (built-in or user-saved) at
-    once. Just set_theme_color() called once per role: each call
-    already does its own safe, comment-preserving read+write pass, and
-    a preset apply is a rare, human-triggered action (never per-frame),
-    so 8 separate file rewrites costs nothing worth optimizing away in
-    exchange for a second, parallel patching code path.
+    """Write all roles of a theme preset into config.toml.
+
+    Each role is one separate write that keeps the comments of the file.
+    Themes change rarely, so 8 writes are not a problem.
     """
     for role, value in values.items():
         set_theme_color(role, value)
 
 
 def save_layout_to_preset(layout: Layout, preset_number: int) -> None:
-    """Overwrites preset_number's user-dir file in place with layout —
-    unlike save_new_preset, reuses the existing number instead of
-    minting a new one. Used by resize mode's F3 to update the preset
-    you're actively iterating on, so repeated saves during one editing
-    session don't pile up a new numbered file each time. Strips any
-    hand-written comments the file had (tomli_w round-trip, same
-    one-time cost save_new_preset's docstring documents for a
-    brand-new file) — accepted because this only fires on a preset the
-    user is actively reshaping via resize mode, not a hands-off
-    reference file. Its other settings ([preset] min_cols/min_rows) stay.
+    """Replace the layout in an existing preset. F3 in resize mode uses this.
+
+    tomli_w removes the comments from the file. The [preset] table
+    (min_cols/min_rows) stays.
     """
     USER_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
     path = USER_PRESETS_DIR / f"{preset_number}.toml"
@@ -367,29 +314,19 @@ def save_layout_to_preset(layout: Layout, preset_number: int) -> None:
 
 
 def pick_preset_for_size(cols: int, rows: int) -> int | None:
-    """Best-fitting preset for a terminal grid this size, among presets
-    that opt in via their own [preset] min_cols/min_rows table — a
-    preset with no such table (every packaged preset, today) never
-    participates, so this returns None and load_config()'s own
-    [layout] preset value wins unchanged for anyone who hasn't set
-    this up. Exists because two machines can report the identical
-    pixel resolution and still hand curses a completely different
-    cell grid (font size, DPI/output scale) — see
-    CLAUDE/NOTES/design-decisions.md#preset-auto-select-by-size for
-    the fuller reasoning.
+    """The best preset for a terminal of this size, or None.
 
-    "Best fit" = the largest min_cols*min_rows product among presets
-    that still actually fit this grid (cols >= min_cols and
-    rows >= min_rows) — not the closest by absolute difference (could
-    pick one that doesn't actually fit) and not merely the smallest
-    fitting one (would under-use a screen a bigger preset was designed
-    for). Ties broken by preset number, lowest wins, purely for
-    determinism.
+    Only presets with a [preset] table (min_cols/min_rows) are compared. If
+    there are none, [layout] preset from the config applies. Two computers
+    with the same resolution can have a different number of cells, because
+    their fonts are different, see
+    CLAUDE/NOTES/design-decisions.md#preset-auto-select-by-size.
 
-    Read-only — unlike ensure_preset_exists(), never copies a packaged
-    preset into USER_PRESETS_DIR just to probe it; load_config()'s own
-    ensure_all_packaged_presets_exist() call already guarantees every
-    packaged preset is materialized before this ever needs to run.
+    The best preset is the largest one that fits. If two have the same size,
+    the lower number is used.
+
+    This function only reads. load_config() copies the packaged presets
+    before.
     """
     best_number = None
     best_score = -1
@@ -419,10 +356,7 @@ def pick_preset_for_size(cols: int, rows: int) -> int | None:
 
 
 def available_preset_numbers() -> list[int]:
-    """Every preset number that actually exists somewhere — packaged or
-    user — sorted. Used by resize mode's preset-cycling (F4) to know
-    what "next" means; a number present in both dirs only counts once.
-    """
+    """All preset numbers, packaged and user, sorted. F4 uses this list."""
     numbers = set()
     for preset_dir in (USER_PRESETS_DIR, PACKAGED_PRESETS_DIR):
         if preset_dir.exists():
@@ -439,15 +373,12 @@ _SECTION_HEADER = re.compile(r"\[\s*([^\[\]]+?)\s*\]\s*(#.*)?")
 
 
 def _patch_config_line(section: str, key: str, replacement_line: str) -> None:
-    """Rewrites only the first `key = ...` line found inside `[section]`
-    in USER_CONFIG_PATH, leaving every other line — comments included
-    — byte-for-byte untouched. Not a tomllib/tomli_w round-trip, which
-    would silently strip comments. Shared by set_active_preset,
-    set_theme_color, set_winrestore_name. If `key` (or even `[section]`)
-    isn't found, it's appended rather than silently doing nothing —
-    needed for set_winrestore_name, since [winrestore] may not exist in
-    an older config.toml yet. Raises ValueError and leaves the file alone
-    if tuicc couldn't start with the result.
+    """Change one `key = ...` line in a [section] of config.toml.
+
+    All other lines stay the same, also the comments. (tomli_w removes
+    comments.) If the key or the section does not exist, it is added. If
+    tuicc could not start with the result, the file is not changed and a
+    ValueError is raised.
     """
     lines = USER_CONFIG_PATH.read_text(encoding="utf-8").splitlines(keepends=True)
     if lines and not lines[-1].endswith("\n"):
@@ -487,28 +418,22 @@ def set_active_preset(preset_number: int) -> None:
 
 
 def set_theme_color(role: str, value: str) -> None:
-    """Switches config.toml's [theme] role over to value (a named
-    color, a hex string, or "inherit" — the formats the help menu's
-    live color editor accepts; an [R, G, B] list isn't practical to
-    type into a single-line field and isn't supported here, only by
-    hand-editing config.toml directly).
+    """Write one [theme] role into config.toml.
+
+    The value is a color name, a hex color or "inherit". The [R, G, B]
+    format is possible only in the file.
     """
-    # tomli_w.dumps, not an f-string: value is free text (help_mode's
-    # color editor lets you type any printable char) and needs real
-    # TOML escaping — a literal `"` would otherwise terminate the
-    # string early and corrupt config.toml on next load.
+    # tomli_w.dumps() escapes the text. The user can type any character, and
+    # a `"` would make the file incorrect.
     _patch_config_line("theme", role, tomli_w.dumps({role: value}))
 
 
 def set_winrestore_name(slot: int, value: str) -> None:
-    """Switches config.toml's [winrestore] name_<slot> over to value —
-    the winrestore module's rename action. value may be empty (clearing
-    a custom name back to the "Slot <N>" default — see load_config's
-    winrestore_names).
+    """Write the name of a saved layout into config.toml.
+
+    An empty name gives the default "Slot <N>" again.
     """
-    # See set_theme_color's matching comment — same free-text-needs-
-    # real-escaping reasoning (slot names accept the same printable
-    # range, including `"`).
+    # Escape the text, see set_theme_color().
     key = f"name_{slot}"
     _patch_config_line("winrestore", key, tomli_w.dumps({key: value}))
 
@@ -517,9 +442,12 @@ _last_raw_config = {}
 
 
 def _raw_config() -> dict:
-    """config.toml as it is on disk. The help page asks on every frame,
-    so someone may well be in the middle of editing it: while it isn't
-    valid TOML, this is what it said before. {} if there is none."""
+    """The content of config.toml, or {} if there is no file.
+
+    The help page reads this in each frame, and the user can change the file
+    at the same time. While the file is not correct TOML, this returns the
+    last correct content.
+    """
     global _last_raw_config
     try:
         _last_raw_config = load_toml(USER_CONFIG_PATH)
@@ -531,55 +459,35 @@ def _raw_config() -> dict:
 
 
 def get_raw_theme_values() -> dict:
-    """Every [theme] role's CURRENT raw value straight from
-    config.toml, all at once — strings ("cyan", "#7dd3fc", "inherit")
-    or [R, G, B] lists, exactly as written, not Config.theme's already-
-    resolved curses color numbers. Used by the help menu's color editor
-    to show what every role actually is right now, and to prefill the
-    one being edited. {} if config.toml or its [theme] section is
-    missing (e.g. an out-of-date config.toml predating a role a newer
-    default added) — a role simply won't show a current value, not a
-    crash.
+    """The [theme] values as they are written in config.toml.
+
+    The color editor shows them. Config.theme cannot be used, because it
+    contains curses color numbers. If a role is not in the file, it is not
+    in the result.
     """
     return _raw_config().get("theme", {})
 
 
 def get_raw_navigation_keys() -> dict:
-    """Every [navigation.keys] binding's raw string value from
-    config.toml (e.g. "F1", "Ctrl+L", "Left"), used by the help menu's
-    keybinds reference. Deliberately not built from Config.keybinds'
-    already-resolved codes via keybinds.key_label() — that can't
-    recover a Ctrl+<letter> name from its resolved code at all (see
-    keybinds.py's own docstring on this), so it would show "?" for
-    exactly the shortcuts most worth listing. Reading the original
-    string straight from the file sidesteps that class of bug entirely
-    instead of working around it after the fact. {} if config.toml or
-    this section is missing.
+    """The [navigation.keys] values as they are written in config.toml.
+
+    The help page shows them. Config.keybinds contains key codes, and a code
+    cannot always be changed back into a name such as "Ctrl+L".
     """
     return _raw_config().get("navigation", {}).get("keys", {})
 
 
 def get_raw_power_menu_actions() -> list[dict]:
-    """The [[power_menu.action]] entries straight from config.toml,
-    each with its own "label"/"shortcut" exactly as written — same
-    reasoning as get_raw_navigation_keys, for the same reason (a
-    shortcut is typically "Ctrl+<letter>"). [] if config.toml or this
-    section is missing.
+    """The [[power_menu.action]] entries as they are written in config.toml,
+    see get_raw_navigation_keys().
     """
     return _raw_config().get("power_menu", {}).get("action", [])
 
 
 def _build_winrestore_names(user_data: dict) -> dict:
-    """{1: name, 2: name, 3: name} — falsy (missing key entirely, or an
-    empty string from clearing a rename back out) both fall back to
-    "Slot <N>". [winrestore] itself may not exist at all in a
-    config.toml predating this feature, so .get() at every level, same
-    "missing key -> sane default, never a crash" treatment
-    fullscreen_only gets in load_config() below. A separate function
-    (not inlined into load_config) purely so it's testable without a
-    full config.toml fixture, same reasoning resolve_color()/
-    resolve_key() are their own functions instead of being written
-    inline where they're used.
+    """The names of the saved layouts: {1: name, 2: name, 3: name}.
+
+    If a name is empty or not in the config, it is "Slot <N>".
     """
     winrestore_data = user_data.get("winrestore", {})
     return {
@@ -590,39 +498,20 @@ def _build_winrestore_names(user_data: dict) -> dict:
 
 def _build_weather_config(user_data: dict) -> dict:
     """[weather] -> {"lat", "lon", "name", "code", "geoclue", "ip_approx"}.
-    .get()-with-default (not direct indexing): [weather] is new and
-    optional, ships commented out by default — a config predating it
-    genuinely lacks the section, and load_config() must not crash on
-    every launch for every config seeded before this landed (same
-    reasoning as [audio]'s own audio_backend_name above). But once the
-    section IS present, it must resolve to a real, usable location —
-    see CLAUDE/NOTES/design-decisions.md#weather-location-sources for
-    why there's deliberately no silent auto-detect fallback between
-    the explicit sources (CONTRIBUTING.md's no-silent-fallback rule,
-    same style _build_control_toggles below already follows).
-    `code` (the compact box line's optional display badge) has no
-    validation of its own — purely cosmetic, a personal preference the
-    user types themselves (CONTRIBUTING.md's "no hardcoded personal
-    preferences" rule — this project doesn't guess or derive one).
 
-    `location_file` (GitHub issue #10) is a fourth source, for anyone
-    who commits config.toml to a public dotfiles repo: lat/lon live in
-    their own separate file instead (gitignored by the user, not
-    tuicc's concern), so the coordinates never end up in version
-    control at all. Flat TOML, no [weather] header of its own — the
-    file's only job is holding lat/lon, nothing else to namespace.
-    Counted as the same "direct coordinates" source as lat/lon set
-    inline (they're two ways of writing the same thing), mutually
-    exclusive against geoclue/ip_approx same as every other pair — see
-    the single count-based check below, added at the same time as this
-    fourth source: found live, the original three never actually
-    enforced "exactly one" against EACH OTHER either (lat/lon set
-    together with geoclue=true silently resolved via weather.py's own
-    precedence order, not a config-time error) despite
-    design-decisions.md already documenting "no silent auto-detect
-    fallback between explicit sources" as the intent — a real gap this
-    closes for all four sources uniformly, not a location_file-only
-    special case.
+    The section is optional. If it is there, it must have exactly one source
+    for the location, or a ValueError is raised. tuicc does not select a
+    source by itself, see
+    CLAUDE/NOTES/design-decisions.md#weather-location-sources.
+
+    The sources are:
+    - lat and lon
+    - location_file: a separate TOML file with lat and lon. The user can
+      then publish config.toml without the location.
+    - geoclue
+    - ip_approx
+
+    `code` is only a label, so it is not examined.
     """
     weather_data = user_data.get("weather")
     if weather_data is None:
@@ -664,16 +553,15 @@ def _build_weather_config(user_data: dict) -> dict:
 
 
 def _build_control_toggles(user_data: dict) -> list:
-    """[[control.toggle]] -> a list of {"label", "shell_true", "states"}
-    dicts. .get()-with-default (not direct indexing): the packaged
-    default ships every example commented out, so a fresh install's
-    control.toggle is legitimately absent. A 2-state on/off toggle and
-    a 3+-state cycle share one contract here — see CLAUDE/VISION.md's
-    R5 section for why. Every state but the last must have its own
-    status_command (checked in order, first match wins; the last is
-    implied by elimination). A non-last state missing status_command,
-    or any state missing name/command, raises rather than inventing a
-    default (see CONTRIBUTING.md's no-silent-fallback rule).
+    """[[control.toggle]] -> a list of {"label", "shell_true", "states"}.
+
+    A toggle has 2 or more states, so on/off and a cycle work the same way.
+    Each state except the last needs a status_command. They run in sequence,
+    and the first that succeeds is the current state. If none succeeds, it
+    is the last state.
+
+    A state without a necessary value raises a ValueError. The section is
+    optional.
     """
     toggles = []
     for toggle_data in user_data.get("control", {}).get("toggle", []):
@@ -708,18 +596,13 @@ def _build_control_toggles(user_data: dict) -> list:
     return toggles
 
 
-# Every metric modules/sysmon.py's own stats grid knows how to render —
-# _build_sysmon_blocks (below) validates every [[sysmon.block]] entry's
-# "metric" against this set, loudly (ValueError), rather than letting a
-# typo'd metric name silently vanish from the grid.
+# The metrics that modules/sysmon.py can draw. An unknown metric in
+# [[sysmon.block]] raises a ValueError, so that a typing error is not
+# hidden.
 SYSMON_METRICS = {"cpu", "ram", "disk", "load", "cputemp", "hot", "swap"}
 
-# Today's packaged layout, reproduced exactly — used whenever [sysmon]
-# has no [[block]] entries at all (a fresh install, or an existing
-# config.toml predating this landing), so nothing changes visually for
-# anyone who hasn't opted into customizing it. load/swap deliberately
-# have no warning/urgent (None) — see modules/sysmon.py's own module
-# docstring for why those two aren't threshold-colored at all.
+# The default grid, used if the config has no [[sysmon.block]]. "load" and
+# "swap" have no limits, see modules/sysmon.py.
 DEFAULT_SYSMON_BLOCKS = [
     {"metric": "cpu", "enabled": True, "column": 1, "row": 1, "warning": 70, "urgent": 90, "label": None},
     {"metric": "cputemp", "enabled": True, "column": 1, "row": 2, "warning": 75, "urgent": 90, "label": None},
@@ -732,15 +615,13 @@ DEFAULT_SYSMON_BLOCKS = [
 
 
 def _build_sysmon_blocks(user_data: dict) -> list:
-    """[[sysmon.block]] -> a list of {"metric", "enabled", "column",
-    "row", "warning", "urgent", "label"} dicts. See
-    CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid for why this is
-    config-driven rather than constants in modules/sysmon.py. Falls
-    back to DEFAULT_SYSMON_BLOCKS when [sysmon] has no [[block]]
-    entries. "row" is this block's order within its column, not a
-    literal shared index — columns can have different block counts, so
-    gaps are fine. warning/urgent default to None (never
-    threshold-colored) when a metric doesn't set either.
+    """[[sysmon.block]] -> a list of {"metric", "enabled", "column", "row",
+    "warning", "urgent", "label"}.
+
+    If there are no entries, the result is DEFAULT_SYSMON_BLOCKS. "row"
+    gives only the sequence in the column, so there can be numbers that are
+    not used. If warning and urgent are None, the metric has no color
+    limits. See CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid.
     """
     raw_blocks = user_data.get("sysmon", {}).get("block")
     if not raw_blocks:
@@ -779,16 +660,11 @@ def _build_sysmon_blocks(user_data: dict) -> list:
 
 
 def load_config(preset_override: int | None = None) -> Config:
-    """preset_override, when given, wins over [layout] preset in
-    config.toml for THIS load only — never written back to the file.
-    This is deliberately not the same thing as F4/F5's own
-    set_active_preset()/save_new_preset(), which do persist: an
-    auto-selected preset (see pick_preset_for_size()) reflects
-    "what fits THIS machine's screen right now", not a standing user
-    preference, and silently overwriting a manually-chosen preset
-    number in config.toml just because tuicc happened to launch on a
-    smaller/bigger grid this one time would be exactly the kind of
-    hidden-default behavior this codebase's own principles reject.
+    """Read and examine the configuration.
+
+    preset_override replaces [layout] preset for this run only. It comes
+    from pick_preset_for_size() and depends on the current screen, so it is
+    not written to the file.
     """
     ensure_user_config_exists()
     ensure_all_packaged_presets_exist()
@@ -803,16 +679,10 @@ def _build_config(user_data: dict, preset_override: int | None) -> Config:
     tab_order_mode = user_data["navigation"]["tab_order"]
     provider_name = user_data["wm"]["provider"]
     total_workspaces = user_data["wm"]["total_workspaces"]
-    # New key, added after workspace_mode="autodetect" (get_config()
-    # parsing — see wm_config_parser.py) already existed as the only
-    # behavior — .get()-with-default so an existing config.toml that
-    # predates this doesn't crash on load, same "unconfigurable-but-
-    # working fallback" treatment self_app_id/fullscreen_only below
-    # already get. "manual" is the escape hatch for whatever
-    # autodetect genuinely can't see (a dynamically exec-generated
-    # binding, no static declaration at all) — an explicit,
-    # user-declared list, still unioned against whatever real regions
-    # exist (sidebar.py's slot_ids()), same as autodetect's own list.
+    # The default is "autodetect": the workspace names come from the config
+    # of the WM, see wm_config_parser.py. "manual" is for names that are not
+    # written there, for example if a script makes them. In both modes,
+    # workspaces that exist are also shown, see sidebar.slot_ids().
     workspace_mode = user_data["wm"].get("workspace_mode", "autodetect")
     workspace_names = user_data["wm"].get("workspace_names")
     if workspace_mode not in ("autodetect", "manual"):
@@ -825,11 +695,8 @@ def _build_config(user_data: dict, preset_override: int | None) -> Config:
             "list the workspace names/numbers to show, e.g. "
             'workspace_names = ["1", "2", "chat"]'
         )
-    # Off by default: a configured "8:VIII"-style name shows as just
-    # "VIII" (wm_config_parser.workspace_display_label()) — the number
-    # is already redundant to look at once it's also the slot's own
-    # position in the sidebar. Set true to see the configured name in
-    # full, number included, exactly as it's used in WM commands.
+    # False: "8:VIII" is shown as "VIII". The position in the sidebar
+    # already shows the number. True: the full name is shown.
     show_workspace_number = user_data["wm"].get("show_workspace_number", False)
     self_app_id = user_data["wm"].get("self_app_id") or None
     return_to_origin = user_data["wm"].get("return_to_origin", False)
@@ -842,60 +709,31 @@ def _build_config(user_data: dict, preset_override: int | None) -> Config:
     keybinds = {}
     for action, key_name in user_data["navigation"]["keys"].items():
         keybinds[action] = resolve_key(key_name)
-    # new_preset was added after [navigation.keys] otherwise stopped
-    # gaining entries — ensure_user_config_exists() only ever copies the
-    # packaged default ONCE, never merges newly-added keys into an
-    # existing user config.toml, so anyone who set theirs up before this
-    # key existed would hit a bare KeyError the first time main.py reads
-    # cfg.keybinds["new_preset"], same as every other keybind access in
-    # this codebase (no .get() fallback anywhere else either — this one
-    # gets a narrow exception specifically because it's new, not because
-    # the general pattern should be defensive everywhere). Same
-    # unconfigurable-but-working fallback shape as [wm]'s self_app_id/
-    # return_to_origin/fullscreen_only above.
+    # The user's config.toml can be older than a key. tuicc copies the
+    # default file only one time and does not add new keys to it. Thus each
+    # key that came later needs a default here.
     keybinds.setdefault("new_preset", resolve_key("F5"))
-    # Same reasoning as new_preset's own setdefault above, for the same
-    # ensure_user_config_exists()-only-copies-once reason — "scan" was
-    # added after [navigation.keys] for connectivity.py's level-2 wifi/
-    # bluetooth browsing.
+    # For browsing in connectivity.py.
     keybinds.setdefault("scan", resolve_key("s"))
-    # Same reasoning again — these three followed "scan" into
-    # [navigation.keys] for connectivity.py's wifi-only forget/connect-
-    # hidden/power-toggle keys.
+    # For WiFi in connectivity.py.
     keybinds.setdefault("wifi_forget", resolve_key("f"))
     keybinds.setdefault("wifi_connect_hidden", resolve_key("h"))
     keybinds.setdefault("wifi_power_toggle", resolve_key("p"))
-    # Same reasoning again — Bluetooth's own power/pairable toggles,
-    # added after wifi's own three above. bt_power_toggle deliberately
-    # matches wifi_power_toggle's own "p" (see defaults/config.toml's
-    # own comment) — the header row's "[P]WR"/"P[A]IRABLE" legend needs
-    # one shared letter to read correctly for both sections at once.
+    # For Bluetooth in connectivity.py. The power key is the same as for
+    # WiFi, because both headers show "[P]WR".
     keybinds.setdefault("bt_power_toggle", resolve_key("p"))
     keybinds.setdefault("bt_pairable_toggle", resolve_key("a"))
     keybinds.setdefault("bt_trust_toggle", resolve_key("t"))
-    # Show/hide the typed characters while entering a wifi passphrase
-    # (connectivity.py's R4 overlay). Deliberately Tab, not a plain
-    # letter (every printable key typed there becomes part of the
-    # passphrase itself) and not a Ctrl+ combo (reserved for
-    # power_menu-style global actions elsewhere — see keybinds.py's own
-    # module docstring; Ctrl+R in particular already means Reboot,
-    # global_shortcuts firing ahead of any module-local key). The
-    # overlay is a full mode_stack tier with nothing else to navigate,
-    # so Tab's usual next-item meaning is free to reuse here.
+    # Shows or hides the password while the user types. It cannot be a
+    # letter, because a letter becomes part of the password. It also cannot
+    # be a Ctrl combination, because global shortcuts run first (Ctrl+R is
+    # Reboot).
     keybinds.setdefault("wifi_passphrase_visibility_toggle", resolve_key("Tab"))
-    # Same reasoning again — cycles theme presets from anywhere (not
-    # just the F1 Colors page's own cycle_preset-bound F4), added after
-    # bt_pairable_toggle above. Deliberately its own key rather than
-    # reusing cycle_preset/new_preset: those two already mean "layout
-    # preset" in every context they fire from (resize mode's own F4/F5,
-    # and — via handle_resize_editing's handoff — mid-edit too); reusing
-    # them here would make the same keypress mean two unrelated things
-    # depending on context. No theme equivalent of new_preset (save as
-    # new) exists outside the Colors page on purpose — see
-    # theme_presets.py's own module docstring.
+    # Changes the theme from anywhere. cycle_preset is a different key,
+    # because it changes the layout.
     keybinds.setdefault("cycle_theme_preset", resolve_key("F7"))
-    # Same reasoning again. They took this over from Up/Down, which move
-    # among the apps now.
+    # These move the target workspace of the launcher. Up/Down move between
+    # the apps.
     keybinds.setdefault("launcher_previous_workspace", resolve_key("PgUp"))
     keybinds.setdefault("launcher_next_workspace", resolve_key("PgDn"))
 
@@ -907,10 +745,8 @@ def _build_config(user_data: dict, preset_override: int | None) -> Config:
             "command": action_data["command"],
             "confirm": action_data.get("confirm", False),
             "shell_true": action_data.get("shell_true", False),
-            # Whether this action dismisses tuicc after it runs (or, if
-            # confirm=true, after the confirmation is answered yes) —
-            # default True matches every quick action's behavior before
-            # this field existed (mirrors power_menu, always dismiss).
+            # If True, tuicc hides after the action, or after the user
+            # confirms it.
             "exit_after": action_data.get("exit_after", True),
         })
 
@@ -926,12 +762,8 @@ def _build_config(user_data: dict, preset_override: int | None) -> Config:
             "shell_true": action_data.get("shell_true", False),
         })
 
-    # Global shortcuts: a key bound to an action's shortcut works from
-    # anywhere in the running app, not just when that action is selected.
-    # Built here (not per-module) because the collision check below needs
-    # to see every binding — navigation keys and every module's shortcuts —
-    # at once, in one place, rather than each module checking in isolation
-    # and missing conflicts with the others.
+    # Global shortcuts work in all modules. They are collected here, because
+    # the check for duplicate keys needs all keys of all modules.
     global_shortcuts = {}
     used_by = {code: name for name, code in keybinds.items()}  # key_code -> name of what already claimed it
     for i, action in enumerate(power_menu_actions):
@@ -959,32 +791,16 @@ def _build_config(user_data: dict, preset_override: int | None) -> Config:
     vim_mode = user_data["navigation"]["vim_mode"]
     wifi_backend_name = user_data["network"]["wifi_backend"]
     bluetooth_backend_name = user_data["network"]["bluetooth_backend"]
-    # .get() with a fallback, not direct indexing like [network]'s own
-    # wifi_backend/bluetooth_backend above — [audio] is new (R5), an
-    # existing config.toml predating it genuinely lacks the section
-    # entirely, and load_config() must not hard-crash on every launch
-    # for every config seeded before this landed. "wpctl" matches the
-    # packaged default and audio/wpctl.py's own stated primary-backend
-    # reasoning (PipeWire/WirePlumber is what every current sway/i3
-    # desktop actually runs).
+    # [audio] is optional. PipeWire with wpctl is the default, because most
+    # sway and i3 desktops use it.
     audio_backend_name = user_data.get("audio", {}).get("audio_backend", "wpctl")
     control_toggles = _build_control_toggles(user_data)
     sysmon_blocks = _build_sysmon_blocks(user_data)
-    # How many rows each fixed-slot-plus-scroll list shows at once
-    # before it starts scrolling (windowed_list.py's own VISIBLE_SLOTS,
-    # DEFAULT_VISIBLE_SLOTS here) — sysmon's window list and media's
-    # Now Playing/Output lists each get their own independent value
-    # (different boxes, different natural heights), not one shared
-    # global.
+    # The number of rows that a list shows before it scrolls. Each box has
+    # its own value.
     sysmon_visible_slots = user_data.get("sysmon", {}).get("visible_slots", DEFAULT_VISIBLE_SLOTS)
     media_visible_slots = user_data.get("media", {}).get("visible_slots", DEFAULT_VISIBLE_SLOTS)
-    # connectivity.py's WiFi/Bluetooth sections (VISION.md's R4 follow-
-    # up — the box had no scrolling at all before this, WiFi hard-capped
-    # at a fixed row count with a static "+N more" line, Bluetooth not
-    # capped at all) share ONE value between the two sections, same as
-    # media.py's Now Playing/Output do — not one independent value per
-    # section the way sysmon/media's own OWN boxes get, since both
-    # sections live in the same box here.
+    # WiFi and Bluetooth share one value, because they are in the same box.
     connectivity_visible_slots = user_data.get("connectivity", {}).get("visible_slots", DEFAULT_VISIBLE_SLOTS)
 
     launcher_terminal_command = user_data.get("launcher", {}).get("terminal_command", "")

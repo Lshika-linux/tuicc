@@ -1,9 +1,6 @@
-"""Shared curses drawing helpers used by multiple modules.
+"""Drawing functions that more than one module uses.
 
----
-IMPORTANT: Only genuinely shared, low-level drawing primitives belong
-here (e.g. box outlines). Module-specific drawing logic belongs in
-the module's own file in modules/, not here.
+A function for only one module belongs in the file of that module.
 """
 
 import curses
@@ -13,8 +10,8 @@ import sys
 from wcwidth import wcswidth
 
 VARIATION_SELECTOR = "\ufe0f"
-# IDEOGRAPHIC SPACE: blank, and natively two columns wide, so curses and
-# the terminal agree on it — see draw_width_safe().
+# IDEOGRAPHIC SPACE: an empty character that is 2 columns wide for curses
+# and also for the terminal, see draw_width_safe().
 WIDE_BLANK = "\u3000"
 
 # Emoji this frame's draw_width_safe() calls reserved cells for, as
@@ -26,51 +23,35 @@ _CONTROL_CHARACTERS = {code: " " for code in (*range(0x20), *range(0x7F, 0xA0))}
 
 
 def printable(text: str) -> str:
-    """text with a space for every control character. Window titles, song
-    names and the SSIDs of strangers can hold any: a line break goes on
-    outside its box and erases the rest of the row, an escape sequence
-    reaches the terminal, and with a NUL addstr() raises. Everything
-    below that measures, cuts or draws a text starts with this, so there
-    is no need to call it anywhere else."""
+    """Replace each control character with a space.
+
+    Window titles, song names and network names can contain any character. A
+    line break goes out of the box, an escape sequence goes to the terminal,
+    and a NUL stops addstr(). All functions below use this, so other code
+    does not need to.
+    """
     return text.translate(_CONTROL_CHARACTERS)
 
 
 def display_width(text: str) -> int:
-    """Real terminal column width of text — NOT len(text), which counts
-    Unicode codepoints, not rendered columns. The two only diverge once
-    a string can contain a genuinely wide character (an emoji, a CJK
-    character), but when it does, len() silently breaks every
-    centering/clipping calculation downstream — and found live, it's
-    worse than "looks a bit off": curses' own refresh() diffs against
-    its internal model of what's already on screen, so a wrongly-
-    positioned/wrongly-clipped write based on a bad width count
-    reproduces the SAME wrong result every single frame, reading as
-    permanent visual corruption, not a one-off glitch (see
-    CLAUDE/NOTES/design-decisions.md#rwb-wide-character-corruption).
+    """The number of terminal columns that the text uses.
 
-    Uses wcwidth's wcswidth() (the POSIX primitive, matching what a
-    real terminal's own column math is based on) rather than Python's
-    stdlib unicodedata.east_asian_width() — that's a known-unreliable
-    proxy specifically for emoji+variation-selector sequences, exactly
-    the case this exists for. wcswidth() genuinely needs the WHOLE
-    string, not a naive per-character sum: confirmed live, wcwidth('☀')
-    reports 1 and wcwidth('️') reports 0, summing to 1 — but
-    wcswidth('☀️') correctly reports 2, the real rendered width,
-    because it understands the variation-selector SEQUENCE as a unit.
+    len() counts characters, but an emoji or a CJK character uses 2 columns.
+    If the width is incorrect, the text goes to an incorrect position and
+    the error stays on the screen. See
+    CLAUDE/NOTES/design-decisions.md#rwb-wide-character-corruption.
 
-    A control character counts as the space printable() makes of it.
+    wcswidth() must get the full text. The parts of "☀️" have widths 1 and
+    0, but together they use 2 columns.
     """
     return wcswidth(printable(text))
 
 
 def wc_truncate(text: str, max_width: int) -> str:
-    """text, cut down to fit within max_width real terminal columns —
-    the width-aware equivalent of text[:n]. A base character
-    immediately followed by a variation selector (U+FE0F) is kept or
-    dropped as ONE unit (matching display_width()'s own whole-sequence
-    measurement, see its docstring) — never split so the base character
-    survives without its selector, which would silently change which
-    presentation form renders.
+    """Cut the text to max_width columns.
+
+    A character and its variation selector (U+FE0F) stay together. Without
+    the selector, the character looks different.
     """
     if max_width <= 0:
         return ""
@@ -95,37 +76,18 @@ def wc_ljust(text: str, width: int) -> str:
 
 
 def draw_width_safe(stdscr, row, col, text, color):
-    """Draws text starting at (row, col) — but any character wider
-    than 1 column (an emoji, a VS16 sequence) gets its OWN isolated
-    addstr() call, with every subsequent segment's start column
-    computed explicitly via display_width(), never inherited from
-    wherever curses itself left the cursor after writing the wide
-    glyph.
+    """Draw text that can contain wide characters.
 
-    Exists because a single addstr() call spanning a wide character
-    isn't safe on its own even once display_width()'s calculation is
-    correct: confirmed live, ncurses' own internal C-level cursor-
-    advance bookkeeping for a wide/VS16 glyph can disagree with what
-    the real terminal (kitty) actually renders it as — and that
-    mismatch happens one layer below anything a Python-side width
-    calculation can reach or correct (see
-    CLAUDE/NOTES/design-decisions.md#rwb-wide-character-corruption).
-    Every draw call in this codebase already explicitly specifies
-    (row, col) rather than relying on cursor continuity ACROSS calls —
-    this extends the same discipline to WITHIN one line: isolating each
-    wide glyph into its own call, with its neighbors' positions
-    computed independently, means no write's correctness ever depends
-    on curses' own (possibly wrong) idea of how far the previous write
-    advanced the cursor.
+    After a wide character, curses can think that the cursor is at a
+    different column than the terminal does. Thus each wide character has
+    its own addstr() call, and the column of the text after it is
+    calculated.
 
-    An emoji that is only wide because of its variation selector (☁️,
-    ☀️, 🌧️) is not handed to curses at all: curses counts it as ONE
-    column, so it pads the second with a space the terminal then prints
-    in a third. That shifts the rest of the row (the box border
-    included) right by one, and a later partial update lands one column
-    off, leaving an old digit behind: "3°C" drawn over "8°C" read
-    "38°C". curses gets a WIDE_BLANK instead, which it measures
-    correctly, and flush_wide_glyphs() paints the emoji over it.
+    Some emoji are wide only because of a variation selector (☁️, ☀️).
+    curses counts them as 1 column, and then all of the row after them
+    moves. For these, curses gets a WIDE_BLANK, and flush_wide_glyphs()
+    writes the emoji on top of it. See
+    CLAUDE/NOTES/design-decisions.md#rwb-wide-character-corruption.
     """
     text = printable(text)
     x = col
@@ -173,15 +135,12 @@ def _background_sequence(stdscr, row, col) -> bytes:
 
 
 def flush_wide_glyphs(stdscr, write=None) -> None:
-    """Paints the emoji draw_width_safe() reserved cells for. Must run
-    right after stdscr.refresh(): curses knows nothing about these
-    writes, so an earlier one would be overwritten by its own blanks.
+    """Write the emoji for which draw_width_safe() kept space.
 
-    Runs every frame, changed or not, because curses may re-send the
-    blank at any time. Repainting the same glyph is invisible. The
-    cursor and colors are saved and restored around it, so curses' own
-    idea of both stays true. A cell something else has since drawn over
-    (a dialog, a panel) no longer holds the blank and is skipped.
+    This must run immediately after stdscr.refresh(), in each frame, because
+    curses can write the empty cells again. The cursor and colors are stored
+    and restored. If a different text is now in the cell, the emoji is not
+    written.
     """
     if not _wide_glyphs:
         return
@@ -193,7 +152,7 @@ def flush_wide_glyphs(stdscr, write=None) -> None:
                 continue
             background = _background_sequence(stdscr, row, col)
         except curses.error:
-            continue  # cell no longer exists after a terminal resize
+            continue  # the terminal is smaller now
         out += b"\x1b7\x1b[0m" + background + f"\x1b[{row + 1};{col + 1}H{glyph}".encode() + b"\x1b8"
     _wide_glyphs.clear()
     if out:
@@ -244,13 +203,10 @@ def draw_box_outline(stdscr, y, x, h, w, color_pair=0, title=None):
 
 
 def draw_corner_marks(stdscr, y, x, h, w, color_pair=0, arm=1):
-    """Open corner brackets — a short horizontal + vertical arm at each
-    of a box's 4 corners — instead of draw_box_outline()'s full
-    rectangle. Cuts visual clutter where full outlines would otherwise
-    cross/compete (modules/preview.py's per-window boxes commonly
-    overlap). arm is clamped so opposite corners never touch on a small
-    box, degrading to a bare corner glyph (arm=0) rather than drawing
-    something visually wrong.
+    """Draw only the corners of a box.
+
+    This is clearer than a full outline where boxes overlap. In a small box
+    the arms are shorter, so that they do not touch.
     """
     if h < 1 or w < 1:
         return
@@ -287,11 +243,12 @@ def centered_x(box_x, box_w, text):
 
 
 def action_positions(actions: list[str], x: int, w: int) -> list[tuple[str, int]]:
-    """[(action, column), ...] for the actions at the end of a row, in a
-    box that starts at x and is w wide: in capitals, with a space between
-    them, right-aligned. A module's draw() and nav_items() both go by it,
-    so what can be selected is what's drawn. If the box is too narrow for
-    all of them, the last ones are left out.
+    """The positions of the actions at the end of a row: [(action, column),
+    ...].
+
+    They are in capitals, with one space between them, at the right edge.
+    draw() and nav_items() both use this. If the box is too narrow, the last
+    actions are left out.
     """
     col = max(x + w - sum(len(action) + 1 for action in actions), x + 1)
     positions = []
@@ -304,42 +261,21 @@ def action_positions(actions: list[str], x: int, w: int) -> list[tuple[str, int]
 
 
 def draw_centered_lines(stdscr, box, lines):
-    """A block of (text, color_pair) lines, centered both horizontally
-    and vertically within box. Used for anything a module wants to
-    show in place of its normal contents — a Y/N confirmation overlay,
-    a preview of what an item would do. More lines than fit in one
-    column spill into a second column side by side (see
-    CLAUDE/VISION.md's R6 section for the overflow bug this fixes);
-    genuinely too much even for two columns still truncates with a
-    "+N more" marker.
+    """Draw (text, color_pair) lines in the center of the box.
 
-    Once the 2-column path triggers, the FIRST line is drawn as a
-    standalone header — centered across the FULL inner width, on its
-    own row, exempt from the column split — rather than becoming just
-    another entry in whichever column it happens to land in: the first line of
-    a text this long is its title. The single-column (common) case is completely
-    unaffected.
+    If the lines do not fit in one column, there are two. The first line is
+    then the title, in the center above both columns. If two columns are not
+    sufficient, the last line is "+N more".
     """
     x, y, w, h = box
     inner_w = max(w - 2, 0)
-    max_rows = max(h - 2, 0)  # rows actually inside the border (y+1 .. y+h-2)
+    max_rows = max(h - 2, 0)  # the rows inside the border
     if max_rows <= 0 or not lines:
         return
 
-    # Explicitly blank the whole inner area with plain spaces before
-    # drawing this frame's content — found live, this box gets reused
-    # across frames for wildly different content (whichever NavItem is
-    # currently selected), and stdscr.erase() alone was NOT enough to
-    # reliably clear it once a previous frame's content included a wide
-    # (emoji) character: isolated live repro confirmed the very next
-    # frame after a wide-character line, on totally different (all-
-    # ASCII) content, still showed stray leftover glyphs at the same
-    # position. Root cause not fully understood at the ncurses-internals
-    # level (see CLAUDE/NOTES/design-decisions.md
-    # #rwb-wide-character-corruption for the two prior fixes that did
-    # NOT solve this on their own) — this sidesteps it empirically by
-    # never trusting erase()'s own diffing for this specific box, always
-    # force-writing real space characters here first.
+    # Write spaces on the full inner area first. stdscr.erase() does not
+    # always remove a wide character from the frame before. See
+    # CLAUDE/NOTES/design-decisions.md#rwb-wide-character-corruption.
     draw_filled_box(stdscr, y + 1, x + 1, max_rows, inner_w, 0)
 
     if len(lines) <= max_rows:
@@ -354,21 +290,10 @@ def draw_centered_lines(stdscr, box, lines):
     except curses.error:
         pass
 
-    # Two side-by-side columns, each up to half the inner width. Each
-    # column's own lines share ONE left margin rather than being
-    # individually centered per line, which would stagger unevenly
-    # against its neighbor — a shared margin reads as one coherent
-    # block instead (this is `_draw_centered_column`'s own
-    # center_each_line=False behavior, unchanged).
-    #
-    # The two columns are positioned as ONE combined block — left
-    # column's own widest line, a small fixed gap, right column's own
-    # widest line — centered together within the full inner width,
-    # rather than each column separately centered within its own half
-    # (tried live the same day, immediately reverted: on a wide box
-    # with narrow content, "each half centered independently" reads as
-    # two clumps pulled apart to the box's own edges, a big empty gap
-    # in the middle — the opposite of "one list, two columns").
+    # Two columns. All lines of a column start at the same position, because
+    # separate centering looks irregular. The two columns are centered
+    # together as one block. If each was centered in its own half, there
+    # would be a large space between them.
     body_top = y + 2
     body_rows = max(max_rows - 1, 0)
     col_w = max((inner_w - 2) // 2, 1)
@@ -384,35 +309,18 @@ def draw_centered_lines(stdscr, box, lines):
 
 
 def _widest_line(lines, max_w):
-    """The widest (already truncated to max_w) line's own text, or ""
-    if `lines` is empty — used by draw_centered_lines' own 2-column
-    path to compute a single block-centering offset per column,
-    matching exactly what _draw_centered_column will actually
-    truncate and draw (truncated width, not the untruncated real
-    width, in case a line is longer than the column itself).
-    """
+    """The widest line after it is cut to max_w, or "" if there are no lines."""
     if not lines:
         return ""
     return max((wc_truncate(text, max_w) for text, _color in lines), key=display_width)
 
 
 def split_lines_into_columns(lines: list, max_rows: int) -> tuple[list, list]:
-    """Pure column-split math for draw_centered_lines' overflow case —
-    separated out from the actual curses drawing so the truncation/
-    "+N more" logic is unit-testable without a real curses screen
-    (unlike draw_centered_lines itself, which needs one — see this
-    file's own module docstring on why curses-drawing functions are
-    otherwise left untested here).
+    """Divide the lines into two columns: (left, right).
 
-    Split BALANCED (left gets the extra one on an odd count), not
-    "fill left to max_rows, spill whatever's left into right" — found
-    live, 2026-08-16: 16 WiFi networks with only ~10 slots' worth of
-    left-column room produced a lopsided 10-vs-6 split, visually
-    obviously uneven and, combined with _draw_centered_column's own
-    per-column vertical centering, left the shorter right column
-    start several rows lower than the left one. A balanced split can
-    never exceed max_rows in either column (len(shown) is already
-    capped to 2*max_rows above), so no extra clamping is needed.
+    Both columns have the same number of lines, or the left one has one
+    more. If the left one was filled first, the right one would often be
+    much shorter.
     """
     if max_rows <= 0:
         return [], []
@@ -428,10 +336,7 @@ def split_lines_into_columns(lines: list, max_rows: int) -> tuple[list, list]:
 
 
 def _draw_centered_column(stdscr, col_x, top_row, col_w, max_rows, lines, center_each_line):
-    """One column's worth of lines, vertically centered within its own
-    max_rows budget — shared by draw_centered_lines' single-column and
-    two-column paths above.
-    """
+    """Draw one column of lines, centered vertically in max_rows."""
     start_row = top_row + max((max_rows - len(lines)) // 2, 0)
     for i, (text, color) in enumerate(lines):
         row = start_row + i
@@ -443,13 +348,10 @@ def _draw_centered_column(stdscr, col_x, top_row, col_w, max_rows, lines, center
 
 
 def draw_text_panel(stdscr, box, lines, border_color, title=None):
-    """A bordered panel of left-aligned text lines. Unlike
-    draw_centered_lines (built for a short confirm dialog, each line
-    individually centered), this is for paragraph-shaped content: a
-    consistent left margin, one line per row, no per-line centering.
-    lines is (text, color_pair) pairs — the caller decides each line's
-    color, this only lays them out. Takes an explicit box like every
-    other primitive here, so it also works for a sub-region.
+    """Draw a box with lines of text that start at the left edge.
+
+    This is for longer texts. For a short question, see
+    draw_centered_lines(). lines contains (text, color_pair).
     """
     x, y, w, h = box
 
@@ -467,12 +369,10 @@ def draw_text_panel(stdscr, box, lines, border_color, title=None):
 
 
 def draw_status_line(stdscr, term_width, text, color_pair):
-    """A single line at the top-left of the screen — main.py's shared
-    mechanism for a transient hint or toast (a resize-mode hint, a
-    spawn-picker choice list, a "saved as preset N" message). Clipped
-    to term_width so it fits rather than raising curses.error. It covers
-    the titles of the top boxes: the space at the end keeps the rest of
-    one from reading on from the text.
+    """Draw one line at the top left of the screen: a hint or a message.
+
+    It covers the titles of the top boxes. The space at its end separates it
+    from the title below.
     """
     try:
         stdscr.addstr(0, 0, wc_truncate(text + " ", term_width), color_pair)
@@ -481,14 +381,10 @@ def draw_status_line(stdscr, term_width, text, color_pair):
 
 
 def eighth_block_level(value: int, max_value: int, row_idx: int, num_rows: int) -> int:
-    """value's height (0..max_value) as seen from just ONE physical
-    output row's 0..8 slice, when rendered as num_rows stacked terminal
-    rows with 8 sub-levels each via eighth-block glyphs (" ▁▂▃▄▅▆▇█").
-    Without this, a value only has num_rows discrete visual steps —
-    scaling to num_rows*8 makes motion between them continuous, not a
-    jump, at any bar height. row_idx=0 is topmost, row_idx=num_rows-1
-    is bottommost. Pure function, shared by modules/media.py's cava
-    visualizer (where this math originally lived) and modules/bars.py.
+    """The part of a bar that one row shows, from 0 (empty) to 8 (full).
+
+    A bar uses num_rows rows. Each row has 8 steps (" ▁▂▃▄▅▆▇█"), so the bar
+    moves in small steps. Row 0 is the top. media.py and bars.py use this.
     """
     if num_rows <= 0 or max_value <= 0:
         return 0
@@ -503,26 +399,11 @@ MARQUEE_STEP_SECONDS = 0.3
 
 
 def marquee_text(text: str, width: int, now: float) -> str:
-    """text as-is if it already fits width (measured in terminal
-    columns, see display_width() above — a CJK title can be well over
-    `width` columns wide despite having few enough characters to pass a
-    plain len() check). Otherwise a width-wide sliding window into
-    "text + gap" repeated, advancing one character every
-    MARQUEE_STEP_SECONDS of wall-clock time — same "no per-frame state
-    needed, time.time() already is the shared clock" reasoning
-    _pending_blink_style (modules/*.py) uses, just taking `now` as an
-    explicit parameter instead of calling time.time() internally, so
-    this stays unit-testable without a real clock (callers pass
-    time.time() in).
+    """Return the text, or a part of it that moves if it is wider than `width`.
 
-    Originally modules/media.py's own (Now Playing's artist/title
-    scroll); moved here once modules/sidebar.py needed the identical
-    behavior for an overflowing window title — same "shared, low-level
-    drawing primitive" bar eighth_block_level() already cleared, see
-    that function's own docstring. No wrapper needed on either caller's
-    side: unlike _cava_row_level's own thin wrapper over
-    eighth_block_level (which bakes in a domain-specific max value),
-    this signature is already fully general.
+    The text moves one character each MARQUEE_STEP_SECONDS. The position
+    comes only from `now`, so no state is stored. The caller gives
+    time.time().
     """
     if width <= 0:
         return ""
@@ -537,22 +418,10 @@ def marquee_text(text: str, width: int, now: float) -> str:
 
 
 def wrap_text(text: str, width: int) -> list[str]:
-    """Word-wrap text into width-wide (display-width aware) lines —
-    the multi-line counterpart to wc_truncate's single-line clip.
-    Built for modules/preview.py's per-window label: a maximized
-    window's own box is usually wide enough that word-wrapping a long
-    title across a couple of centered lines reads better than either a
-    single truncated line or a scrolling marquee (a title read once,
-    then left static, doesn't need marquee_text()'s continuous-motion
-    treatment the way media.py's now-playing text does — that's still
-    the right call for sidebar.py's cramped per-window row, just not
-    here).
+    """Divide text into lines of a maximum of `width` columns, between words.
 
-    A single word wider than `width` on its own (a long URL-shaped
-    title with no spaces) is hard-split via wc_truncate rather than
-    left overflowing the box — same "never write past the caller's
-    stated bound" contract wc_truncate itself keeps. Always returns at
-    least one (possibly empty) line, so callers can index [0] safely.
+    A word that is wider than `width` is cut. The result always has a
+    minimum of one line, which can be empty.
     """
     if width <= 0:
         return [""]
@@ -570,10 +439,8 @@ def wrap_text(text: str, width: int) -> list[str]:
         while display_width(word) > width:
             chunk = wc_truncate(word, width)
             if not chunk:
-                # width is too narrow to fit even this word's first
-                # character (e.g. a lone CJK character against a
-                # 1-column budget) — stop hard-splitting rather than
-                # looping forever on a word that never shrinks.
+                # Not even one character fits. Stop, or this loop never
+                # ends.
                 break
             lines.append(chunk)
             word = word[len(chunk):]
@@ -584,10 +451,7 @@ def wrap_text(text: str, width: int) -> list[str]:
 
 
 def format_shortcut(key_name: str) -> str:
-    """Turn a keybinds.py-style key spec into display text, e.g.
-    "Ctrl+L" -> "[^L]". Shared so any module showing a keybind hint
-    uses the same convention instead of inventing its own.
-    """
+    """Change a key into text for the screen: "Ctrl+L" -> "[^L]"."""
     if key_name.startswith("Ctrl+"):
         return f"[^{key_name[len('Ctrl+'):].upper()}]"
     return f"[{key_name}]"

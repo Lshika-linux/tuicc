@@ -1,16 +1,9 @@
-"""update_frame() — "what does this frame's world look like": WM state,
-pid resolution, focus-transition detection, pending_moves processing,
-two-level auto-collapse, and the RenderContext/ordered-nav-list build
-that feeds draw_all() and the key-dispatch chain that follows it, both
-still in main.py. NOT the key-dispatch chain itself — this never calls
-a do_*()/handle_*() function or touches MODE_HANDLERS/HANDOFF_TARGETS.
+"""update_frame(): collects the state for one frame.
 
-Same "construction/computation, not keypress dispatch" category as
-app_setup.build_app() — not unit-tested for the same reason: live I/O
-throughout (provider.get_state(), status_worker.get(...), stdscr, the
-D-Bus agent mailboxes) with nothing to fake it against cheaply. Does not
-import config.py (receives cfg only via app.cfg), matching
-resize_mode.py's own boundary.
+It reads the WM, finds the pids, sees changes of the focus, places new
+windows and makes the RenderContext and the list of items. main.py then
+draws and processes the key. This file does not process keys and does not
+import config.py.
 """
 
 import time
@@ -37,16 +30,12 @@ CATCH_UP_SECONDS = 1.0
 
 
 def _resolve_visible_pids(windows, selected_id, resolved_pid_cache, provider, visible_slots):
-    """Fills in `pid` for any procmon.WindowInfo currently missing one
-    (i3 has no native pid on its IPC tree — see providers/base.py's
-    resolve_pid()) via Provider.resolve_pid(), main-thread, only for
-    windows within sysmon.py's currently-visible scroll window — a
-    possibly-slow on-demand X11 lookup on i3, so resolving every window
-    every frame would waste work on a long, scrolled-out-of-view list.
-    Resolved pids are cached indefinitely in `resolved_pid_cache` (not
-    on WindowInfo, rebuilt fresh every frame) — a closed window's
-    orphaned entry is harmless, same accepted-growth tradeoff as
-    CLAUDE/NOTES/wm-quirks.md#no-focus-pid-criteria.
+    """Find the pid of the visible windows that have none.
+
+    i3 does not give the pid, and resolve_pid() can be slow there. Thus only
+    the visible rows of sysmon.py get one, and the result is stored in
+    resolved_pid_cache. This must run in the main thread. Entries of closed
+    windows stay in the cache, because they do no damage.
     """
     visible_ids = sysmon_mode.visible_window_ids(windows, selected_id, visible_slots)
     resolved = []
@@ -64,14 +53,10 @@ def _resolve_visible_pids(windows, selected_id, resolved_pid_cache, provider, vi
 
 @dataclass
 class FrameResult:
-    """What update_frame() computed this frame that the dispatch chain
-    (still in main()) needs again. boxes/term_width/term_height/ordered/
-    selected_item are per-frame-only, deliberately excluded from
-    LoopState (same reasoning loop_state.py's own docstring gives) —
-    this-frame-computed context, not cross-frame session state. state
-    is NOT a separate field — ctx.state already holds it
-    (ctx = RenderContext(state=state, ...)); returning it twice would
-    just be a desync risk with nothing enforcing the two stay equal.
+    """The results of update_frame() that main() needs in this frame.
+
+    They are not in LoopState, because they are calculated again in each
+    frame. The WM state is in ctx.state.
     """
     ctx: RenderContext
     boxes: dict
@@ -82,43 +67,22 @@ class FrameResult:
 
 
 def reset_ui_state(loop_state, resize, spawn_picker, help_state, launcher, wifi_agent, bluez_agent):
-    """Cancels every kind of in-progress interaction and forces
-    navigation back to clean, top-level sidebar state — shared by
-    main.py's do_dismiss() (dismissing through tuicc's own action
-    handlers) and update_frame()'s own self_focused()-transition
-    detection below (a genuine resummon, however it happened) instead
-    of each keeping its own copy. See do_dismiss()'s own docstring in
-    main.py for the full "why" (mode_stack never getting reset used to
-    leave a leftover menu/prompt claiming every keypress after
-    resummon) — this is exactly that logic, minus the two
-    dismiss-specific steps (loop_state.dismissed/provider.dismiss_self())
-    that only make sense when tuicc is actually about to hide.
+    """Stop everything that is in progress and select the sidebar.
 
-    active_module="sidebar", not None: the stale-selection recovery
-    block below treats selected_id=None as deliberate (skips recovery)
-    whenever active_module currently has zero nav items — exactly
-    "launcher"'s permanent state, the most common thing to have been
-    mid-interaction with. Leaving active_module untouched (or clearing
-    it to None, which also never matches a real item) would silently
-    suppress the very recovery this function exists to make reliable.
+    This runs when tuicc hides and when it shows again. Without it, an old
+    question or menu would still get all keys.
+
+    active_module must be "sidebar", not None. If it stays "launcher", which
+    has no items, the code below does not select a new item.
     """
     resize_mode.exit_edit_mode(resize)  # ends browsing AND editing, either level
     spawn_picker.active = False
     spawn_picker.choices = []
     help_state.active = False
     launcher_mode.exit_typing_mode(launcher)
-    # cancel_passphrase_entry()/cancel_pairing_confirm() alone only
-    # clear connectivity.py's own UI-side display state — found live,
-    # this wasn't enough on its own: the underlying D-Bus agent's
-    # mailbox stays pending (nobody ever actually replied to iwd/
-    # bluez's own RequestPassphrase/RequestConfirmation call), so the
-    # per-frame mailbox check just above this function pushes
-    # connectivity_passphrase/pairing right back onto mode_stack the
-    # very next frame, undoing the reset. wifi_agent.cancel_current()/
-    # bluez_agent.cancel_current() are the exact same calls
-    # main.py's handle_connectivity_passphrase()/handle_connectivity_
-    # pairing() already make on a real Escape keypress — both are
-    # already safe no-ops when nothing's actually pending.
+    # The agent must also cancel its request. If only the UI state is
+    # cleared, the request is still in the mailbox, and the next frame opens
+    # the question again. These calls do nothing if there is no request.
     wifi_agent.cancel_current()
     if bluez_agent is not None:
         bluez_agent.cancel_current()
@@ -158,10 +122,9 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     action_ctx = app.action_ctx
     wm_config = app.wm_config
 
-    # Not a fresh GET_TREE every frame: app.tree_refresh re-reads the
-    # tree only after the WM reported a change (see tree_refresh.py).
-    # While a launch or a restore is under way, though, one frame is
-    # compared with the next (pending_moves.py), so each gets its own.
+    # The tree is read only after the WM reports a change, see
+    # tree_refresh.py. During a launch or a restore, each frame reads it,
+    # because pending_moves.py compares the frames.
     now = time.monotonic()
     if moves.entries or action_ctx.restore.loading or loop_state.expect_focus_reclaim or app.tree_refresh.due(now):
         app.tree_refresh.refresh(provider, now)
@@ -176,9 +139,7 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     elif status_worker.resume():
         loop_state.catching_up_until = now + CATCH_UP_SECONDS
 
-    # Drives a faster redraw cadence below — the idle 1000ms cadence
-    # alone would turn the marquee's smooth 1-char slide into a visible
-    # jump.
+    # A text that moves needs more frames.
     marquee_active = media_mode.has_scrolling_content(status_worker.get("media"))
 
     # Lazy: only run the visualizer while something could show AND the
@@ -191,15 +152,10 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     else:
         cava_reader.stop()
 
-    # Runs every frame, before getch() reads a key — a live iwd/bluez
-    # daemon callback can cancel a passphrase/pairing prompt at any
-    # moment, so this claims mode_stack ahead of any keypress-driven
-    # claim, not by dispatch order (moot now — one stack, one top). See
-    # CLAUDE/NOTES/design-decisions.md#mode-stack-phase-1.
-    #
-    # Must not close on the Enter keypress itself — iwd/bluez haven't
-    # tried the passphrase/pairing yet at that point, only
-    # mark_*_submitted() has run (modules/connectivity.py).
+    # A question can open or close at any time, because the daemon decides
+    # that. Thus this runs before the key is read. The question must not
+    # close when the user presses Enter, because the result is not known
+    # yet. See CLAUDE/NOTES/design-decisions.md#mode-stack-phase-1.
     if connectivity_mode.is_entering_passphrase() and connectivity_mode.is_passphrase_waiting():
         ssid = connectivity_mode.entering_passphrase_ssid()
         if not status_worker.is_pending("wifi", ssid):
@@ -225,27 +181,21 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     connectivity_wants_input = (
         loop_state.pending_confirm is None
         and not resize.active and not spawn_picker.active and not help_state.active
-        # "connectivity_browsing" too, not just "normal" — individual
-        # wifi/bt rows are only ever reachable while browsing (see
-        # connectivity.py's own "level-2 browsing" section), so a
-        # passphrase/pairing callback triggered by pressing Enter there
-        # has to be able to nest ON TOP of it (same "help_colors" nests
-        # on "help" idiom) rather than never being noticed at all.
+        # Also during browsing: the user connects from there, and the
+        # question then opens on top of it.
         and loop_state.mode_stack[-1] in ("normal", "connectivity_browsing")
     )
-    # Also fires mid-retry (iwd re-asking RequestPassphrase after a
-    # wrong password) — gated to only when actually WAITING on a
-    # result, not while still typing, or has_pending() alone would
-    # re-fire every frame and wipe out what's being typed.
+    # iwd asks again after an incorrect password. Look for this only while
+    # tuicc waits for the result. If not, each frame would clear the text
+    # that the user types.
     if wifi_agent.mailbox.has_pending() and (
         connectivity_wants_input
         or (loop_state.mode_stack[-1] == "connectivity_passphrase" and connectivity_mode.is_passphrase_waiting())
     ):
         request = wifi_agent.mailbox.get_request()
         connectivity_mode.start_passphrase_entry(request.ssid)
-        # push_mode() is idempotent — the retry case above (iwd
-        # re-asking after a wrong password) reaches here with the
-        # frame already pushed, and needs to stay a single frame.
+        # If the mode is already there (iwd asked again), push_mode() does
+        # nothing.
         push_mode(loop_state, "connectivity_passphrase")
     elif bluez_agent is not None and bluez_agent.mailbox.has_pending() and (
         connectivity_wants_input
@@ -259,19 +209,14 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         wifi_agent.mailbox.has_pending()
         or (bluez_agent is not None and bluez_agent.mailbox.has_pending())
     )
-    # connectivity.py's own guaranteed scan-reassurance blink (see
-    # guarantee_scan_blink()'s docstring) needs the same fast tick a
-    # real pending action gets — its own window outlives
-    # status_worker.has_pending() by design (a real scan completes
-    # almost instantly; the reassurance blink deliberately doesn't).
+    # The minimum of 3 blinks also needs fast frames, see
+    # guarantee_scan_blink(). It is longer than the scan action.
     scan_blink_guaranteed = (
         connectivity_mode.is_scan_blink_guaranteed("wifi")
         or connectivity_mode.is_scan_blink_guaranteed("bluetooth")
     )
-    # Animation cadences only while tuicc's own window has focus: hidden
-    # in the scratchpad (or behind another window) nobody sees cava or
-    # the marquee move, and redrawing 30x a second there was most of
-    # tuicc's idle CPU. None (can't tell) counts as visible.
+    # Animations run only while tuicc has the focus. If it is hidden, nobody
+    # sees them, and they use much CPU. None (not known) counts as visible.
     animating = self_focused is not False
     stdscr.timeout(
         50 if (pending_moves.needs_fast_polling(moves, time.monotonic())
@@ -280,36 +225,26 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
                or scan_blink_guaranteed or now < loop_state.catching_up_until)
         else int(media_mode.CAVA_REDRAW_SECONDS * 1000) if animating and cava_reader.is_running()
         else int(media_mode.MARQUEE_STEP_SECONDS * 1000) if animating and marquee_active
-        # 300, not 1000: draw() reruns unconditionally every frame
-        # regardless of cadence, so redrawing more often while idle is
-        # free — and a 1s idle cadence would stack atop Domains already
-        # polling as fast as 1s.
+        # 300 ms, because some values change each second. With 1000 ms, they
+        # would show too late.
         else 300
     )
     stdscr.erase()
 
     term_height, term_width = stdscr.getmaxyx()
     boxes = compute_boxes(cfg.layout, term_width, term_height)
-    # state.focused_region_id is always the bare workspace number
-    # (providers/sway.py's parse_tree() — a provider's own truthful
-    # contract, unchanged) — resolved here, once, against wm_config's
-    # own known full names so it's comparable to sidebar.py's NavItem.
-    # focus_target, which CAN be a resolved full name now (see
-    # wm_config_parser.resolve_workspace_target()'s own docstring).
-    # Found live: without this, the stale-selection recovery block
-    # below could never match the actually-focused workspace once it
-    # had a configured "N:Name" identity, silently falling back to
-    # whatever NavItem happened to sort first instead.
+    # state.focused_region_id is only the number. Change it into the full
+    # name, because the items of the sidebar use that. If not, the focused
+    # workspace is not found below. See
+    # wm_config_parser.resolve_workspace_target().
     resolved_focused_region_id = (
         resolve_workspace_target(state.focused_region_id, wm_config.workspace_names if wm_config is not None else None)
         if state.focused_region_id is not None else None
     )
 
-    # Publishes this frame's window list for the background "windows"
-    # Domain (procmon.py) — must run before this frame's own
-    # RenderContext/nav_items below, and sorted the same way
-    # sysmon.py's own display sort is, or the lazy pid-resolution below
-    # picks a different "visible" set than what's about to be shown.
+    # Give the list of windows to the background thread (procmon.py). It
+    # must have the same sequence as on the screen, or the pids of incorrect
+    # windows are read.
     windows_this_frame = sysmon_mode.sort_windows_by_drain(
         procmon.flatten_windows(state), known_stats=status_worker.get("windows") or [],
     )
@@ -328,24 +263,17 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         loop_state.origin_region_id = loop_state.last_focused_region_id
         loop_state.last_focused_region_id = resolved_focused_region_id
         if has_focus and not reclaimed_focus:
-            # A real WM-focus transition (tuicc moved or summoned to
-            # another workspace) — force a re-sync via the still_valid
-            # recovery block below, or focus_id/selected_id stay pinned
-            # to a stale context and every launcher spawn keeps
-            # targeting it. While something else has the focus there is
-            # nothing to sync with: tuicc getting it back does that.
+            # The focus moved to a different workspace. Clear the selection,
+            # so that the code below selects the new workspace. If not, apps
+            # would open on the old one. While a different window has the
+            # focus, do nothing. This runs again when tuicc gets the focus
+            # back.
             loop_state.selected_id = None
 
-    # Independent of the transition-detector above, which only fires
-    # when resolved_focused_region_id actually changes — it doesn't if
-    # the user dismisses and resummons without ever leaving the
-    # workspace tuicc was summoned from (confirmed live: this is the
-    # common case, not an edge case). provider.self_focused() catches
-    # a real resummon directly instead, whether it went through
-    # main.py's own do_dismiss() or (also common) an external WM
-    # keybind that never touches tuicc's own code at all.
-    # Not when tuicc has merely taken its focus back from a window it
-    # launched: the user never left, and may be typing the next search.
+    # tuicc shows again. The code above does not see this if the user stayed
+    # on the same workspace. self_focused() also sees it when a WM key hides
+    # or shows tuicc. This does not run when tuicc only takes the focus back
+    # from a window that it opened, because the user can still type.
     had_focus = loop_state.self_was_focused if self_focused is not None else has_focus
     if self_focused and not loop_state.self_was_focused and not reclaimed_focus:
         reset_ui_state(loop_state, resize, spawn_picker, help_state, launcher, wifi_agent, bluez_agent)
@@ -361,12 +289,10 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         loop_state.expect_focus_reclaim = result.reclaimed_focus
         winrestore.note_result(restore, result, provider, state, now, names)
         if result.restored_regions and (loop_state.focus_id is None or loop_state.focus_id == loop_state.last_focused_region_id):
-            # focus_id (preview.py's own target) never otherwise gets to
-            # follow where a restore landed. Only auto-follow when
-            # nothing was deliberately selected elsewhere — LOAD-BEARING:
-            # without this the preview stayed permanently blank after a
-            # session restore. Not after a launch: focus_id is where the
-            # next one goes, too.
+            # Show the workspace of the restored windows, but only if the
+            # user did not select a different one. Without this, the preview
+            # is empty after a restore. This does not run after a launch,
+            # because focus_id is also the target of the next app.
             loop_state.focus_id = result.restored_regions[-1]
         if result.already_open:
             app_name, region_name = result.already_open[-1]
@@ -376,13 +302,8 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
                 where = f"on {region_name if cfg.show_workspace_number else workspace_display_label(region_name)}"
             show_toast(loop_state, f"{app_name} is already open {where}", 3.0)
         if result.failure_messages:
-            # Single-line toast, one at a time — a rare same-frame
-            # multi-failure round silently keeps only the last, matching
-            # this mechanism's existing one-thing-at-a-time nature (the
-            # resize/spawn-picker hints already only ever show one
-            # thing too). Longer than the routine 3.0s save/preset
-            # toasts (loop_state.py's own doc comment) since a failure
-            # is more important to actually notice.
+            # Only the last message shows. It stays longer than 3 s, because
+            # an error is important.
             show_toast(loop_state, result.failure_messages[-1], 5.0, urgent=True)
 
     if restore.regions:
@@ -395,26 +316,17 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
             message, problem = said
             show_toast(loop_state, message, 5.0, urgent=problem)
 
-    # A two-level module's expanded state may only be left via Escape
-    # or picking an action, never silently by navigating elsewhere —
-    # one check per frame catches every way active_module can change,
-    # instead of patching each site.
+    # If the user goes to a different module, close the expanded row. One
+    # check in each frame is sufficient for all ways to leave.
     if loop_state.active_module != "winrestore" and winrestore_mode.is_expanded():
         winrestore_mode.collapse()
     if loop_state.active_module != "media" and media_mode.is_expanded():
         media_mode.collapse()
     if loop_state.active_module != "sysmon" and sysmon_mode.is_expanded():
         sysmon_mode.collapse()
-    # Not the same trigger as the three above (those watch active_module
-    # changing away — impossible here, connectivity_browsing claims
-    # every key) — this one watches the browsed domain's backend dying
-    # mid-browse instead, a known accepted edge case: lingering in a
-    # claimed browse mode with nothing left to browse and no way out
-    # but Escape would be actively unhelpful. Doesn't pop mode_stack
-    # itself (only main.py owns that) — the next keypress's
-    # handle_connectivity_browsing sees browsing_section() is None and
-    # pops on its own, same load-bearing-else safety net resize_mode.
-    # handle_editing_key's own fallback already relies on.
+    # The backend failed while the user browses. Stop browsing, because
+    # there is nothing to select. handle_connectivity_browsing removes the
+    # mode at the next key.
     if connectivity_mode.is_browsing() and status_worker.get_error(connectivity_mode.browsing_section()):
         # Its header, which says what is wrong. The item is gone, and
         # the recovery below would select a workspace.
@@ -438,15 +350,8 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         shown = connectivity_mode.connected_first(networks if section == "wifi" else devices) or []
         loop_state.selected_id = connectivity_mode.browsing_selection(section, shown, loop_state.selected_id)
 
-    # winrestore.py's own capture_session() always records a saved
-    # layout's target_region as the bare workspace number (capture is
-    # independent of workspace-name resolution, deliberately unchanged
-    # — see pending_moves.process()'s own docstring for why that
-    # resolution happens at restore/use time instead). Resolved here,
-    # once, so sidebar.py's own ws_id (which CAN be a resolved
-    # "N:Name" now) actually finds a match — found live, a bare-vs-
-    # resolved mismatch here silently zeroed out every "what would this
-    # layout restore here" preview.
+    # A saved layout contains only the number of the workspace. Change it
+    # into the full name, so that the sidebar finds it.
     raw_winrestore_preview = winrestore_mode.expanded_preview()
     winrestore_preview = None
     if raw_winrestore_preview is not None:
@@ -456,18 +361,8 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
             for target, windows in raw_winrestore_preview.items()
         }
 
-    # The launcher's own placement-mode row needs the FULL live options
-    # list (including any real "S1"/"T1"/... existing groups on the
-    # target region, not just the 4 fixed categories — asked for live:
-    # "taky v by se v tom seznamu měl objevovat into S1, T1 cokoliv if
-    # applicable"), same list main.py's own handle_launcher() already
-    # builds for Tab-cycling (launcher_mode.placement_mode_options()) —
-    # reused here, not re-derived, so the row always shows exactly
-    # what Tab can actually reach. Only queried while typing_mode is
-    # true (an IPC round trip every frame otherwise, for a row nobody's
-    # looking at) — same "nothing cached, but don't do needless work
-    # either" restraint status_worker-fed fields on this same
-    # RenderContext already follow.
+    # All placement modes, with the groups on the target workspace. Tab uses
+    # the same list. This asks the WM, so it runs only while the user types.
     launcher_placement_options = []
     launcher_target_name = None
     if launcher.typing_mode:
@@ -500,8 +395,8 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         launcher_list_rows=launcher.list_rows,
         wifi_networks=networks,
         bluetooth_devices=devices,
-        # Poll failure (backend unreachable) takes priority over an
-        # agent registration failure — the more complete outage.
+        # An error of the backend is more important than an error of the
+        # agent.
         wifi_error=status_worker.get_error("wifi") or wifi_agent.get_error(),
         bluetooth_error=status_worker.get_error("bluetooth") or (bluez_agent.get_error() if bluez_agent else None),
         status=status_worker,
@@ -516,10 +411,8 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     ordered = tab_order(items, mode=cfg.tab_order)
 
     still_valid = any(item.id == loop_state.selected_id for item in ordered)
-    # LOAD-BEARING: a Left/Right jump onto an empty module sets
-    # selected_id=None on purpose. Without this check, still_valid is
-    # False for that same reason and the recovery below immediately
-    # undoes the jump on the very same frame.
+    # Right or Left can go to a module without items, and selected_id is
+    # then None. This is correct, so do not select a different item.
     intentionally_unselected = loop_state.selected_id is None and not any(
         module_of_item(item) == loop_state.active_module for item in ordered
     )
@@ -533,10 +426,8 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         if match is None and ordered:
             match = ordered[0]
         if match is not None:
-            # Through resolve_selection(), not a hand-rolled
-            # selected_id-only update — otherwise focus_id/active_module
-            # can drift out of sync with it (found live: preview kept
-            # showing a stale workspace).
+            # Use resolve_selection(), so that focus_id and active_module
+            # also change.
             loop_state.selected_id, loop_state.active_module, loop_state.focus_id = resolve_selection(match, loop_state.focus_id)
         else:
             loop_state.selected_id = None

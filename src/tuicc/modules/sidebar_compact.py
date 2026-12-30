@@ -1,28 +1,11 @@
-"""Compact sidebar: same workspace-picker role as sidebar.py, sized for
-a layout with no room to spare — one row per workspace slot (plus a
-blank spacer row after each, since there's usually plenty of vertical
-room for only total_workspaces slots), number and an occupied/empty
-dot, no window listing. Meant for setups where preview is the star
-(e.g. a preview-only layout with no room for sidebar's full window
-details) but you still want a way to switch which workspace it's
-showing.
+"""Module "Sidebar (compact)": one row for each workspace, with its number and
+a dot. It does not show windows.
 
-Deliberately its own module, not a "compact mode" flag on sidebar.py —
-per this codebase's module contract, each module owns its draw() and
-nav_items() outright; a shared flag would mean sidebar.py's rendering
-code has to branch on it internally, coupling the two instead of
-letting them vary independently.
+It is for layouts with a large preview and no space for the full sidebar. It
+is a separate module, so that sidebar.py does not need two ways to draw.
 
-Items are target_kind="region" (NavItem's default) — the exact same
-kind sidebar.py's items are, so selecting one flows through the
-existing generic region-selection machinery (resolve_selection sets
-focus_id, preview's live-follow-until-explicit-pick behavior) with no
-new plumbing: whichever module happens to produce a region item works
-interchangeably with any other, by construction.
-
----
-IMPORTANT: Each module owns both how it draws itself and where its own
-focusable items are — the core never guesses a module's internal layout.
+Its items are workspaces, the same as in sidebar.py. Thus the selection
+works without more code.
 """
 
 import curses
@@ -36,27 +19,20 @@ ROW_STEP = 2  # 1 content row + 1 blank spacer row
 
 
 def _build_slots(ctx):
-    """See sidebar.py's slot_ids() docstring — same real-workspace-name
-    logic (GitHub issue #9), reused rather than duplicated so the two
-    sidebar variants can never drift apart on which slots exist.
-    """
+    """The workspaces to show, see sidebar.slot_ids()."""
     ids = slot_ids(
         ctx.state.regions, ctx.wm_config, ctx.config.total_workspaces,
         ctx.config.workspace_mode, ctx.config.workspace_names,
     )
-    # Keyed by the same resolved name slot_ids() already merged a
-    # numbered+named region's bare id into (see its own docstring) —
-    # a plain region.id key here would miss that merged slot entirely,
-    # same fix sidebar.py's own _build_slots() already needed.
+    # The keys are the names from slot_ids(). An id such as "8" can be the
+    # workspace "8:VIII" there, so region.id is not sufficient.
     by_id = {resolve_workspace_target(region.id, ids): region for region in ctx.state.regions}
     return [(ws_id, by_id.get(ws_id)) for ws_id in ids]
 
 
 def _slot_positions(box, ctx):
-    """(ws_id, region, row) for every slot that fits in box — the exact
-    same row math draw() and nav_items() both need, factored out once
-    so the two can never drift out of sync (nav_items' rect has to
-    land on precisely the row draw() painted the selection onto).
+    """(workspace id, region, row) for each workspace that fits in the box.
+    draw() and nav_items() both use this, so that they always agree.
     """
     x, y, w, h = box
     positions = []

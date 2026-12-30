@@ -1,8 +1,5 @@
-"""The contract media backends must fulfil — playback control via
-MPRIS, VISION.md's R5. Unlike wifi/bluetooth/audio, there's exactly one
-real choice here (MPRIS is THE standard media-player D-Bus protocol on
-Linux, not one option among several) — no registry.py, just the one
-MprisBackend implementation.
+"""The contract for media players. There is only one backend (MPRIS), because
+all Linux players use it. Thus there is no registry.
 """
 
 from abc import ABC, abstractmethod

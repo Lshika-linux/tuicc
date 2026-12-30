@@ -1,21 +1,11 @@
-"""Built-in handlers for target_kinds not owned by any specific module.
+"""Actions that do not belong to one module: focus a workspace or a window.
+Modules register their own actions, see render.ACTION_HANDLERS.
 
-region/window aren't module-specific — any module reporting a region
-or window item expects the same underlying action (focus_region /
-focus_window), so these live here rather than in a module file.
-Module-specific target_kinds (e.g. wifi/bluetooth toggles) self-register
-from their own module instead — see connectivity.py, quick_actions.py.
-
-Handler signature: (ctx, item, cfg) -> (should_dismiss, pending). ctx is
-an ActionContext bundling the WM provider and the status worker.
-should_dismiss=True means tuicc calls Provider.dismiss_self() after this
-runs (hide, don't quit — see CLAUDE/NOTES/design-decisions.md
-#dismiss-vs-quit). pending, if not None, becomes the new pending_confirm
-value, deferred until the y/n answer comes in.
-
-pending_confirm deliberately stays a plain ad hoc dict, not a dataclass:
-four different producer call sites (winrestore.py, power_menu.py,
-quick_actions.py) build it with different key subsets.
+A handler is (ctx, item, cfg) -> (should_dismiss, pending). ctx is an
+ActionContext. If should_dismiss is True, tuicc hides after the action, see
+CLAUDE/NOTES/design-decisions.md#dismiss-vs-quit. If pending is not None, it
+is a question that the user must answer first. It is a dict, because each
+module puts different keys in it.
 """
 
 import contextlib
@@ -29,19 +19,14 @@ from pathlib import Path
 
 from tuicc.winrestore import RestoreState
 
-# How long tuicc waits after a menu command before it hides. A missing
-# program or a wrong option shows within milliseconds; a command that is
-# still running by then (a screen locker, an app) counts as started.
+# The time that tuicc waits after a menu command before it hides. A missing
+# program or an incorrect option fails in some milliseconds. A command that
+# still runs after this time started correctly.
 MENU_COMMAND_WATCH_SECONDS = 0.2
 
-# Env vars that identify *this* WM session specifically — always taken
-# from the current os.environ, never from a saved/captured env dict,
-# even when that dict happens to set them. A session saved today and
-# loaded after a relogin/reboot would otherwise carry yesterday's
-# WAYLAND_DISPLAY/SWAYSOCK/etc. straight into the respawned process,
-# pointing at a socket that no longer exists — a launch failure with a
-# totally different, more confusing cause than the one the captured
-# env is there to fix. See spawn_detached()'s env parameter.
+# Variables of the current WM session. They always come from the current
+# environment, never from a saved one. A saved WAYLAND_DISPLAY can point to
+# a socket that no longer exists.
 _ALWAYS_LIVE_ENV_KEYS = frozenset({
     "DISPLAY",
     "WAYLAND_DISPLAY",
@@ -56,70 +41,39 @@ _ALWAYS_LIVE_ENV_KEYS = frozenset({
 @dataclass
 class ActionContext:
     provider: object
-    # The shared status_worker.StatusWorker instance — see
-    # RenderContext.status's own docstring for why it's named `status`,
-    # not `connectivity`, despite wifi/bluetooth handlers being its
-    # first consumers here.
+    # The StatusWorker for all domains, see RenderContext.status.
     status: object
     # The saved layout being loaded, if any. A handler only calls its
     # begin(), frame_update.py drives it from there.
     restore: RestoreState = field(default_factory=RestoreState)
-    # A handler sets this to a region id to ask main.py to move
-    # selection to that region's sidebar item right after this action
-    # resolves — winrestore.py's "load" branch sets it to wherever tuicc's
-    # own window currently lives (ctx.provider.get_state().focused_region_id
-    # — already tuicc's own region whenever tuicc has WM focus, see
-    # CLAUDE.md), so confirming a session load returns you to the
-    # sidebar instead of leaving the cursor sitting in the Sessions
-    # module. None (the default) means no request; main.py clears it
-    # back to None once consumed — a single-use signal, same "read once,
-    # reset" idiom as main.py's own expect_focus_reclaim.
+    # A handler sets this to select a workspace in the sidebar after the
+    # action. main.py reads it one time and clears it.
     reselect_region_id: str | None = None
-    # A handler sets this to an exact NavItem id to ask main.py to move
-    # selection there directly, no lookup needed — see
-    # CLAUDE/NOTES/design-decisions.md#reselect-item-id-vs-region-search
-    # for when this is used instead of reselect_region_id above. None
-    # (the default) means no request; main.py clears it back to None
-    # once consumed, same single-use idiom as reselect_region_id.
+    # A handler sets this to select the item with this id after the action.
+    # main.py reads it one time and clears it. See
+    # CLAUDE/NOTES/design-decisions.md#reselect-item-id-vs-region-search.
     reselect_item_id: str | None = None
-    # A handler sets this to show a transient toast (main.py's shared
-    # LoopState.resize_message mechanism, see loop_state.py's own
-    # comment on why that field is generic despite its resize-mode
-    # name) right after this dispatch resolves — e.g. sysmon.py's
-    # copy-to-clipboard confirmation. Same single-use idiom as
-    # reselect_region_id/reselect_item_id above: main.py drains it
-    # (do_apply_toast()) immediately after the dispatch call that may
-    # have set it, then resets both fields back to their defaults.
-    # toast_urgent picks the "urgent" vs "accent" theme role, same
-    # meaning as NavItem.preview_urgent/resize_message_urgent.
+    # A handler sets this to show a message after the action. main.py reads
+    # it one time and clears it. If toast_urgent is True, the message is in
+    # the urgent color.
     toast_message: str | None = None
     toast_urgent: bool = False
 
 
 def spawn_detached(cmd, shell_true=False, log_path=None, env=None, cwd=None):
-    """Run cmd (shell string or pre-split argv list) as a detached
-    background process that survives tuicc exiting. Shared by every
-    spawn site. Returns its subprocess.Popen (the pid is the command's
-    own only for shell_true=False), or None if the process couldn't even
-    be started at all (subprocess.Popen() itself raising OSError — a missing/
-    unreadable executable, a permission error, or anything else in that
-    family; or a command that is empty or has a quote without its
-    counterpart) rather than letting that exception propagate: found live,
-    a session-restore entry whose saved cmdline pointed at a path that
-    no longer resolved to anything crashed tuicc's entire main loop,
-    not just that one spawn attempt — every caller of this function
-    shared the same exposure. If log_path was given, the caught
-    exception's own text is written into it, so the existing "see
-    {log_path.name}" convention callers already use for a failure toast
-    still has something real behind it. log_path captures stdout+stderr
-    instead of DEVNULL — see CLAUDE/NOTES/known-limitations.md#restore-relaunch-crash.
-    env layers over the current environment except _ALWAYS_LIVE_ENV_KEYS
-    — see CLAUDE/NOTES/design-decisions.md#spawn-detached-env-layering.
-    cwd that doesn't exist counts as "couldn't be started" too.
+    """Start a command that continues when tuicc stops.
 
-    Whoever wants to know how the process ends has to hold on to the
-    Popen: Python collects one that nobody holds itself, exit code and
-    all, as soon as any thread starts the next subprocess.
+    Return its Popen, or None if it cannot start (no such program, no
+    permission, incorrect quotes, or cwd does not exist). The pid is that of
+    the command only if shell_true is False.
+
+    The output goes to log_path, or is not kept. If the command cannot
+    start, the reason is written there. env is added to the current
+    environment, except _ALWAYS_LIVE_ENV_KEYS, see
+    CLAUDE/NOTES/design-decisions.md#spawn-detached-env-layering.
+
+    If you need the exit code, keep the Popen. Without a reference to it,
+    Python removes the ended process and the code is lost.
     """
     popen_env = None
     if env is not None:
@@ -166,13 +120,12 @@ def spawn_detached(cmd, shell_true=False, log_path=None, env=None, cwd=None):
 
 
 def start_and_watch(command, shell_true: bool, seconds: float) -> None:
-    """Starts command detached and watches it for up to that many
-    seconds. Raises RuntimeError with what it printed if it couldn't be
-    started or fails in that time: a shell command that fails is no
-    Python exception, so nothing else would notice. One that is still
-    running then is left alone, it may be meant to run on. The output
-    goes to a file that is deleted right away, not to a pipe, which
-    would fill up and block a command that runs on.
+    """Start a command and watch it for some seconds.
+
+    If it cannot start or fails in this time, raise a RuntimeError with its
+    output. If it still runs, do nothing, because some commands must
+    continue. The output goes to a deleted file. A pipe would become full
+    and stop the command.
     """
     with tempfile.NamedTemporaryFile(delete=False) as output_file:
         output_path = Path(output_file.name)
@@ -194,10 +147,9 @@ def start_and_watch(command, shell_true: bool, seconds: float) -> None:
 
 
 def run_menu_command(ctx, action) -> bool:
-    """Runs the command of a [[quick_actions.action]] or
-    [[power_menu.action]] entry. False if it failed right away, with a
-    toast that says why. tuicc has to stay on screen then: once it is
-    hidden, a "Lock" that locked nothing looks like one that did.
+    """Run the command of a menu entry. If it fails, show a message and return
+    False. tuicc must then stay visible, or the user thinks that the command
+    worked.
     """
     try:
         start_and_watch(action["command"], action["shell_true"], MENU_COMMAND_WATCH_SECONDS)
@@ -209,11 +161,9 @@ def run_menu_command(ctx, action) -> bool:
 
 
 def _handle_region(ctx, item, cfg):
-    # dismiss_self() BEFORE the switch, not after — see
+    # Hide tuicc before the change of workspace, see
     # CLAUDE/NOTES/wm-quirks.md#workspace-switch-fullscreen-invisible.
-    # main.py's own dismiss_self() call (after should_dismiss=True comes
-    # back) still runs too — a harmless no-op repeat, not skipped, so
-    # its dismissed=True bookkeeping stays intact.
+    # main.py calls dismiss_self() again after this, which does nothing.
     ctx.provider.dismiss_self()
     ctx.provider.focus_region(item.focus_target)
     return True, None
@@ -232,11 +182,8 @@ BASE_HANDLERS = {
 
 
 def dispatch_action(ctx, handlers, item, cfg):
-    """Looks up handlers.get(item.target_kind) and runs it, returning
-    (should_dismiss, pending) straight from the handler, or (False,
-    None) if no handler is registered. handlers is passed in explicitly
-    (main.py passes render.ACTION_HANDLERS) so this module stays as
-    ignorant of render.py as it is of any specific module.
+    """Run the handler for the target_kind of the item. If there is none,
+    return (False, None).
     """
     handler = handlers.get(item.target_kind)
     if handler is None:
@@ -245,17 +192,15 @@ def dispatch_action(ctx, handlers, item, cfg):
 
 
 def handle_pending_confirm(ctx, pending, key, cfg):
-    """Resolves a y/n confirm dialog. confirm_yes (or confirm — Enter
-    doubles as "yes" here too, confirm_no has no such alternate) runs
-    whichever action `pending` describes — branching on
-    `"restore_entries" in pending`, not a discriminator field (only
-    winrestore.py ever builds this shape; power_menu.py/quick_actions.py
-    build the other, `{"command", "shell_true", ...}`) — and returns
-    (pending["dismiss_after_confirm"], None), or (False, None) if the
-    command failed, see run_menu_command(). confirm_no returns
-    (False, None). Any other key leaves the dialog open unchanged:
-    (False, pending). The caller still calls provider.dismiss_self()
-    itself when should_dismiss comes back True.
+    """Process one key of a yes/no question.
+
+    - confirm_yes or Enter: run the action. Return (dismiss_after_confirm,
+      None), or (False, None) if the command failed.
+    - confirm_no: return (False, None).
+    - other keys: the question stays open.
+
+    If `pending` has "restore_entries", the action is to load a saved
+    layout. If not, it is a command.
     """
     if key == cfg.keybinds["confirm_yes"] or key == cfg.keybinds["confirm"]:
         if "restore_entries" in pending:

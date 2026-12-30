@@ -1,34 +1,20 @@
-"""Module registry: maps module names (from config/layout) to their
-draw and nav_items functions, and collects results across all active
-modules.
+"""The list of modules, and the functions that draw all of them.
 
----
-IMPORTANT: This file must never contain module-specific drawing or
-nav-item logic, and must never hardcode a module's name in an if/else.
+IMPORTANT: This file must not contain code for a specific module. To add a
+module, add one line to MODULES and one to NAV_PROVIDERS. Do not change
+draw_all() or collect_nav_items().
 
-!!! Adding a new module means adding one line to MODULES and NAV_PROVIDERS,
-not editing draw_all() or collect_nav_items(). !!!
-
-PREVIEW_RENDERERS is a third, OPTIONAL registry (module_name -> a
-`(stdscr, box, preview_data, theme) -> int` function) — only a module
-that populates NavItem.preview_data needs an entry here; see
-navigation.py's own preview_data docstring and CLAUDE/NOTES/
-design-decisions.md#module-self-sufficiency-vs-preview for why this
-exists as a registry rather than a field on NavItem itself.
-
-AUTO_FH_PROVIDERS is a fourth, OPTIONAL registry (module_name -> a
-`(cfg) -> int` function) — only a module whose box can use `fh_auto`
-needs an entry; see layout.py's own ModuleBox.fh_auto docstring for
-the full model this implements, and each listed module's own
-required_fh() for what it actually counts.
-
-SEARCH_MODULES are the ones that have a part in a launcher search. While
-one is on, draw_all() turns down the colors of all the others, so that
-what the user is typing about stands out.
-
-QUESTION_PROVIDERS: module_name -> function(ctx) that returns a NavItem
-with the question the module waits to have answered, or None. While there
-is one, only the box it is shown in keeps its colors.
+The other lists are optional:
+- PREVIEW_RENDERERS: the function that draws NavItem.preview_data in the
+  preview. See
+  CLAUDE/NOTES/design-decisions.md#module-self-sufficiency-vs-preview.
+- AUTO_FH_PROVIDERS: the function that calculates the height of an fh_auto
+  box from the config, see layout.py.
+- SEARCH_MODULES: the modules that keep their colors while the user types an
+  app name. All others become dim.
+- QUESTION_PROVIDERS: a function that returns a NavItem with a question for
+  the user, or None. During a question, only the box that shows it keeps its
+  colors.
 """
 
 import dataclasses
@@ -128,11 +114,7 @@ def draw_all(stdscr, layout, boxes, ctx):
             continue
         x, y, w, h = boxes[module_box.name]
         if w <= 0 or h <= 0:
-            # A flexible box squeezed out entirely by its neighbors —
-            # see layout_engine.py's compute_boxes() docstring. Nothing
-            # to draw into, so skip the module outright rather than
-            # handing it a degenerate box every draw()/draw_preview()
-            # would otherwise need to defend against individually.
+            # The box has no space left, see layout_engine.compute_boxes().
             continue
         module_ctx = ctx if module_box.name in lit else others_ctx
         if w < MIN_WIDTH or h < MIN_HEIGHT:
@@ -148,21 +130,11 @@ def asked(ctx):
 
 
 def apply_auto_fh(layout, cfg):
-    """For every box with fh_auto set, recomputes its fh from
-    AUTO_FH_PROVIDERS[box.name](cfg) — see layout.py's own
-    ModuleBox.fh_auto docstring for the "auto until resize_step()
-    touches it" model this is one half of (the other half,
-    freezing fh_auto to False on an actual height resize, lives in
-    resize_mode.py). Called once after cfg is fully built — app_setup.py's
-    build_app() right after load_config(), and main.py's
-    do_cycle_preset() (F4) after loading the newly-selected preset —
-    never from inside config.py itself, since required_fh() needs a
-    real, finished Config (control_toggles, visible_slots, weather
-    fields), which doesn't exist yet partway through building one.
-    A module name with no AUTO_FH_PROVIDERS entry is silently skipped
-    (fh_auto only makes sense on the 5 modules that actually have
-    list-shaped, config-driven content — nothing stops a preset from
-    setting it elsewhere, but there's nothing to compute).
+    """Calculate the height of each fh_auto box, see layout.py.
+
+    This runs after the config is complete: at the start and after a change
+    of the layout. It cannot run in config.py, because it needs the complete
+    Config. A module without an entry in AUTO_FH_PROVIDERS keeps its height.
     """
     for box in layout.boxes:
         if not box.fh_auto:
@@ -180,8 +152,7 @@ def collect_nav_items(layout, boxes, ctx):
             continue
         x, y, w, h = boxes[module_box.name]
         if w <= 0 or h <= 0:
-            # Not drawn this frame (see draw_all above) — not
-            # navigable either, same reasoning.
+            # The box is not visible, so its items cannot be selected.
             continue
         items.extend(nav_fn(boxes[module_box.name], ctx, module_box.name))
     return items

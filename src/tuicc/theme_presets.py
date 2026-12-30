@@ -1,61 +1,26 @@
-"""Built-in named color schemes, plus the pure cycling logic shared by
-the F1 Colors page's F4 (cycle)/F5 (save as new) keys — the same
-"cycle_preset"/"new_preset" keybinds resize mode already uses for
-layout presets, reused here for theme presets rather than adding a
-second pair of config keys: two different contexts (Colors page vs.
-resize mode browsing), never active at once, same mental model either
-way ("F4 = next preset, F5 = save this as a new one").
+"""The color themes of tuicc and the function that selects the next one.
 
-Two different kinds of preset, one cycle:
-- BUILTIN_THEME_PRESETS below — hardcoded here, not files, since
-  there's no reason a user would ever want to edit "Dracula" itself in
-  place; picking one is just a fast starting point for the existing
-  per-role editor (Enter on a row) to take over from.
-- User-saved presets — real files under config.py's
-  USER_THEME_PRESETS_DIR (~/.config/tuicc/theme_presets/<N>.toml),
-  written by config.save_new_theme_preset(), read back by
-  config.load_theme_preset(). Deliberately NOT mirrored here as a
-  second in-memory dict — config.py already owns every other on-disk
-  preset concern (layout presets, config.toml patching), and this file
-  stays disk-free/pure so it's trivially testable, same reasoning
-  connectivity/registry.py and every backend package already follow.
+F4 on the colors page selects the next theme, and F5 saves the current
+colors as a new one. There are two types:
+- BUILTIN_THEME_PRESETS, in this file.
+- The themes of the user, in ~/.config/tuicc/theme_presets/<N>.toml.
+  config.py reads and writes them, so this file does not use the disk.
 
-No "active theme preset" is tracked anywhere (not in Config, not in
-loop_state) — unlike layout's cfg.preset_number, which is a real,
-persisted pointer. A single-role edit (the existing color editor)
-would have to somehow diverge from "preset N" the moment you touched
-one field, needing its own dirty-tracking; instead, next_preset() below
-just compares the CURRENT 8 raw values against every entry in the
-cycle list to find "where am I now" fresh each time F4 is pressed — no
-state to keep in sync, no way for it to go stale.
+tuicc does not store which theme is active. next_preset() compares the
+current colors with all themes. If the user changes one color, no theme
+matches, and F4 starts from the first one.
 """
 
 from tuicc.theme import THEME_ROLES
 
-# Every value here is a raw [theme] string — exactly the format
-# config.set_theme_colors() writes to config.toml and help_mode.py's
-# color editor already accepts (named color, "#hex", or "inherit").
-# Declaration order is cycle order — "Default" first so F4 from a
-# freshly-installed config immediately shows movement into "Dracula"
-# next, and cycling all the way around always lands back on it.
+# The values have the same format as [theme] in config.toml. F4 uses the
+# themes in this sequence.
 #
-# Every "background" value below is each scheme's own real, official
-# background hex, RGB channels uniformly scaled by 0.55 — darkened,
-# NOT desaturated. Live-reported directly, in two rounds: once
-# background actually painted the whole screen (see theme_setup.py's
-# own docstring for that story), several of these read as too loud for
-# something that's supposed to recede — a first attempt fixed that by
-# cutting HSV saturation instead, which was explicitly rejected live as
-# looking washed-out/gray, "jak že tuicc je schované za šedou záclonou"
-# (like tuicc is hidden behind a grey curtain) — losing exactly the
-# color identity each scheme exists to have. Scaling every RGB channel
-# by the same factor is the fix that actually does what was asked:
-# S = (max-min)/max is invariant under a uniform scale (both max and
-# min shrink by the same factor, the ratio doesn't change) while
-# V = max drops directly — hue and saturation stay exactly what each
-# scheme's own real palette defines, only brightness goes down. LEGACY
-# is the one deliberate exception — its own #000000 was Rafi's explicit
-# ask, already as dark as it gets, nothing to scale.
+# "background" is the official background color of the theme, with each RGB
+# channel multiplied by 0.55. The background must not attract attention.
+# This makes the color darker, but the hue and the saturation stay the same.
+# Lower saturation is not a solution, because all themes then look gray.
+# "Legacy" is already black, so it is not changed.
 BUILTIN_THEME_PRESETS = {
     "Default": {
         "background": "inherit",
@@ -147,13 +112,8 @@ BUILTIN_THEME_PRESETS = {
         "warning": "#e0af68",
         "urgent": "#f7768e",
     },
-    # Rafi's own request, verbatim: "ten můj theme ze switcheru.py jen
-    # FF0000 FFFF00 FFFFFF 000000" — exactly those 4 colors, no others,
-    # distributed for real contrast rather than one flat pair: black
-    # background, white for anything read as body text/normal border,
-    # yellow for "notice this" (accent/selected/warning), red for
-    # "this is active/urgent" (border_selected/urgent) — a red glow on
-    # the currently-active module, not just on errors.
+    # Only four colors: black for the background, white for text, yellow for
+    # accents and warnings, red for the active box and for urgent text.
     "LEGACY": {
         "background": "#000000",
         "border": "#ffffff",
@@ -168,12 +128,10 @@ BUILTIN_THEME_PRESETS = {
 
 
 def preset_cycle_list(user_presets: dict) -> list:
-    """Every built-in scheme (declared order above), then every saved
-    user preset by ascending number, as (label, values) pairs — the
-    full ordered sequence F4 cycles through. user_presets is
-    {preset_number: raw_theme_dict}, from config.py's on-disk reads —
-    passed in rather than read here so this stays disk-free and
-    testable with a plain dict fixture.
+    """All themes in the sequence of F4, as (label, values): first the themes
+    of tuicc, then those of the user by number.
+
+    user_presets is {number: values} from config.py.
     """
     items = [(name, values) for name, values in BUILTIN_THEME_PRESETS.items()]
     for number in sorted(user_presets):
@@ -182,15 +140,11 @@ def preset_cycle_list(user_presets: dict) -> list:
 
 
 def next_preset(current_values: dict, cycle_list: list):
-    """(label, values) to apply next, given the CURRENT raw [theme]
-    values and the full cycle_list from preset_cycle_list(). Finds
-    where "now" sits by comparing current_values against each entry
-    over THEME_ROLES only (ignoring any extra/missing keys either side
-    might have) — if nothing matches (a hand-tweaked color, or a role
-    predating this feature), starts from the first entry rather than
-    guessing which one is "closest". None if cycle_list is empty
-    (shouldn't happen in practice — BUILTIN_THEME_PRESETS is never
-    empty — but a caller shouldn't crash if it somehow were).
+    """The (label, values) of the theme after the current one, or None if the
+    list is empty.
+
+    Only the roles in THEME_ROLES are compared. If no theme matches, the
+    result is the first one.
     """
     if not cycle_list:
         return None

@@ -1,14 +1,7 @@
-"""RWB ("real world box") — time, date, and (when [weather] is
-configured) a compact weather readout, with a detailed weather summary
-in the preview panel when the box is selected. Renamed from clock.py:
-the module stopped being "just the clock" once weather.py landed.
+"""Module "RWB" (real world box): the time, the date and the weather.
 
-The box itself stays compact on purpose (one extra line, not a
-multi-line dump) — the detail lives in the preview panel instead,
-reusing tuicc's own sidebar+preview identity rather than growing the
-box itself. Nothing here auto-resizes the box to fit more — that's the
-user's own call via F2, same "user owns layout footprint" principle
-CLAUDE/NOTES/design-decisions.md's layout-scaling notes already cover.
+The box shows only one line of weather. The preview shows the details while
+the box is selected.
 """
 
 import curses
@@ -19,61 +12,39 @@ from tuicc.render_utils import draw_box_outline, centered_x, display_width, draw
 
 
 def _icon_gap(icon: str) -> str:
-    """A single space when icon renders single-width, "" otherwise.
+    """The space between the icon and the temperature.
 
-    The "no space between icon and temperature" decision below (both
-    _weather_line and _build_weather_preview) relies on the icon being
-    a double-column emoji, whose extra column already reads as a gap.
-    True for every icon in weather.py's _WMO_ICONS, but not for the "?"
-    an unknown weather code falls back to, which would otherwise read
-    as "?18°C".
+    The weather icons are 2 columns wide and already look as if a space
+    comes after them. The "?" for an unknown code is 1 column wide and needs
+    a space.
     """
     return "" if display_width(icon) >= 2 else " "
 
 
 def _weather_configured(cfg) -> bool:
-    """Whether [weather] is set up at all, derived from cfg alone (no
-    live RenderContext/status snapshot needed) — any of the three
-    location sources (lat/lon, geoclue, ip_approx) being set means it
-    is. Shared by required_fh() and draw()'s own row-3 hint below, so
-    both agree on the exact same condition.
+    """True if the config has a location for the weather: lat/lon, geoclue or
+    ip_approx.
     """
     return cfg.weather_geoclue or cfg.weather_ip_approx or cfg.weather_lat is not None
 
 
 def required_fh(cfg) -> int:
-    """Time + date + a third row, always — that third row shows real
-    weather when [weather] is configured, or a short "you can opt into
-    this" hint when it isn't (see draw()'s own row-3 handling), so
-    unlike most required_fh() functions this one is a plain constant
-    now: the row exists either way, only its CONTENT depends on
-    config. Plus 2 for the border. Used by render.py's apply_auto_fh()
-    for boxes with fh_auto set.
+    """The number of rows: time, date, weather, and 2 for the border. If there
+    is no weather in the config, the third row tells the user how to get it.
     """
     return 3 + 2
 
 
 def _weather_line(ctx):
-    """Returns (text, color_pair) for the box's own compact weather
-    line — icon + temperature, plus ctx.config.weather_city_code
-    inline in front of it when the user's set one (e.g. "PRG ☀️18°C")
-    — a plain personal-preference display badge, never auto-derived
-    (see Config.weather_city_code's own docstring for why), empty by
-    default. Or (None, 0) when weather isn't configured at all
-    (ctx.status is None, or the "weather" domain was never registered
-    — see app_setup.py's conditional registration). Distinguishes "not
-    configured" (draw nothing) from "configured but erroring" (draw a
-    visible ⚠) — never a guessed value in either case, same discipline
-    as bars.py's own BarSpec.urgent handling.
+    """Return (text, color_pair) for the weather line, for example "PRG
+    ☀️18°C", or (None, 0) if [weather] is not in the config.
 
-    The domain_names() check below is load-bearing, not defensive
-    hygiene: ctx.status.get()/get_error() raise a bare KeyError for a
-    domain that was never registered (StatusWorker's own direct dict
-    indexing) — "weather" only IS registered when [weather] is
-    configured, so calling .get("weather") unconditionally crashed
-    draw() on every frame for anyone running the packaged default
-    as-is. Found live, confirmed via a fresh-clone repro matching the
-    README's own "Try it" instructions exactly.
+    weather_city_code from the config comes first. If the last poll failed,
+    the line shows ⚠.
+
+    The domain "weather" exists only if [weather] is in the config, and
+    status.get() raises a KeyError for an unknown domain. Thus this function
+    examines domain_names() first.
     """
     theme = ctx.theme or {}
     if ctx.status is None or "weather" not in ctx.status.domain_names():
@@ -82,15 +53,7 @@ def _weather_line(ctx):
     error = ctx.status.get_error("weather")
     if weather is not None:
         code = f"{ctx.config.weather_city_code} " if ctx.config.weather_city_code else ""
-        # No space between icon and temperature for wide icons: the
-        # icon's own double-column emoji presentation already reads as
-        # visually wider than a plain character, so a following space
-        # made the gap look oversized next to it — confirmed live from
-        # a screenshot of the real box (☀️ 27°C had a noticeably bigger
-        # gap than the code-to-icon or date-to-city-code gaps). A
-        # single-width icon ("?", unknown code) doesn't get that free column, so
-        # _icon_gap() puts a real space back just for it — see its own
-        # docstring.
+        # See _icon_gap().
         gap = _icon_gap(weather.icon)
         return f"{code}{weather.icon}{gap}{weather.temperature_c:.0f}°C", theme.get("text", 0)
     if error is not None:
@@ -99,14 +62,11 @@ def _weather_line(ctx):
 
 
 def _build_weather_preview(ctx) -> list[tuple[str, int]] | None:
-    """The detailed view shown in preview.py while this box is
-    selected — same (text, color_pair)-per-line shape every other
-    module's preview_text already uses. None when weather isn't
-    configured (mirrors _weather_line above), so nav_items() knows to
-    stay non-interactive in that case, same as clock.py always was.
-    One color per whole line (preview_text's own shape has no per-
-    segment styling) — location+conditions on their own line, the
-    day-by-day outlook strip on another, not interleaved.
+    """The weather details for the preview, or None if there is no weather in
+    the config.
+
+    Each line has one color: the location and conditions first, then the
+    days.
     """
     theme = ctx.theme or {}
     if ctx.status is None or "weather" not in ctx.status.domain_names():
@@ -120,9 +80,7 @@ def _build_weather_preview(ctx) -> list[tuple[str, int]] | None:
             ("⚠ Weather unavailable", theme.get("urgent", 0) | curses.A_BOLD),
             (error, theme.get("urgent", 0)),
         ]
-    # No space between icon and temperature for wide icons — same fix,
-    # and same _icon_gap() exception for a single-width "?", as
-    # _weather_line's own compact box line above.
+    # See _icon_gap().
     outlook = "   ".join(
         f"{day.date} {day.icon}{_icon_gap(day.icon)}{day.low_c:.0f}-{day.high_c:.0f}°C" for day in weather.days
     )
@@ -168,18 +126,12 @@ def draw(stdscr, box, ctx, module_name):
     if weather_line is not None:
         weather_line = wc_truncate(weather_line, max(inner_w, 0))
         weather_x = x + 1 + centered_x(0, inner_w, weather_line)
-        # draw_width_safe, not a plain addstr — weather_line can start
-        # with a wide/emoji icon glyph, see its own docstring for why
-        # a single addstr() call spanning one isn't safe even with
-        # correct width math.
+        # Icons are 2 columns wide, and a usual addstr() draws them
+        # incorrectly.
         draw_width_safe(stdscr, y + 3, weather_x, weather_line, weather_color)
     elif not _weather_configured(ctx.config):
-        # Row 3 is reserved either way (see required_fh()) — when
-        # there's no real weather to show, use it to point at the
-        # opt-in instead of leaving it silently blank, so the box
-        # itself hints that this exists rather than only README/
-        # config.toml's own comments. Deliberately dim, not the
-        # accent/text colors real content uses — a hint, not a value.
+        # No weather in the config: show how to get it. The text is dim,
+        # because it is not a value.
         hint = wc_truncate("cfg: weather", max(inner_w, 0))
         hint_x = x + 1 + centered_x(0, inner_w, hint)
         try:
@@ -191,17 +143,13 @@ def draw(stdscr, box, ctx, module_name):
 def nav_items(box, ctx, module_name) -> list[NavItem]:
     preview_text = _build_weather_preview(ctx)
     if preview_text is None:
-        return []  # weather not configured — box stays non-interactive, as before
+        return []  # no weather in the config, so there is nothing to select
     x, y, w, h = box
     error = ctx.status.get_error("weather") if ctx.status is not None else None
     return [NavItem(
         id=f"{module_name}:weather",
         rect=(x, y, w, h),
-        # Dedicated, unregistered target_kind — same precedent as
-        # sysmon.py's own "sysmon_diagnostics" row: no ACTION_HANDLERS
-        # entry means Enter is a safe no-op, exactly right for a
-        # read-only Context box with no action (VISION.md's
-        # four-category test).
+        # This target_kind has no handler, so Enter does nothing.
         target_kind="rwb_weather",
         preview_text=preview_text,
         preview_urgent=error is not None,

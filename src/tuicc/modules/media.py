@@ -1,20 +1,10 @@
-"""Media module: now-playing (one row per detected MPRIS player) +
-transport controls + output switching (reuses audio/'s
-set_default_sink — volume itself stays modules/control.py's concern,
-a system property, not a player one).
+"""Media module: the players with their controls, and the audio outputs. Enter
+on an output makes it the default. The volume is not here.
 
-Now-playing rows use the same two-level browsing/expanded model
-winrestore.py established; both sections render a fixed VISIBLE_SLOTS
-window regardless of how much real content exists. See
-CLAUDE/NOTES/design-decisions.md#media-module-layout for why (tab_order
-interaction, stale-expansion handling, fixed-slot rationale) and
-#media-cava-and-source-label for the inline visualizer placement and
-_source_label()'s domain/desktop_entry/identity priority.
-
----
-IMPORTANT: Each module owns both how it draws itself and where its own
-focusable items are — the core never guesses a module's internal
-layout.
+Enter on a player expands its row, and the controls can then be selected.
+Both sections have a fixed number of rows. See
+CLAUDE/NOTES/design-decisions.md#media-module-layout, and
+#media-cava-and-source-label for the visualizer and the name of the source.
 """
 
 import curses
@@ -31,44 +21,34 @@ from tuicc.windowed_list import section_nav_indices as _section_nav_indices
 from tuicc.windowed_list import section_rows as _section_rows
 from tuicc.windowed_list import header_with_count as _header_with_count
 
-# Redraw cadence while the cava visualizer is actively streaming —
-# matched to cava.conf's own `framerate = 30` (see cava.py). Redrawing
-# slower than cava produces frames reads as visibly choppy even when
-# the reader thread itself keeps up fine, since a still-fresh frame
-# just sits unread until the next redraw.
+# The time between frames while the visualizer runs. It is the same as
+# `framerate = 30` in the config of cava. If it is slower, the bars do not
+# move smoothly.
 CAVA_REDRAW_SECONDS = 1 / 30
 
-# Index 0 = blank (level 0), index 8 = full block (level 8) — 9 entries
-# for one physical row's own 0..8 slice of a bar (see _cava_row_level()
-# below). _CAVA_BLOCKS[1] (the thinnest non-blank glyph) doubles as the
-# idle-state flatline character.
+# The characters for one row of a bar, from 0 (empty) to 8 (full). Number 1
+# is also the line that shows when there is no sound.
 _CAVA_BLOCKS = " ▁▂▃▄▅▆▇█"
 
-# Drawn inline to the right of the Output section's own rows, not as
-# separate rows below it — see CLAUDE/NOTES/design-decisions.md
-# #media-cava-and-source-label. Matches CavaReader's own default bar
-# count 1:1 (see cava.py) — no clip/pad mismatch by construction.
+# The visualizer is at the right of the output rows, see
+# CLAUDE/NOTES/design-decisions.md#media-cava-and-source-label. The width is
+# the same as the number of bars in CavaReader.
 CAVA_VIS_WIDTH = 24
 CAVA_RIGHT_GAP = 1  # same "don't render flush against the border" margin Now Playing's controls use
 
 
 def _cava_row_level(raw_height: int, row_idx: int, num_rows: int) -> int:
-    """One bar's height (0..ASCII_MAX_RANGE) as seen from just ONE
-    physical output row — the visualizer's total height is dynamic (one
-    row per connected sink), so this scales cava's fixed range down to
-    whatever 0..(num_rows*8) resolution is available this frame. Thin
-    wrapper over render_utils.eighth_block_level (shared with
-    modules/bars.py); kept here so existing cava-specific tests keep
-    reading this name unchanged.
+    """The part of a bar that one row shows, see
+    render_utils.eighth_block_level().
     """
     return eighth_block_level(raw_height, ASCII_MAX_RANGE, row_idx, num_rows)
 
-_expanded_bus_name = None  # str | None — which player's actions are showing, if any
+_expanded_bus_name = None  # str | None: the player whose controls are open
 
 
 def _pending_blink_style(theme):
-    """Same idiom as connectivity.py's/control.py's own copies —
-    duplicated rather than imported, each module stays self-contained.
+    """Blink between selected and dim. connectivity.py and control.py have the
+    same function, because modules do not import each other.
     """
     blink_on = int(time.time() * 2) % 2 == 0
     if blink_on:
@@ -77,11 +57,11 @@ def _pending_blink_style(theme):
 
 
 def _source_label(player) -> str:
-    """The short "where is this playing from" tag: a browser's current
-    domain (e.g. "youtube.com") when a real URL is available, else the
-    app's DesktopEntry, else Identity as the last resort. See
-    CLAUDE/NOTES/design-decisions.md#media-cava-and-source-label for the
-    priority order's reasoning and the Spotify-own-web-player exception.
+    """Where the music comes from: the domain of the page, or else
+    DesktopEntry, or else Identity.
+
+    See CLAUDE/NOTES/design-decisions.md#media-cava-and-source-label, also
+    for the exception for Spotify.
     """
     if player.url:
         netloc = urlparse(player.url).netloc
@@ -95,11 +75,10 @@ def _source_label(player) -> str:
 
 
 def _body_label(player) -> str:
-    """The artist/title part alone, without the "[source]" prefix —
-    split out from _player_label so draw() can keep the source prefix
-    fixed/always-visible and marquee-scroll only this part. Scrolling
-    the whole "[domain] artist - title" string as one blob would scroll
-    the source tag out of view too, defeating "always visible".
+    """The artist and title without the source.
+
+    draw() moves only this part when it is too long. The source always stays
+    visible.
     """
     if player.artist and player.title:
         return f"{player.artist} - {player.title}"
@@ -109,45 +88,26 @@ def _body_label(player) -> str:
 
 
 def _player_label(player) -> str:
-    """The whole single-string label (source prefix + body) — kept as
-    a convenience for callers that don't need draw()'s own prefix/body
-    split (nothing in this module uses it that way anymore, but it's a
-    reasonable, still-tested utility on its own).
-    """
+    """The source, artist and title as one text."""
     body = _body_label(player)
     if body == player.identity and not player.title:
-        # Nothing else worth saying beyond which app/site this is —
-        # showing it again in brackets right after would just repeat
-        # itself ("[Mozilla firefox] Mozilla firefox").
+        # There is no title. Do not show the name of the app two times.
         return body
     source = _source_label(player)
     return f"[{source}] {body}" if source else body
 
 
-# marquee_text/MARQUEE_STEP_SECONDS moved to render_utils.py (imported
-# above) once modules/sidebar.py needed the identical scrolling
-# behavior for an overflowing window title — see marquee_text()'s own
-# docstring there.
+# marquee_text() is in render_utils.py.
 
-# A rough "this body text probably won't fit a typical box, so it's
-# probably marquee-scrolling somewhere" length threshold — main.py uses
-# this to decide whether to redraw at MARQUEE_STEP_SECONDS cadence
-# instead of the idle 1s default (without it, marquee_text()'s own
-# per-0.3s-step math is correct but never actually gets redrawn that
-# often). Deliberately not box-width-aware: main.py's timeout decision
-# happens before boxes are computed for this frame, so an exact fit
-# check isn't available yet; a conservative length guess costs nothing
-# worse than a few unnecessary 0.3s redraws for a body that would have
-# fit anyway.
+# If the text is longer than this, it probably moves, and main.py must draw
+# faster. The width of the box is not known at that time, so this is only an
+# estimate. If it is incorrect, tuicc draws a little more than necessary.
 MARQUEE_LENGTH_THRESHOLD = 18
 
 
 def has_scrolling_content(players: list | None) -> bool:
-    # display_width, not len() — a CJK-heavy body can be well past the
-    # threshold in actual terminal columns while still having few
-    # enough characters to pass a plain len() check, which would make
-    # this false-negative (miss the fast redraw cadence) for exactly
-    # the titles most likely to need it.
+    # Measure columns, not characters. A CJK title has few characters but
+    # can be wide.
     return any(display_width(_body_label(p)) > MARQUEE_LENGTH_THRESHOLD for p in (players or []))
 
 
@@ -156,15 +116,11 @@ def is_expanded() -> bool:
 
 
 def collapse() -> str | None:
-    """Leaves the expanded (level 2) state, back to browsing every
-    player's single row — main.py calls this on Escape while a player
-    is expanded, or when active_module leaves "media" entirely. Returns
-    the bus_name that WAS expanded (None if none was), so the caller
-    can reselect "media:<bus_name>:row" directly — same reason
-    winrestore.py's collapse() returns the slot it collapsed (see its own
-    docstring): nav_items() no longer reports the just-selected action
-    id the instant this collapses, which would otherwise trip main.py's
-    stale-selection recovery into jumping to the sidebar.
+    """Close the open row and return its player, or None if no row is open.
+
+    The caller then selects "media:<bus_name>:row". The controls no longer
+    exist after this, and without a new selection the sidebar would be
+    selected.
     """
     global _expanded_bus_name
     bus_name = _expanded_bus_name
@@ -173,12 +129,9 @@ def collapse() -> str | None:
 
 
 def _reconcile_expanded_state(players: list) -> None:
-    """Clears _expanded_bus_name if that player has disappeared from
-    the current snapshot (quit, or a transient poll gap) — without
-    this, is_expanded() would keep reporting True forever for a player
-    that no longer exists anywhere in nav_items()' own output, since
-    nothing else ever resets it except leaving the module or pressing
-    Escape.
+    """Close the open row if its player does not exist now.
+
+    Nothing else clears it, so is_expanded() would stay True.
     """
     global _expanded_bus_name
     if _expanded_bus_name is None:
@@ -187,34 +140,21 @@ def _reconcile_expanded_state(players: list) -> None:
         _expanded_bus_name = None
 
 
-# Each section (Now Playing's players, Output's sinks) always renders
-# exactly VISIBLE_SLOTS rows — never more (a scroll window kicks in,
-# see windowed_list.window_start), never fewer (unfilled slots show an
-# "[empty - ...]" placeholder, see windowed_list.section_rows). See
-# CLAUDE/NOTES/design-decisions.md#media-module-layout; the mechanism
-# now lives in windowed_list.py, shared with modules/sysmon.py.
+# Each section always has the same number of rows. If there are more items,
+# it scrolls. If there are fewer, the other rows show "[empty]". See
+# windowed_list.py.
 
 
 def required_fh(cfg) -> int:
-    """Same shape as connectivity.py's own required_fh() — Now Playing
-    header + visible_slots player rows + a spacer + Output header +
-    visible_slots sink rows, plus 2 for the border — 2*visible_slots+5.
-    Constant regardless of how many players/sinks actually exist right
-    now (fixed-slot-plus-scroll windowing), so only the CONFIG value
-    matters. Used by render.py's apply_auto_fh() for boxes with
-    fh_auto set.
+    """The number of rows that this box needs: 2 * visible_slots + 5, see
+    required_fh() in connectivity.py.
     """
     return 2 * cfg.media_visible_slots + 5
 
 
 def _selected_player_index(players: list, selected_id: str | None, expanded_bus_name: str | None) -> int | None:
-    """Which index into `players` the current selection corresponds to,
-    if any — used to anchor _window_start so navigating to (or
-    expanding) a player keeps its row in view. Checks expanded_bus_name
-    FIRST: an expanded row's own transport-control ids
-    ("media:<bus_name>:prev"/"playpause"/"next") still embed the same
-    bus_name, but checking the expansion directly is more direct than
-    re-parsing one of those three id shapes.
+    """The index of the selected player, or None. An expanded player comes
+    first. The section scrolls to it.
     """
     target_bus_name = expanded_bus_name
     if target_bus_name is None and selected_id and selected_id.startswith("media:") \
@@ -239,9 +179,8 @@ def _selected_output_index(sinks: list, selected_id: str | None) -> int | None:
 
 
 def _build_rows(ctx, box_h):
-    """One row per line the box renders, in order — the single source
-    of truth draw() and nav_items() both walk, same reasoning
-    connectivity.py's own _build_rows gives for why this can't drift.
+    """Return one row for each line in the box. draw() and nav_items() both use
+    these rows.
     """
     players = ctx.status.get("media") if ctx.status is not None else None
     media_error = ctx.status.get_error("media") if ctx.status is not None else None
@@ -264,14 +203,9 @@ def _build_rows(ctx, box_h):
     rows.extend(_section_rows(sinks, audio_error, selected_output_index, "output_item", "output",
                                visible_slots=visible_slots))
 
-    # No separate rows for the cava visualizer — it's drawn INLINE to
-    # the right of the "output_item" rows just added above (see draw()'s
-    # own output_item handling), not as its own section. The one
-    # exception: get_error() (a real crash/unexpected exit WHILE
-    # running — deliberately NOT a missing binary, see its own
-    # docstring in cava.py) gets its own row, since there's no
-    # "output_item" row space to attach a warning to once rendering has
-    # already skipped drawing any bars.
+    # The visualizer has no rows here, because it is in the output rows.
+    # Only an error of cava has its own row. A missing cava is not an error,
+    # see get_error() in cava.py.
     if ctx.cava is not None:
         cava_error = ctx.cava.get_error()
         if cava_error:
@@ -281,11 +215,10 @@ def _build_rows(ctx, box_h):
 
 
 def _draw_cava_row(stdscr, row, x, w, theme, output_row_index, num_output_rows, cava_frame):
-    """One row's worth of the cava visualizer, at the box's own right
-    edge — shared by the "output_item" AND "empty_slot" (output side)
-    branches below, since the visualizer always spans the full
-    VISIBLE_SLOTS window, not however many real sinks currently exist.
-    See CLAUDE/NOTES/design-decisions.md#media-cava-and-source-label.
+    """Draw one row of the visualizer at the right edge.
+
+    It uses all rows of the output section, also the empty ones. See
+    CLAUDE/NOTES/design-decisions.md#media-cava-and-source-label.
     """
     vis_x = x + w - 1 - CAVA_RIGHT_GAP - CAVA_VIS_WIDTH
     if cava_frame is None:
@@ -319,22 +252,15 @@ def draw(stdscr, box, ctx, module_name):
     inner_w = max(w - 4, 0)
     now = time.time()
 
-    # Cava state, computed once per draw() call (not per-row): every
-    # output-section row reads these same values, and num_output_rows
-    # has to be known before any of them draw since _cava_row_level()
-    # needs the total row count to slice each bar correctly.
-    #
-    # num_output_rows is always VISIBLE_SLOTS (not however many real
-    # sinks exist) whenever there's at least one real sink — see
-    # CLAUDE/NOTES/design-decisions.md#media-cava-and-source-label for
-    # why. has_cava also requires real sink data: a visualizer for no
-    # audio output at all would be nonsensical.
+    # The visualizer uses all rows of the output section. The number of rows
+    # must be known before the first row is drawn. If there is no output,
+    # there is no visualizer.
     sinks_for_cava = ctx.status.get("audio") if ctx.status is not None else None
     has_cava = ctx.cava is not None and bool(sinks_for_cava)
     num_output_rows = ctx.config.media_visible_slots if has_cava else 0
     cava_running = ctx.cava is not None and ctx.cava.is_running()
     cava_frame = ctx.cava.get_frame() if cava_running else None
-    output_row_index = 0  # incremented once per OUTPUT-SECTION row (real or empty) drawn below
+    output_row_index = 0  # the number of output rows drawn, also empty ones
 
     for i, (kind, payload) in enumerate(_build_rows(ctx, h)):
         row = y + 1 + i
@@ -360,11 +286,8 @@ def draw(stdscr, box, ctx, module_name):
                 pass
 
         elif kind == "empty_slot":
-            # A specific unfilled slot within a fixed-VISIBLE_SLOTS
-            # section (see _section_rows) — same dim styling as "empty"
-            # above, just per-slot. An output-side empty slot still
-            # gets its share of the cava visualizer, so it reserves the
-            # same width real "output_item" rows do.
+            # An empty slot. In the output section it also has a part of the
+            # visualizer.
             is_output_slot = "output" in payload
             reserved_w = (CAVA_VIS_WIDTH + CAVA_RIGHT_GAP) if (is_output_slot and has_cava) else 0
             try:
@@ -378,9 +301,8 @@ def draw(stdscr, box, ctx, module_name):
         elif kind == "player":
             player = payload
             is_this_expanded = player.bus_name == _expanded_bus_name
-            # Once anything is expanded, every row's own info text (dot
-            # + label) goes dimmed, including the expanded row's own —
-            # see CLAUDE/NOTES/design-decisions.md#media-module-layout.
+            # If a row is expanded, the text of all rows is dim, see
+            # CLAUDE/NOTES/design-decisions.md#media-module-layout.
             something_expanded = _expanded_bus_name is not None
             pending = ctx.status is not None and ctx.status.is_pending("media", player.bus_name)
             dot = "●" if player.playback_status == "Playing" else "○"
@@ -396,18 +318,12 @@ def draw(stdscr, box, ctx, module_name):
                 text_color = theme.get("selected", 0) if is_row_selected else theme.get("text", 0)
                 attr = curses.A_BOLD if is_row_selected else 0
 
-            # "◀◀ ▶ ▶▶" — 7 columns for the cluster: "◀◀" (2) + gap (1) +
-            # play/pause (1) + gap (1) + "▶▶" (2), both internal gaps
-            # exactly 1 column so the single-character play/pause glyph
-            # doesn't read as uneven against the two-character arrows.
-            # right_edge_gap is a separate 1-column margin so the
-            # cluster doesn't render flush against the border.
+            # "◀◀ ▶ ▶▶" uses 7 columns: 2 + 1 + 1 + 1 + 2. One column stays
+            # free before the border.
             controls_w = 7
             right_edge_gap = 1
             glyph_x = x + w - 1 - right_edge_gap - controls_w
-            # label_gap: same idea, 1 column between the label text and
-            # the cluster — computed from glyph_x directly so it can't
-            # drift out of sync with where the cluster is actually drawn.
+            # One free column between the text and the controls.
             label_gap = 1
             label_start_x = x + 4
             available_w = max(glyph_x - label_gap - label_start_x, 0)
@@ -426,14 +342,10 @@ def draw(stdscr, box, ctx, module_name):
             except curses.error:
                 pass
 
-            # Unicode from the same block as the ●/○ status dots
-            # (U+25A0-25FF, "Geometric Shapes"), not "Miscellaneous
-            # Technical" (⏮/⏸/⏭) — see
-            # CLAUDE/NOTES/design-decisions.md#media-module-layout for
-            # why. Play/pause are both exactly one character ("▶"/"■")
-            # so no padding split ever needs to look centered between a
-            # 1-char and 2-char glyph. "◀◀"/"▶▶" don't need this
-            # treatment since they never change state.
+            # These characters are from the same Unicode block as the dots
+            # (U+25A0-25FF), see
+            # CLAUDE/NOTES/design-decisions.md#media-module-layout. Play and
+            # pause are both 1 character wide, so the row does not move.
             play_glyph = "■" if player.playback_status == "Playing" else "▶"
             prev_selected = f"media:{player.bus_name}:prev" == ctx.selected_id
             play_selected = f"media:{player.bus_name}:playpause" == ctx.selected_id
@@ -444,13 +356,11 @@ def draw(stdscr, box, ctx, module_name):
                 ("▶▶", glyph_x + 5, next_selected),
             ):
                 if is_this_expanded and is_selected:
-                    # The one truly-focused control — the only thing
-                    # in this whole row allowed to actually stand out.
+                    # The selected control. Only this one is highlighted.
                     color, attr = theme.get("selected", 0), curses.A_BOLD
                 else:
-                    # Plain text color, not dimmed: the two non-focused
-                    # controls on the expanded row should still read
-                    # clearly, unlike the row's own label text above.
+                    # The other two controls of this row are not dim, so
+                    # that they are easy to read.
                     color, attr = theme.get("text", 0), 0
                 try:
                     stdscr.addstr(row, gx, glyph, color | attr)
@@ -470,13 +380,8 @@ def draw(stdscr, box, ctx, module_name):
                 text_color = theme.get("selected", 0) if is_selected else theme.get("text", 0)
                 attr = curses.A_BOLD if is_selected else 0
 
-            # Reserve CAVA_VIS_WIDTH (+ its right-edge gap) out of the
-            # sink name's own available width whenever a visualizer will
-            # actually be drawn on this row — same "compute the reserved
-            # width before laying out the text" order the Now Playing
-            # rows already use for their own transport-glyph cluster.
-            # has_cava is computed once, above the main loop — see its
-            # own docstring for why it no longer depends on THIS row.
+            # If the visualizer is in this row, the name of the output has
+            # less space.
             reserved_w = (CAVA_VIS_WIDTH + CAVA_RIGHT_GAP) if has_cava else 0
             rest = wc_truncate(f" {sink.name}", max(inner_w - 1 - reserved_w, 0))
             try:
@@ -491,19 +396,16 @@ def draw(stdscr, box, ctx, module_name):
 
 
 def _player_row_nav_items(player, box, row) -> list[NavItem]:
-    """NavItems for one player row — either its own collapsed single row,
-    or (if this is the currently-expanded player) its separate transport
-    controls. Shared by nav_items()'s real (drawn) rows and its "peek"
-    rows alike (see _section_nav_indices) — a peek row's `row` doesn't
-    correspond to anything actually drawn THIS frame, it reuses the
-    nearest real row's own y so tab_order()'s sort ties correctly
-    against it (see nav_items()' own docstring for why that's safe).
+    """The items of one player: its row, or its controls if it is expanded.
+
+    nav_items() also uses this for hidden players. Their `row` is that of
+    the nearest visible player.
     """
     x, y, w, h = box
     if player.bus_name == _expanded_bus_name:
         items = []
         controls_w = 7
-        right_edge_gap = 1  # kept in sync with draw()'s own margin
+        right_edge_gap = 1  # the same as in draw()
         glyph_x = x + w - 1 - right_edge_gap - controls_w
         if player.can_go_previous:
             items.append(NavItem(
@@ -535,21 +437,18 @@ def _output_row_nav_item(sink, box, row) -> NavItem:
 
 
 def nav_items(box, ctx, module_name) -> list[NavItem]:
-    """Real (drawn, windowed) rows first, exactly as VISIBLE_SLOTS
-    itself lays them out (see _build_rows) — then, for each section
-    that's actually scrolled (more real items than fit), one extra
-    "peek" NavItem just before and/or after the window, reusing the
-    boundary row's own y. Tab/Shift+Tab landing on a peek item is how a
-    scrollable section's hidden items become reachable at all — see
-    _section_nav_indices' own docstring for why that never shows
-    something undrawn as selected.
+    """The visible rows, and one hidden item before and after them if the
+    section scrolls.
+
+    When Tab selects a hidden item, the section scrolls to it, see
+    _section_nav_indices().
     """
     x, y, w, h = box
     players = (ctx.status.get("media") if ctx.status is not None else None) or []
     sinks = (ctx.status.get("audio") if ctx.status is not None else None) or []
 
     player_items: list[NavItem] = []
-    player_rows: list[int] = []  # one entry per REAL "player" row drawn, in order
+    player_rows: list[int] = []  # one entry for each player row, in sequence
     output_items: list[NavItem] = []
     output_rows: list[int] = []
 
@@ -585,12 +484,10 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
 
 
 def handle_row(ctx, item, cfg):
-    """Enter on a browsing-level player row expands it — mirrors
-    winrestore.py's handle_row exactly, including the reselect_item_id
-    fix-up (see ActionContext's own docstring): nav_items() stops
-    reporting this row's id the instant _expanded_bus_name changes, so
-    without this the stale-selection recovery would jump to the
-    sidebar instead of landing on the newly-revealed actions.
+    """Enter on a player expands its row and selects the first control.
+
+    reselect_item_id is necessary, because the item of the row no longer
+    exists. See ActionContext.
     """
     global _expanded_bus_name
     _expanded_bus_name = item.focus_target  # bus_name

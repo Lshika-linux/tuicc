@@ -1,27 +1,12 @@
-"""Per-window CPU/RAM sampling for VISION.md's R6 system monitor — full
-process-SUBTREE aggregated, not per-leaf: a window's own top-level pid
-is very often just a thin wrapper (a shell launching a browser, an
-Electron main process forking renderer children, ...), so attributing
-CPU/RAM to only that one pid would silently undercount almost every
-real app. Every descendant of a window's pid, found via one full
-/proc/*/stat scan per poll (not N separate per-window walks), gets
-summed into that window's own totals.
+"""CPU and memory of each window, for the system monitor.
 
-Two halves, deliberately separated by which thread each is allowed to
-touch:
+A window often has only a small main process, and its children do the work.
+Thus the values of all descendants are added. One pass through /proc is
+sufficient for all windows.
 
-- Everything in this file is pure system/`/proc` reading — no Provider,
-  no curses, safe to run on StatusWorker's background poll thread, same
-  as every other Domain's `poll`.
-- `PidFeed` is the one piece of shared state that crosses the thread
-  boundary: main.py (main thread) flattens `WMState.regions` into
-  `WindowInfo` objects right after its own `provider.get_state()` call
-  and publishes them via `PidFeed.set()`; the "windows" Domain's
-  `poll()` (background thread) only ever reads them back via
-  `PidFeed.get()`. `Provider` itself stays main-thread-only this way —
-  no Domain closes over `provider` directly, matching every other
-  Domain in this codebase (wifi/bluetooth/audio/etc. all read their own
-  independent system/D-Bus sources, never the WM connection).
+This file runs in the background thread and must not use the provider. The
+main thread gives the list of windows with PidFeed.set(), and the background
+thread reads it with PidFeed.get().
 """
 
 import os
@@ -29,20 +14,14 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-CLK_TCK = os.sysconf("SC_CLK_TCK")  # ticks/second the kernel reports utime/stime in — almost always 100
+CLK_TCK = os.sysconf("SC_CLK_TCK")  # ticks per second for utime/stime, almost always 100
 PROC_PATH = "/proc"
 
 
 @dataclass
 class WindowInfo:
-    """One window's identity, as seen by the WM — the shape PidFeed
-    carries across the thread boundary. `window_id` is the WM's own
-    con_id (Window.id in model.py) — what Provider.close_window() takes.
-    `pid` is None whenever the provider can't supply one (i3's IPC tree
-    doesn't — see providers/base.py's resolve_pid() docstring); a window
-    with no pid still shows up as a row, just with unknown CPU/RAM
-    (ProcMonSampler.poll() below), same "degraded, not broken" pattern
-    the rest of tuicc uses for optional data.
+    """One window, for the PidFeed. window_id is Window.id. pid is None if the
+    WM does not give it. The window then has no CPU and memory values.
     """
     window_id: str
     app_id: str
@@ -51,15 +30,8 @@ class WindowInfo:
 
 
 class PidFeed:
-    """Thread-safe container for the current frame's window list — see
-    this module's own docstring for why this exists instead of a
-    background Domain reading `provider`/`ctx.state` directly. Same
-    "expose the live object itself, not a snapshot the caller has to
-    remember to refresh" convention `RenderContext.cava` already uses
-    for `CavaReader` (context.py) — main.py holds one instance, calls
-    `.set()` once per frame, `modules/sysmon.py` never touches it
-    directly (only `ctx.status.get("windows")`, same as every other
-    domain).
+    """The list of windows of the current frame, safe for two threads. main.py
+    writes it in each frame, see the module docstring.
     """
 
     def __init__(self):
@@ -76,12 +48,8 @@ class PidFeed:
 
 
 def flatten_windows(state) -> list[WindowInfo]:
-    """WMState -> one WindowInfo per real window, across every region
-    (workspace) — pure, main-thread-only (reads the same `state` object
-    main.py's own `provider.get_state()` call already produced this
-    frame, never touches `provider` itself). tuicc's own window is
-    already excluded upstream by `mark_self()`/`get_state()` (see
-    providers/base.py's own docstring), so nothing extra to filter here.
+    """Make one WindowInfo for each window on all workspaces. The state does
+    not contain the window of tuicc.
     """
     windows = []
     for region in state.regions:
@@ -97,21 +65,20 @@ def flatten_windows(state) -> list[WindowInfo]:
 class _ProcSample:
     pid: int
     ppid: int
-    utime: int  # ticks, this process's own (not children's) user-mode time
-    stime: int  # ticks, this process's own (not children's) kernel-mode time
+    utime: int  # ticks in user mode, without children
+    stime: int  # ticks in the kernel, without children
 
 
 def read_stat_fields(pid: int, proc_path: str = PROC_PATH) -> list[str] | None:
-    """/proc/<pid>/stat from field 3 (state) on, so proc(5)'s field N is
-    at index N - 3. None if the process is gone (a normal race on a live
-    system, not a real I/O failure) or not ours to look at (/proc
-    mounted with hidepid).
+    """The fields of /proc/<pid>/stat from field 3. Field N of proc(5) is at
+    index N - 3.
 
-    comm (field 2) is parenthesized and may itself contain spaces/
-    parens ("(some (weird) name)") — found documented in proc(5); the
-    only reliable split is right after the LAST ')', not a naive
-    space-split of the whole line. The kernel cuts it to 15 bytes, which
-    can leave half of an accented letter: errors="replace".
+    The result is None if the process ended or is not visible to this user
+    (hidepid).
+
+    The name (field 2) can contain spaces and parentheses, so the text is
+    divided after the last ")". The kernel cuts the name to 15 bytes, which
+    can divide a character. Thus errors="replace" is necessary.
     """
     try:
         with open(f"{proc_path}/{pid}/stat", errors="replace") as f:
@@ -125,8 +92,7 @@ def read_stat_fields(pid: int, proc_path: str = PROC_PATH) -> list[str] | None:
 
 
 def _read_stat_line(pid: int, proc_path: str = PROC_PATH) -> _ProcSample | None:
-    """One process's own stat fields, None if it exited between the
-    /proc listdir and this read (see scan_all_processes()'s docstring)."""
+    """The stat fields of one process, or None if it ended."""
     fields = read_stat_fields(pid, proc_path)
     if fields is None:
         return None
@@ -141,12 +107,10 @@ def _read_stat_line(pid: int, proc_path: str = PROC_PATH) -> _ProcSample | None:
 
 
 def is_descendant_of(pid: int, ancestor: int, proc_path: str = PROC_PATH) -> bool:
-    """Whether pid is ancestor itself or sits somewhere below it in the
-    process tree, walking /proc/<pid>/stat ppid links upward. False for
-    a pid that no longer exists — a dead process can't be anyone's
-    descendant. Bounded walk: a ppid chain is never deeper than a few
-    dozen levels on a real system, and a hard cap means a /proc read
-    racing a reparent can't loop forever.
+    """True if pid is `ancestor` or one of its descendants.
+
+    A process that does not exist gives False. The number of steps has a
+    limit, because the tree can change while it is read.
     """
     current = pid
     for _ in range(128):
@@ -160,16 +124,10 @@ def is_descendant_of(pid: int, ancestor: int, proc_path: str = PROC_PATH) -> boo
 
 
 def scan_all_processes(proc_path: str = PROC_PATH) -> dict[int, _ProcSample]:
-    """Every currently-running process's own /proc/<pid>/stat, in ONE
-    pass — the ppid map every window's subtree walk (subtree_pids
-    below) is built from, so aggregating N windows costs one scan, not
-    N. Processes that exit mid-scan are just skipped (see
-    _read_stat_line's own docstring) — a live system's process list
-    changing between listdir() and each individual read is expected,
-    not a fault to raise on. `proc_path` defaults to real /proc but is
-    a parameter (not hardcoded) so tests can point this at a fake tree
-    under tmp_path instead of a live system — same pattern battery.py's
-    own base_path parameter already established.
+    """Read the stat fields of all processes in one pass.
+
+    A process that ends at this time is left out. Tests can give a different
+    proc_path.
     """
     samples = {}
     try:
@@ -186,13 +144,7 @@ def scan_all_processes(proc_path: str = PROC_PATH) -> dict[int, _ProcSample]:
 
 
 def build_children_map(samples: dict[int, _ProcSample]) -> dict[int, list[int]]:
-    """ppid -> [child pids], from one scan_all_processes() snapshot.
-    Public (not module-private) — pending_moves.py's own fork/exec
-    pid-mismatch tracking (CLAUDE/NOTES/known-limitations.md
-    #fork-exec-pid-mismatch) reuses this and subtree_pids below
-    directly, the same subtree-walk this module built for R6's own
-    per-window process aggregation.
-    """
+    """Make ppid -> [child pids]. pending_moves.py also uses this."""
     children: dict[int, list[int]] = {}
     for pid, sample in samples.items():
         children.setdefault(sample.ppid, []).append(pid)
@@ -200,11 +152,7 @@ def build_children_map(samples: dict[int, _ProcSample]) -> dict[int, list[int]]:
 
 
 def subtree_pids(root_pid: int, children_map: dict[int, list[int]]) -> list[int]:
-    """root_pid + every descendant, via children_map (see
-    build_children_map) — a real process tree can't cycle, but the
-    `seen` guard costs nothing and makes this safe against a
-    theoretically malformed map regardless.
-    """
+    """root_pid and all its descendants."""
     result = []
     seen = set()
     stack = [root_pid]
@@ -219,13 +167,11 @@ def subtree_pids(root_pid: int, children_map: dict[int, list[int]]) -> list[int]
 
 
 def renice(root_pid: int, value: int, proc_path: str = PROC_PATH) -> None:
-    """Gives root_pid and everything it started this nice value. To
-    Linux it belongs to a thread, and os.setpriority() with a process'
-    pid only reaches the main one, so it is set for each.
+    """Set the nice value for a process and its descendants.
 
-    Raises OSError if root_pid itself can't get it. A process or thread
-    below it that is gone meanwhile, or that has given itself a higher
-    value (only root can lower one), stays as it is.
+    In Linux, each thread has its own nice value, so it is set for each
+    thread. If it cannot be set for root_pid, raise an OSError. If it cannot
+    be set for a descendant, continue.
     """
     os.setpriority(os.PRIO_PROCESS, root_pid, value)
     for pid in subtree_pids(root_pid, build_children_map(scan_all_processes(proc_path))):
@@ -241,12 +187,8 @@ def renice(root_pid: int, value: int, proc_path: str = PROC_PATH) -> None:
 
 
 def _read_rss_kb(pid: int, proc_path: str = PROC_PATH) -> int | None:
-    """This one process's own resident memory, in kB, from
-    /proc/<pid>/status's VmRSS line — None if it can't be read (see
-    read_stat_fields()) or the field is genuinely absent
-    (a handful of kernel-thread-like edge cases): distinct from a
-    real 0, so callers summing across a subtree skip None entries
-    rather than let one missing process silently zero out the total.
+    """The memory of one process in kB, or None if it cannot be read. None is
+    not the same as 0.
     """
     try:
         with open(f"{proc_path}/{pid}/status", errors="replace") as f:
@@ -255,38 +197,28 @@ def _read_rss_kb(pid: int, proc_path: str = PROC_PATH) -> int | None:
                     return int(line.split()[1])
     except OSError:
         return None
-    return None  # no VmRSS line for this pid — treat as unknown, not 0
+    return None  # no VmRSS line, so not known
 
 
 @dataclass
 class WindowStat:
-    """One window's resolved CPU/RAM — what the "windows" Domain's
-    poll() actually returns, one per WindowInfo passed to
-    ProcMonSampler.poll().
-    """
+    """The CPU and memory of one window."""
     window_id: str
     app_id: str
     title: str
     pid: int | None
-    # None until a SECOND poll has happened (CPU% is inherently a
-    # delta between two timestamped samples — see ProcMonSampler's own
-    # docstring) — same None-vs-0 discipline the rest of this codebase
-    # uses; a fresh window's CPU% is "not yet known", not "0%".
+    # None until the second poll, because the CPU value is the difference
+    # between two polls.
     cpu_percent: float | None
     rss_kb: int | None
 
 
 @dataclass
 class ProcMonSampler:
-    """Stateful CPU%-delta sampler — same reasoning battery.py's own
-    aggregate()-from-snapshot needs a caller to hold prior state for
-    (there, energy_now/energy_full deltas aren't even needed since the
-    kernel already reports a percent; here, the kernel only reports
-    CUMULATIVE ticks, so this class is what turns two timestamped
-    cumulative snapshots into a percent). One instance lives for the
-    "windows" Domain's whole lifetime (constructed once in main.py's
-    Domain registration, not per-poll) so consecutive polls actually
-    see each other's prior state.
+    """Calculate the CPU percentage from two polls.
+
+    The kernel gives only the total time since the start of a process. Thus
+    one instance must be used for all polls.
     """
     _prev_samples: dict[int, _ProcSample] = field(default_factory=dict)
     _prev_time: float | None = None

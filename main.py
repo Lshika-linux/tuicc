@@ -1,8 +1,7 @@
-"""Entry point: ties config, provider, layout engine and rendering together.
+"""Entry point: connects the config, the provider, the layout engine and the
+drawing.
 
-Comments here favor short, load-bearing warnings over history. Deeper
-rationale lives in CLAUDE/NOTES/design-decisions.md and the other
-CLAUDE/NOTES/*.md files — check there before re-deriving a "why".
+The reasons for decisions are in CLAUDE/NOTES/, mainly design-decisions.md.
 """
 
 import contextlib
@@ -23,8 +22,7 @@ from pathlib import Path
 
 locale.setlocale(locale.LC_ALL, "")
 
-# Relative to main.py itself, not cwd — must work when a WM keybind
-# spawns this from an arbitrary directory, not just `cd tuicc && python main.py`.
+# Relative to main.py, because a WM key starts tuicc from any directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 from tuicc.config import (
@@ -87,10 +85,12 @@ def _what_is_wrong(error) -> str:
 
 @contextlib.contextmanager
 def file_errors_shown(loop_state, failed, help_state=None):
-    """A settings file that can't be read or written (a config.toml that
-    is managed by something else, a full disk, a typo) is a message, not
-    the end of tuicc. help_state: the colors page covers the usual place
-    for messages and has its own line for them."""
+    """Show a message if a settings file cannot be read or written. tuicc
+    continues.
+
+    The colors page has its own line for messages, so help_state is also
+    necessary.
+    """
     try:
         yield
     except (OSError, ValueError) as e:
@@ -113,8 +113,9 @@ def write_crash_log(error: BaseException) -> Path | None:
 
 
 def background_thread_failed(failed, loop_state):
-    """In place of Python's own handling, which prints the traceback
-    across whatever is on the screen."""
+    """Replace the default handler of Python, which writes the traceback on top
+    of the screen.
+    """
     crash_log = write_crash_log(failed.exc_value)
     show_toast(loop_state, f"Internal error: {crash_log or failed.exc_value}", 10.0, urgent=True)
 
@@ -133,11 +134,9 @@ def show_why_it_ended(error: Exception, crash_log: Path | None):
         input("Press Enter to close ")
 
 
-# Module-level, not closures (CLAUDE/NOTES/design-decisions.md
-# #loopstate-migration). Still not moved into
-# winrestore.py/sysmon.py/connectivity.py — winrestore_naming
-# needs cfg.winrestore_names/set_winrestore_name, and no module here imports
-# config.py.
+# These functions are not in winrestore.py or sysmon.py, because they need
+# config.py, and modules do not import it. See
+# CLAUDE/NOTES/design-decisions.md#loopstate-migration.
 
 def do_enter_resize(resize):
     resize_mode.enter_edit_mode(resize)
@@ -167,24 +166,15 @@ def handle_sysmon_nice(key, loop_state, cfg):
     return sysmon_mode.handle_nice_key(key)
 
 
-# Level-2 connectivity browsing (see connectivity.py's own "level-2
-# browsing" section docstring for why this is a real mode_stack claim,
-# not the orthogonal two-level-expand mechanism winrestore/media/sysmon
-# use) — hand-rolls every key itself, same "no dispatch_action inside
-# a claimed modal" shape as handle_connectivity_pairing below and
-# resize_mode.handle_editing_key. next_item_keys/prev_item_keys are
-# main()'s own already-built sets (Tab/Down and Shift+Tab/Up, plus vim
-# hjkl duplicates under vim_mode) — reused as-is so vim keys keep
-# working here for free, not re-derived.
+# Browsing in the connectivity module: it gets all keys, see "level-2
+# browsing" in connectivity.py. next_item_keys and prev_item_keys come from
+# main(), so the vim keys also work.
 def handle_connectivity_browsing(key, loop_state, cfg, status_worker, next_item_keys, prev_item_keys):
     section = connectivity_mode.browsing_section()
     if section is None:
-        return False  # safety net — shouldn't happen, see frame_update.py's own auto-exit
+        return False  # Not expected: frame_update.py removes this mode.
 
-    # Forget-confirm: a Y/N sub-state of browsing itself (see
-    # connectivity.request_forget()'s own docstring for why this isn't
-    # a separate mode_stack tier) — checked first, same structure the
-    # resize browsing-level dispatch uses for its own confirm_delete.
+    # The forget question comes first, because it is part of browsing.
     if connectivity_mode.is_confirming_forget():
         ssid = connectivity_mode.confirming_forget_ssid()
         if key == cfg.keybinds["confirm_yes"] or key == cfg.keybinds["confirm"]:
@@ -204,18 +194,13 @@ def handle_connectivity_browsing(key, loop_state, cfg, status_worker, next_item_
         else:
             status_worker.request_action("bluetooth", "discover", None)
         connectivity_mode.flash_header_action(section, "scan")
-        # Real is_scanning() completes too fast on real hardware to be
-        # a reliable "something is happening" signal on its own — see
-        # guarantee_scan_blink()'s own docstring.
+        # A scan can be complete before it shows, see
+        # guarantee_scan_blink().
         connectivity_mode.guarantee_scan_blink(section)
         return True
     items = connectivity_mode.connected_first(status_worker.get(section)) or []
     selected = connectivity_mode.selected_browsing_item(section, items, loop_state.selected_id)
-    # wifi-only keys below — forgetting/hidden-connect are wifi
-    # concepts, no bluetooth equivalent was asked for (see this
-    # feature's own scoping — impala doesn't cover bluetooth either).
-    # Radio power DOES have a bluetooth equivalent (bt_power_toggle,
-    # below) — bluetooth just uses its own separate key.
+    # The keys below are only for WiFi. Bluetooth has its own power key.
     if section == "wifi" and key == cfg.keybinds["wifi_forget"]:
         # The key is only offered for a known network, there is nothing
         # to forget about any other.
@@ -226,24 +211,16 @@ def handle_connectivity_browsing(key, loop_state, cfg, status_worker, next_item_
         connectivity_mode.start_hidden_ssid_entry()
         push_mode(loop_state, "connectivity_hidden_ssid")
         return True
-    # Re-enabled after a real, live-confirmed fix — see
-    # CLAUDE/NOTES/known-limitations.md#wifi-power-toggle-disabled for
-    # the full incident and the two root causes it took to actually
-    # fix (set_powered() targeting the wrong D-Bus property, then
-    # targeting the right one via the wrong path-finder). Verified live
-    # on Rafi's own machine, off then back on, no reboot needed.
-    # pending_key="power" (not the default arg-as-key) so connectivity.
-    # py's own _power_progress_line() only ever has to check ONE key
-    # regardless of which direction was requested.
+    # pending_key is "power" for on and off, because _power_progress_line()
+    # looks for one key only. See also
+    # CLAUDE/NOTES/known-limitations.md#wifi-power-toggle-disabled.
     if section == "wifi" and key == cfg.keybinds["wifi_power_toggle"]:
         adapter = status_worker.get("wifi_adapter")
         if adapter is not None and adapter.powered is not None:
             status_worker.request_action("wifi", "set_powered", not adapter.powered, pending_key="power")
             connectivity_mode.flash_header_action(section, "power")
         return True
-    # Bluetooth's own equivalents, added 2026-08-16 mirroring the wifi
-    # branch above exactly (same pending_key="power" reasoning) — plus
-    # Pairable, which wifi has no equivalent of at all.
+    # The Bluetooth keys. Pairable has no equivalent in WiFi.
     if section == "bluetooth" and key == cfg.keybinds["bt_power_toggle"]:
         adapter = status_worker.get("bluetooth_adapter")
         if adapter is not None and adapter.powered is not None:
@@ -257,8 +234,8 @@ def handle_connectivity_browsing(key, loop_state, cfg, status_worker, next_item_
             connectivity_mode.flash_header_action(section, "pairable")
         return True
     if section == "bluetooth" and key == cfg.keybinds["bt_trust_toggle"]:
-        # As with wifi_forget: only offered where it means something. Not
-        # the device's own id as pending_key, that is for connecting.
+        # Only for a paired device. The pending_key is not the id of the
+        # device, because connect uses that.
         if selected is not None and selected.paired:
             status_worker.request_action(
                 "bluetooth", "set_trusted", (selected.id, not selected.trusted), pending_key=f"trust:{selected.id}")
@@ -282,7 +259,7 @@ def handle_connectivity_hidden_ssid(key, loop_state, cfg, status_worker):
     if key == cfg.keybinds["confirm"]:
         ssid = connectivity_mode.apply_hidden_ssid()
         connectivity_mode.cancel_hidden_ssid_entry()
-        if ssid:  # empty submit is a silent cancel — see apply_hidden_ssid()'s own docstring
+        if ssid:  # an empty name closes the field
             status_worker.request_action("wifi", "connect_hidden", ssid)
         return False
     if not connectivity_mode.handle_hidden_ssid_key(key):
@@ -291,10 +268,8 @@ def handle_connectivity_hidden_ssid(key, loop_state, cfg, status_worker):
     return True
 
 
-# Connectivity's two prompts: entry/resolution are driven by per-frame
-# daemon-mailbox polling (see main()'s loop body, near wifi_agent/
-# bluez_agent), not purely by keypress — only the actual per-keypress
-# handling is a MODE_HANDLERS entry.
+# The two questions of the connectivity module. The mailbox of the agent
+# opens and closes them (see main()), so only the keys are processed here.
 def handle_connectivity_passphrase(key, cfg, wifi_agent, status_worker):
     if connectivity_mode.is_passphrase_waiting():
         # Resolved by the per-frame poll, not here. Escape only closes
@@ -309,8 +284,7 @@ def handle_connectivity_passphrase(key, cfg, wifi_agent, status_worker):
             status_worker.request_action("wifi", "connect", connectivity_mode.entering_passphrase_ssid())
         connectivity_mode.cancel_passphrase_entry()
         return False
-    # has_pending() going False here (not while waiting/erroring, both
-    # handled above) means the daemon cancelled it — not a bug.
+    # If there is no request now, the daemon cancelled it.
     if not wifi_agent.mailbox.has_pending():
         connectivity_mode.cancel_passphrase_entry()
         return False
@@ -334,8 +308,7 @@ def handle_connectivity_passphrase(key, cfg, wifi_agent, status_worker):
 
 
 def handle_connectivity_pairing(key, cfg, bluez_agent):
-    # Plain yes/no, resolved directly here (same convention as
-    # handle_pending_confirm()) rather than a typed-text apply_*() pair.
+    # A yes/no answer, so no text is necessary.
     if connectivity_mode.is_pairing_waiting():
         if key != 27:
             return True
@@ -347,8 +320,7 @@ def handle_connectivity_pairing(key, cfg, bluez_agent):
     if bluez_agent is None or not bluez_agent.mailbox.has_pending():
         connectivity_mode.cancel_pairing_confirm()
         return False
-    # confirm_yes OR confirm (Enter) — see handle_pending_confirm()'s
-    # own docstring for why.
+    # Enter also means yes, see handle_pending_confirm().
     elif key == cfg.keybinds["confirm_yes"] or key == cfg.keybinds["confirm"]:
         bluez_agent.reply_pairing(True)
         connectivity_mode.mark_pairing_submitted()
@@ -357,7 +329,7 @@ def handle_connectivity_pairing(key, cfg, bluez_agent):
         bluez_agent.reply_pairing(False)
         connectivity_mode.cancel_pairing_confirm()
         return False
-    elif key == 27:  # Escape — same as an explicit reject
+    elif key == 27:  # Esc, the same as no
         bluez_agent.cancel_current()
         connectivity_mode.cancel_pairing_confirm()
         return False
@@ -365,33 +337,24 @@ def handle_connectivity_pairing(key, cfg, bluez_agent):
 
 
 def any_two_level_module_expanded():
-    # winrestore/media/sysmon each own a two-level browsing/expanded
-    # session — Tab/Shift+Tab/Left/Right's wrap behavior needs to know
-    # if ANY is expanded, not just one specifically. Needed no params
-    # even before flattening — every name it touches is a module object,
-    # never main()-local state.
+    # Three modules have rows that expand. Tab and the arrows must know if
+    # one of them is expanded.
     return winrestore_mode.is_expanded() or media_mode.is_expanded() or sysmon_mode.is_expanded()
 
 
-# mode_stack was these four's only shared dependency, and never needed
-# nonlocal even as a closure (see loop_state.py's own docstring) —
-# module-level just makes that explicit in the signature.
+# These change only the mode_stack, so it is a parameter.
 
 def do_spawn_picker(loop_state, cfg, spawn_picker):
     available = set(MODULES.keys()) - {b.name for b in cfg.layout.boxes}
     resize_mode.open_picker(spawn_picker, available)
-    # open_picker() is a no-op when `available` is empty (no modules
-    # left to spawn) — only push the claim if it actually opened.
+    # open_picker() does nothing if all modules are already in the layout.
     if spawn_picker.active:
         push_mode(loop_state, "spawn_picker")
 
 
 def do_enter_box_editing(loop_state, resize, box, is_new=False):
-    # Centralizes the mode_stack push for entering editing — same
-    # single-append-site safety argument as do_enter_help's
-    # unconditional append. Both callers (browsing's own confirm
-    # branch, and handle_spawn_picker's handoff) stay in sync
-    # automatically.
+    # All code that starts editing uses this function, so the mode_stack
+    # changes in one place.
     resize_mode.enter_box_editing(resize, box, is_new=is_new)
     push_mode(loop_state, "resize_editing")
 
@@ -405,21 +368,11 @@ NOT_HIDDEN_MESSAGE = "Not hidden: set [wm] self_app_id in config.toml (README: S
 
 
 def do_dismiss(loop_state, resize, spawn_picker, help_state, launcher, provider, wifi_agent, bluez_agent):
-    """The single mutation surface for dismissing — every should_dismiss
-    call site uses this instead of a bare loop_state.dismissed = True /
-    provider.dismiss_self() pair, same "one place, not N copies"
-    reasoning as loop_state.push_mode/pop_mode.
+    """Hide tuicc. All code that hides it must use this function.
 
-    frame_update.reset_ui_state() (shared with that module's own
-    provider.self_focused()-transition detection — see its own
-    docstring for the full "why", including the discovery that this
-    dismiss-triggered path alone doesn't cover dismissing/resummoning
-    via an external WM keybind, which never runs this function at
-    all) does the actual work: cancels every kind of in-progress
-    interaction and resets mode_stack/selected_id/active_module. This
-    wrapper adds only the two steps that are specific to actually
-    dismissing, not resumming: loop_state.dismissed and
-    provider.dismiss_self() itself.
+    frame_update.reset_ui_state() stops everything that is in progress. It
+    also runs when a WM key hides or shows tuicc, which does not come
+    through here.
     """
     frame_update.reset_ui_state(loop_state, resize, spawn_picker, help_state, launcher, wifi_agent, bluez_agent)
     loop_state.dismissed = True
@@ -432,22 +385,10 @@ def do_dismiss(loop_state, resize, spawn_picker, help_state, launcher, provider,
         loop_state.resize_message_urgent = False
 
 
-# Called from two places: F1's Colors page (cfg.keybinds["cycle_preset"],
-# reusing that key the same way resize mode's own F4 means "next
-# layout preset" there) AND cfg.keybinds["cycle_theme_preset"] (F7,
-# its own dedicated key — see defaults/config.toml's own comment for
-# why it isn't a third cycle_preset context) firing from anywhere else
-# in the app. Sets BOTH feedback channels every time rather than
-# branching on which caller fired it: help_state.color_message (shown
-# by the Colors page itself, the only place that's visible while
-# help_state.active — see color_role_lines' own docstring) and
-# loop_state.resize_message (the generic status-line toast, shown
-# everywhere else — see its own "generic despite its name" comment at
-# the draw call site). Whichever one the current screen actually
-# renders is the one the user sees; the other just sits unused for
-# that frame. See theme_presets.py's own module docstring for why no
-# "active theme preset" is tracked anywhere — next_preset() re-derives
-# "where am I now" from the live config.toml values on every press.
+# The F1 colors page and F7 both use this. The message goes to two places,
+# because the colors page shows only color_message and the other screens
+# show only resize_message. The current theme preset is found again from
+# config.toml each time, see theme_presets.py.
 def do_cycle_theme_preset(loop_state, cfg, help_state, stdscr, app):
     user_presets, skipped = {}, ""
     for number in available_theme_preset_numbers():
@@ -467,14 +408,9 @@ def do_cycle_theme_preset(loop_state, cfg, help_state, stdscr, app):
         cfg.theme[role] = resolve_color(value)
     loop_state.theme_pairs = reassign_theme_pairs(cfg.theme)
     apply_background(stdscr, loop_state.theme_pairs)
-    # control.toggle state colors (Performance Mode's dot, etc.) are a
-    # SEPARATE curses-pair range, built once at startup (app_setup.py)
-    # and never touched again — found live, reported directly: a
-    # toggle's own colored dot kept the OLD background baked into its
-    # pair after cycling here, the one spot this whole fix missed the
-    # first time. frame_update.py reads app.control_colors fresh every
-    # frame straight off this same `app` object, so reassigning it here
-    # is picked up on the very next frame, no extra plumbing needed.
+    # The colors of control.toggle states are separate curses pairs. They
+    # contain the background color, so they must be made again.
+    # frame_update.py reads app.control_colors in each frame.
     app.control_colors = assign_control_toggle_pairs(
         cfg.control_toggles, len(loop_state.theme_pairs) + 1, cfg.theme.get("background", -1)
     )
@@ -490,10 +426,8 @@ def do_save_theme_preset(loop_state, cfg, help_state):
         help_state.color_message = f"Saved as new preset {new_number}"
 
 
-# "help" can push "help_colors" on top of itself; popping lands back on
-# the colors page, not fully closed. help_state.active is depth-agnostic
-# ("panel showing at all") — draw()'s call site and connectivity_wants_input
-# both read it directly; don't touch it here.
+# "help_colors" is on top of "help" in the mode_stack. When it closes, the
+# help page is still open. help_state.active is True for both.
 def handle_help(key, loop_state, cfg, help_state, stdscr, app):
     if help_state.page != "colors" and key in (cfg.keybinds["up"], cfg.keybinds["down"]):
         help_mode.scroll_page(help_state, -1 if key == cfg.keybinds["up"] else 1)
@@ -524,8 +458,7 @@ def handle_help(key, loop_state, cfg, help_state, stdscr, app):
     return True
 
 
-# resize_message/resize_message_until always move together — see
-# loop_state.py.
+# resize_message and resize_message_until always change together.
 
 def do_save_layout(loop_state, cfg, resize):
     with file_errors_shown(loop_state, "Layout not saved"):
@@ -535,20 +468,16 @@ def do_save_layout(loop_state, cfg, resize):
 
 
 def handle_help_colors(key, loop_state, cfg, help_state, stdscr, app):
-    # loop_state.theme_pairs reassigned in place, not just cfg.theme —
-    # skip this and the color saves to config.toml but never renders
-    # until restart.
+    # The curses pairs must also change. If only cfg.theme changes, the new
+    # color shows only after a restart.
     if key == cfg.keybinds["confirm"]:
         result = help_mode.apply_color_edit(help_state)
         if result is not None:
             role, color, typed_value = result
             cfg.theme[role] = color
             loop_state.theme_pairs = reassign_theme_pairs(cfg.theme)
-            # role == "background" is the only edit that actually
-            # changes anything here (assign_control_toggle_pairs' own
-            # bg_color param is cfg.theme's "background" role and
-            # nothing else) — cheaper to just always re-apply both than
-            # special-case which single role was just edited.
+            # Only the "background" role changes these. They are always made
+            # again, because this is simpler.
             apply_background(stdscr, loop_state.theme_pairs)
             app.control_colors = assign_control_toggle_pairs(
                 cfg.control_toggles, len(loop_state.theme_pairs) + 1, cfg.theme.get("background", -1)
@@ -564,10 +493,8 @@ def handle_help_colors(key, loop_state, cfg, help_state, stdscr, app):
 
 
 def do_new_preset(loop_state, cfg, resize):
-    # Forks the current layout into a new preset slot rather than
-    # overwriting the active one (that's do_save_layout). Unlike
-    # do_cycle_preset(), cfg.layout itself doesn't change here, so
-    # active_module stays valid — no reset needed.
+    # Save the layout as a new preset. The layout does not change, so
+    # active_module stays correct.
     with file_errors_shown(loop_state, "Preset not saved"):
         new_number = save_new_preset(cfg.layout)
         cfg.preset_number = new_number
@@ -577,8 +504,8 @@ def do_new_preset(loop_state, cfg, resize):
     resize_mode.exit_edit_mode(resize)
 
 
-# active_module/selected_id/focus_id always move together —
-# resolve_selection() returns all three as one unit at 8+ call sites.
+# active_module, selected_id and focus_id always change together, see
+# resolve_selection().
 
 def do_cycle_preset(loop_state, cfg, resize):
     numbers = available_preset_numbers()
@@ -590,10 +517,8 @@ def do_cycle_preset(loop_state, cfg, resize):
         except (OSError, ValueError, KeyError) as e:
             skipped = f" ({number}.toml skipped: {_what_is_wrong(e)})"
             continue
-        # Same reasoning as build_app()'s own call — a freshly loaded
-        # preset can carry fh_auto boxes needing (re)computation, and
-        # cfg is already fully built here (a live running app switching
-        # presets), unlike load_config()'s own bootstrapping order.
+        # A new preset can have fh_auto boxes, so their heights must be
+        # calculated.
         apply_auto_fh(layout, cfg)
         cfg.layout = layout
         cfg.preset_number = number
@@ -606,24 +531,18 @@ def do_cycle_preset(loop_state, cfg, resize):
 
 
 def do_apply_reselect(loop_state, action_ctx, ordered):
-    # See ActionContext.reselect_region_id/reselect_item_id's docstrings
-    # — both consumed once, right after any dispatch/confirm site that
-    # might have set either. ordered is a per-frame value (this frame's
-    # tab_order() result), passed explicitly rather than closure-read,
-    # same as boxes/term_width/term_height elsewhere in this file.
+    # A handler can ask for a new selection in ActionContext. This reads it
+    # one time, immediately after the handler. `ordered` is the tab_order()
+    # of this frame.
     if action_ctx.reselect_item_id is not None:
-        # No lookup against `ordered` — it still reflects last frame's
-        # nav_items(), so this id typically isn't in it yet.
-        # module_of_item's "modulename:id" convention derives
-        # active_module without needing a real NavItem.
+        # Do not search for the id in `ordered`: that list is from before
+        # the action. The module is the part of the id before ":".
         loop_state.selected_id = action_ctx.reselect_item_id
         loop_state.active_module = loop_state.selected_id.split(":")[0]
         action_ctx.reselect_item_id = None
         return
-    # Looks up a real region NavItem instead of hardcoding an id-prefix
-    # convention here, since which module actually owns "region" items
-    # (sidebar vs sidebar_compact) is a preset/config choice, not
-    # something main.py should assume.
+    # Find the item by its region, because the layout decides if the sidebar
+    # or sidebar_compact owns it.
     if action_ctx.reselect_region_id is None:
         return
     region_item = next(
@@ -639,12 +558,8 @@ def do_apply_reselect(loop_state, action_ctx, ordered):
 
 
 def do_apply_toast(loop_state, action_ctx):
-    # See ActionContext.toast_message's own docstring — same "handler
-    # writes an output field on ctx, main.py drains it right after the
-    # dispatch call that may have set it, single-use" idiom as
-    # do_apply_reselect above. Reuses the same generic toast mechanism
-    # save/cycle-preset already do (loop_state.py's own comment on why
-    # resize_message is generic despite its name).
+    # A handler can set a message in ActionContext.toast_message. It shows
+    # in the status line.
     if action_ctx.toast_message is None:
         return
     seconds = 5.0 if action_ctx.toast_urgent else 3.0
@@ -694,9 +609,8 @@ def _shift_launch_target(loop_state, cfg, state, launcher, provider, app, step):
     launch goes there too."""
     current = launcher_mode.chosen_target(launcher, loop_state.focus_id)
     if current is None and state.focused_region_id is not None:
-        # A provider always reports the bare workspace number, while
-        # slot_ids() may list "N:Name" — see
-        # wm_config_parser.resolve_workspace_target().
+        # The provider gives only the number, but slot_ids() can contain
+        # "N:Name". See wm_config_parser.resolve_workspace_target().
         current = resolve_workspace_target(
             state.focused_region_id, app.wm_config.workspace_names if app.wm_config is not None else None,
         )
@@ -730,8 +644,7 @@ def _launch(selected, loop_state, cfg, state, launcher, provider, moves):
         # Couldn't even be started: nothing to wait for, so say it now.
         show_toast(loop_state, f"{name} could not be started — see {log_path.name}", 5.0, urgent=True)
         return
-    # Called before the spawned window can map and steal
-    # focus/fullscreen — see no_focus_next_window()'s docstring.
+    # This must run before the window opens and takes the focus.
     provider.no_focus_next_window(process.pid)
     mode, container_id = launcher.placement_mode, None
     if mode not in launcher_mode.FIXED_PLACEMENT_MODES:
@@ -769,8 +682,7 @@ def handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app)
     if key == cfg.keybinds["confirm"]:
         selected = launcher_mode.selected_app(launcher)
         if selected is None:
-            # No search results: nothing happens, typing_mode stays
-            # True — not an implicit cancel.
+            # No app found: do nothing and let the user continue to type.
             return True
         _launch(selected, loop_state, cfg, state, launcher, provider, moves)
         launcher_mode.exit_typing_mode(launcher)
@@ -778,8 +690,8 @@ def handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app)
         loop_state.active_module = launcher.saved_active_module
         return False
     if not launcher_mode.handle_typing_key(launcher, key, cfg):
-        # Escape, or Backspace on an empty query — same restore as the
-        # confirm branch above.
+        # Esc, or Backspace in an empty field. The selection goes back, the
+        # same as after Enter.
         loop_state.selected_id = launcher.saved_selected_id
         loop_state.active_module = launcher.saved_active_module
         return False
@@ -793,10 +705,8 @@ def handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app)
 def handle_spawn_picker(key, loop_state, cfg, spawn_picker, resize):
     choice = resize_mode.choose(spawn_picker, key)
     if choice is not None:
-        # A module with an AUTO_FH_PROVIDERS entry spawns already sized
-        # to fit its own real content (fh_auto=True — see layout.py's
-        # own ModuleBox.fh_auto docstring), not the generic h=0.2 ratio
-        # every other module still gets.
+        # If the module can calculate its height, use that in place of the
+        # general h=0.2, see fh_auto in layout.py.
         if choice in AUTO_FH_PROVIDERS:
             new_box = ModuleBox(name=choice, x=0.4, y=0.4, w=0.2, h=None,
                                  fh=AUTO_FH_PROVIDERS[choice](cfg), fh_auto=True)
@@ -804,9 +714,9 @@ def handle_spawn_picker(key, loop_state, cfg, spawn_picker, resize):
             new_box = ModuleBox(name=choice, x=0.4, y=0.4, w=0.2, h=0.2)
         cfg.layout.boxes.append(new_box)
         loop_state.active_module = choice
-        # Handoff: pop "spawn_picker" before pushing "resize_editing" —
-        # the generic dispatch's post-call pop would otherwise remove
-        # whatever's on top AFTER we push, not our own frame.
+        # Remove "spawn_picker" before "resize_editing" is added. The code
+        # that called this removes the top of the stack, and that would be
+        # the new mode.
         pop_mode(loop_state)
         do_enter_box_editing(loop_state, resize, new_box, is_new=True)
         return True  # stack already correctly arranged
@@ -827,10 +737,11 @@ def handle_resize_editing(key, loop_state, resize, cfg, direction_keys, boxes, t
 
 
 def shorten_escape_wait():
-    """After an Escape curses waits for the rest of a function key's
-    sequence, by default for a whole second. A terminal sends all of it
-    at once, so there is hardly anything to wait for. ESCDELAY is where
-    the user can set that for every curses program."""
+    """Make the wait after Esc short.
+
+    curses waits one second for the rest of a function key, but a terminal
+    sends all of it at once. If the user set ESCDELAY, that value applies.
+    """
     if "ESCDELAY" not in os.environ:
         curses.set_escdelay(25)
 
@@ -842,24 +753,16 @@ def main(stdscr):
     stdscr.timeout(1000)
     stdscr.keypad(True)
 
-    # Two machines can report the identical pixel resolution and still
-    # hand curses a completely different cell grid (font size, DPI/
-    # output scale) — pick_preset_for_size() lets a preset opt in
-    # (its own [preset] min_cols/min_rows) to being auto-selected for
-    # a grid this size, session-only, never persisted to config.toml.
-    # See CLAUDE/NOTES/design-decisions.md#preset-auto-select-by-size.
+    # A preset can be selected by the size of the terminal, for this run
+    # only. See CLAUDE/NOTES/design-decisions.md#preset-auto-select-by-size.
     startup_term_height, startup_term_width = stdscr.getmaxyx()
     preset_override = pick_preset_for_size(startup_term_width, startup_term_height)
 
-    # Backends, agents, StatusWorker — everything the loop below needs
-    # before it can start. See app_setup.py for why this is split out.
+    # Backends, agents and the StatusWorker, see app_setup.py.
     app = app_setup.build_app(preset_override=preset_override)
     cfg = app.cfg
-    # No local control_colors var — frame_update.py reads app.control_colors
-    # straight off this same `app` object every frame, so a live theme
-    # change (do_cycle_theme_preset/handle_help_colors reassigning
-    # app.control_colors in place) is picked up automatically; a local
-    # copy here would silently go stale the moment that happens.
+    # Do not keep app.control_colors in a local variable: a theme change
+    # replaces it.
     provider = app.provider
     wifi_agent = app.wifi_agent
     bluez_agent = app.bluez_agent
@@ -868,8 +771,7 @@ def main(stdscr):
     cava_reader = app.cava_reader
     action_ctx = app.action_ctx
 
-    # Only resize mode's box-editing consumes this — normal navigation
-    # doesn't do spatial movement.
+    # Only for box editing in resize mode.
     direction_keys = {
         cfg.keybinds["left"]: "left",
         cfg.keybinds["right"]: "right",
@@ -894,21 +796,15 @@ def main(stdscr):
         module_next_keys.add(cfg.keybinds["vim_right"])
         module_prev_keys.add(cfg.keybinds["vim_left"])
 
-    # Every name main()'s loop rebinds/mutates across frames — see
-    # loop_state.py for the full field list and rationale. Can't read
-    # state.focused_region_id for origin_region_id at dismiss time: it's
-    # already tuicc's own region whenever tuicc has WM focus
-    # (parse_tree() doesn't filter self out of that field) — tracks the
-    # value being *replaced* on each real transition instead.
+    # All state that changes between frames, see loop_state.py.
+    # origin_region_id must be stored at each change of focus. When tuicc
+    # has the focus, state.focused_region_id is already the region of tuicc.
     loop_state = LoopState(
         theme_pairs=app.theme_pairs,
         active_module=cfg.layout.boxes[0].name if cfg.layout.boxes else None,
     )
     threading.excepthook = functools.partial(background_thread_failed, loop_state=loop_state)
-    # build_app() stays deliberately stdscr-free (see its own docstring)
-    # — the "background" role's own fill can only be applied here, the
-    # first point main() actually has both theme_pairs and stdscr
-    # together. See apply_background()'s own docstring.
+    # build_app() has no stdscr, so the background color is applied here.
     apply_background(stdscr, loop_state.theme_pairs)
 
     with file_errors_shown(loop_state, "Old logs not deleted"):
@@ -923,10 +819,8 @@ def main(stdscr):
             launcher.launches = launch_counts.load()
     moves = pending_moves.PendingMovesQueue()
 
-    # Keyed by the same names as cfg.keybinds/resize_mode.EditKeyResult's
-    # own handoff strings — one vocabulary, not two. Change resize_mode's
-    # _handoff() call sites and this dict together; nothing else needs
-    # to change in sync.
+    # The names are the same as in cfg.keybinds and in
+    # resize_mode._handoff(). If one changes, all must change.
     HANDOFF_TARGETS = {
         "spawn_box": lambda: do_spawn_picker(loop_state, cfg, spawn_picker),
         "resize": lambda: do_enter_resize(resize),
@@ -936,31 +830,17 @@ def main(stdscr):
         "help": lambda: do_enter_help(loop_state, help_state),
     }
 
-    # The single-key, no-condition-except-one F-key branches of normal
-    # navigation's own dispatch, as a registry instead of a 7-way elif
-    # chain — same idiom as HANDOFF_TARGETS right above (reuses 5 of its
-    # lambdas verbatim), MODE_HANDLERS below, and MODULES/ACTION_HANDLERS
-    # in render.py. Keyed by the resolved key CODE, not a name string,
-    # since the trigger here is a raw keypress rather than an
-    # already-known string like result.handoff/mode_stack[-1] — collapses
-    # the whole chain to one `if key in NORMAL_KEY_HANDLERS:` below.
-    # config.py's own collision check guarantees none of these can share
-    # a code with each other or with any other navigation/global-shortcut
-    # key, so a dict lookup can't silently shadow one binding with another.
+    # The keys that always do the same thing in normal mode: key code ->
+    # function. config.py makes sure that no two actions have the same key.
     NORMAL_KEY_HANDLERS = {
         cfg.keybinds["spawn_box"]: HANDOFF_TARGETS["spawn_box"],
-        # HANDOFF_TARGETS["resize"] has no active_module guard (resize
-        # editing's own F-key handoff can only fire once a module is
-        # already active) — normal navigation's own entry point needs
-        # its own lambda to keep that guard.
+        # HANDOFF_TARGETS["resize"] does not examine active_module, because
+        # a module is always active there. Here it can be None.
         cfg.keybinds["resize"]: lambda: do_enter_resize(resize) if loop_state.active_module is not None else None,
         cfg.keybinds["save_layout"]: HANDOFF_TARGETS["save_layout"],
         cfg.keybinds["cycle_preset"]: HANDOFF_TARGETS["cycle_preset"],
         cfg.keybinds["new_preset"]: HANDOFF_TARGETS["new_preset"],
-        # Not in HANDOFF_TARGETS — cycle_theme_preset/F7 is reachable
-        # globally, not one of resize editing's own handoff targets
-        # (resize_mode.py's handle_editing_key() has no
-        # "cycle_theme_preset" handoff string).
+        # Not in HANDOFF_TARGETS, because box editing does not use it.
         cfg.keybinds["cycle_theme_preset"]: lambda: do_cycle_theme_preset(loop_state, cfg, help_state, stdscr, app),
         cfg.keybinds["help"]: HANDOFF_TARGETS["help"],
     }
@@ -983,9 +863,8 @@ def main(stdscr):
         ),
     }
 
-    # No `break` below this point — tuicc is a persistent process the
-    # WM shows/hides (VISION.md section 2); the only way out is an
-    # unhandled exception (in practice Ctrl+C, caught at file bottom).
+    # This loop has no `break`. The WM hides and shows tuicc, and only
+    # Ctrl+C stops it.
     try:
         while True:
             frame = frame_update.update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, launcher, moves)
@@ -1005,13 +884,8 @@ def main(stdscr):
             else:
                 draw_all(stdscr, cfg.layout, boxes, ctx)
 
-                # Redraws sidebar's own border a second time, after
-                # every module's normal draw() has already run — see
-                # sidebar.draw_hidden_indicators()'s own docstring for
-                # why this specific box's "+N hidden" indicator has to
-                # be the literal last thing drawn on its top/bottom
-                # rows this frame, not merely correctly drawn at some
-                # point during it.
+                # This must be drawn after all modules, see
+                # draw_hidden_indicators().
                 if "sidebar" in boxes and boxes["sidebar"][2] > 0 and boxes["sidebar"][3] > 0:
                     sidebar_mode.draw_hidden_indicators(stdscr, boxes["sidebar"], ctx, "sidebar")
 
@@ -1030,39 +904,13 @@ def main(stdscr):
                         loop_state.resize_message = None
                         loop_state.resize_message_urgent = False
 
-                # stdscr.redrawln(beg, num) marks those specific screen
-                # lines as corrupted, forcing curses to fully retransmit
-                # their content on the NEXT refresh() instead of trusting
-                # its own per-cell diff — see
-                # CLAUDE/NOTES/design-decisions.md#rwb-wide-character-corruption's
-                # final entries: a wide/VS16 glyph followed, on a later
-                # frame, by narrower content in the shared preview.py box
-                # left a stray leftover glyph fragment on screen. stdscr.
-                # instr() proved curses' own internal buffer was already
-                # correct — the terminal just never received fresh bytes
-                # for that one cell, because curses' diff believed nothing
-                # had changed there. stdscr.clearok(True) (tried first)
-                # also fixed this, but sends the terminal an actual
-                # clear-screen capability, which visibly flashed blank on
-                # every armed frame — confirmed unacceptable live, twice
-                # over (first armed every frame, then only on this exact
-                # transition — even the occasional flash was rejected).
-                # redrawln() is a materially different, cheaper primitive:
-                # it never sends a clear-screen command, only forces a
-                # normal cursor-positioned rewrite of the affected lines'
-                # full width — the same kind of terminal operation any
-                # ordinary content update already uses without flicker.
-                # touchline() (same "mark dirty" idea, curses' more
-                # general draw-optimization bookkeeping call) was tried
-                # first and did NOT fix the corruption — redrawln() is the
-                # more specific "these lines are corrupted, redraw them
-                # completely" primitive, and only that one actually works.
-                # Scoped to just the preview box's own interior rows (not
-                # the whole terminal, unlike clearok) — still gated on the
-                # box's line count actually changing, since that's the
-                # one confirmed corrupting transition and there's no
-                # reason to force even a cheap resend on frames nothing
-                # relevant changed.
+                # Send the lines of the preview to the terminal again when
+                # the number of text lines changes. After a wide character,
+                # a part of it can stay on the screen, because curses thinks
+                # that the cell is already correct. clearok() also repairs
+                # this, but the screen flashes. touchline() does not repair
+                # it. See
+                # CLAUDE/NOTES/design-decisions.md#rwb-wide-character-corruption.
                 shown_item = ctx.selected_item
                 current_preview_line_count = (
                     len(shown_item.preview_text)
@@ -1110,13 +958,12 @@ def main(stdscr):
                     pop_mode(loop_state)
                 continue
 
-            # Browsing: session open, no module being resized/moved —
-            # everything except confirm/delete_box/Escape falls through
-            # to normal dispatch below, so Tab/arrows/F-keys keep working.
+            # Resize mode is on, but no box is being edited. Only confirm,
+            # delete_box and Esc are processed here. All other keys work as
+            # usual.
             if resize.active and not resize.editing:
                 if resize.confirm_delete:
-                    # confirm_yes OR confirm (Enter) — see
-                    # handle_pending_confirm()'s own docstring for why.
+                    # Enter also means yes, see handle_pending_confirm().
                     if key == cfg.keybinds["confirm_yes"] or key == cfg.keybinds["confirm"]:
                         deleted_name = resize.box.name
                         resize_mode.confirm_delete_yes(resize, cfg.layout.boxes)
@@ -1140,8 +987,7 @@ def main(stdscr):
                     continue
                 # else: fall through to the bottom dispatch chain.
 
-            # Sorted by position, not declaration order — same sort key
-            # tab_order() uses for items within a module.
+            # Sort by position, the same as tab_order().
             module_position_key = (
                 (lambda box: (box.y, box.x)) if cfg.tab_order == "rows_first"
                 else (lambda box: (box.x, box.y))
@@ -1152,10 +998,8 @@ def main(stdscr):
                 should_dismiss, loop_state.pending_confirm = dispatch_action(action_ctx, ACTION_HANDLERS, selected_item, cfg)
                 do_apply_reselect(loop_state, action_ctx, ordered)
                 do_apply_toast(loop_state, action_ctx)
-                # winrestore.py's/sysmon.py's own "name"/NICE actions call
-                # start_naming()/start_nice_edit() on themselves —
-                # main.py notices right after dispatch and claims the
-                # stack on their behalf.
+                # winrestore.py and sysmon.py open their text field. The
+                # mode for it is added here.
                 if winrestore_mode.is_naming():
                     push_mode(loop_state, "winrestore_naming")
                 if sysmon_mode.is_editing_nice():
@@ -1167,14 +1011,12 @@ def main(stdscr):
 
             elif key in next_item_keys and ordered:
                 if any_two_level_module_expanded():
-                    # Level 2 exception to "Tab never wraps, it rolls
-                    # into the next module" — Escape/picking an action
-                    # are the only ways out (see same_row_neighbor).
+                    # In an expanded row, Tab stays in the row. Only Esc or
+                    # an action closes it, see same_row_neighbor().
                     next_item = same_row_neighbor(ordered, loop_state.selected_id, direction=1, wrap=True)
                 else:
-                    # Walks forward past module boundaries until an
-                    # actual item is found — zero-item modules (launcher,
-                    # preview, clock) are common, one lookup isn't enough.
+                    # Go to the next module that has an item. Some modules
+                    # have none (launcher, preview, clock).
                     next_item = next_item_across_modules(ordered, module_names, loop_state.active_module, loop_state.selected_id)
                 if next_item is not None:
                     loop_state.selected_id, loop_state.active_module, loop_state.focus_id = resolve_selection(next_item, loop_state.focus_id)
@@ -1188,9 +1030,9 @@ def main(stdscr):
                         and loop_state.active_module != "winrestore"
                         and module_of_item(prev_item) == "winrestore"
                     ):
-                        # Sessions exception: always slot 1, not the
-                        # module's last item — otherwise Shift+Tab-ing in
-                        # lands on slot 3, one Tab from rolling back out.
+                        # In the saved layouts, Shift+Tab selects the first
+                        # slot. If it selected the last one, the next Tab
+                        # would leave the module.
                         prev_item = first_item_in_module(ordered, "winrestore")
                     elif (
                         prev_item is not None
@@ -1198,23 +1040,11 @@ def main(stdscr):
                         and module_of_item(prev_item) == "sidebar"
                         and "sidebar" in boxes
                     ):
-                        # Sidebar exception: prev_item_across_modules()
-                        # picked sidebar's own last item OUT OF `ordered`
-                        # — this frame's already-computed list, built
-                        # with whatever selection was active BEFORE this
-                        # keypress, which usually wasn't sidebar's own.
-                        # sidebar.py's nav_items() windows its own
-                        # content around ctx.selected_id (see
-                        # CLAUDE/NOTES/design-decisions.md
-                        # #sidebar-variable-height-windowing) — with
-                        # selection elsewhere, that window is anchored
-                        # near the top, so the TRUE last workspace
-                        # commonly isn't in `ordered` for sidebar AT ALL,
-                        # and no amount of scanning it finds an item
-                        # that was never there. Re-query sidebar's own
-                        # nav_items() directly with LAST_ITEM_QUERY (see
-                        # that constant's own docstring) instead of
-                        # trusting what `ordered` happened to contain.
+                        # The last workspace is often not in `ordered`,
+                        # because the sidebar gives only the slots near the
+                        # selection. Thus ask the sidebar again with
+                        # LAST_ITEM_QUERY, see navigation.py and
+                        # CLAUDE/NOTES/design-decisions.md#sidebar-variable-height-windowing.
                         query_ctx = dataclasses.replace(ctx, selected_id=LAST_ITEM_QUERY)
                         sidebar_items = NAV_PROVIDERS["sidebar"](boxes["sidebar"], query_ctx, "sidebar")
                         if sidebar_items:
@@ -1222,10 +1052,8 @@ def main(stdscr):
                 if prev_item is not None:
                     loop_state.selected_id, loop_state.active_module, loop_state.focus_id = resolve_selection(prev_item, loop_state.focus_id)
             elif key in module_next_keys:
-                # same_row_neighbor first: a row with multiple items
-                # (e.g. winrestore.py's expanded LOAD/SAVE/DEL/NAME) steps
-                # across them before Right jumps to the next module.
-                # None for the common single-column case — a no-op there.
+                # If the row has more items (LOAD/SAVE/DEL/NAME), Right goes
+                # to the next one first.
                 neighbor = same_row_neighbor(ordered, loop_state.selected_id, direction=1, wrap=any_two_level_module_expanded())
                 if neighbor is not None:
                     loop_state.selected_id, loop_state.active_module, loop_state.focus_id = resolve_selection(neighbor, loop_state.focus_id)
@@ -1237,11 +1065,9 @@ def main(stdscr):
                         if first_item is not None:
                             loop_state.selected_id, loop_state.active_module, loop_state.focus_id = resolve_selection(first_item, loop_state.focus_id)
                         else:
-                            # Landed on an empty module (bars, clock,
-                            # launcher...) — clear selected_id too, or
-                            # the old item stays highlighted in the
-                            # module we just left while this one's
-                            # border also claims active.
+                            # This module has no items. Clear selected_id,
+                            # or an item in the previous module still looks
+                            # selected.
                             loop_state.selected_id = None
             elif key in module_prev_keys:
                 neighbor = same_row_neighbor(ordered, loop_state.selected_id, direction=-1, wrap=any_two_level_module_expanded())
@@ -1272,12 +1098,8 @@ def main(stdscr):
                 push_mode(loop_state, "launcher")
                 loop_state.active_module = "launcher"
             elif key == 27:
-                # Escape collapses whichever two-level module is
-                # expanded, back to browsing. collapse() is safe to call
-                # unconditionally — all three mirror winrestore.py's own,
-                # returning None as a no-op when nothing was expanded —
-                # so trying each in turn needs no is_expanded() guard.
-                # All three share the same "module:value:row" id shape.
+                # Esc closes an expanded row. collapse() returns None if
+                # nothing is expanded, so all three can be called.
                 for mod_name, collapse_fn in (
                     ("winrestore", winrestore_mode.collapse),
                     ("media", media_mode.collapse),
@@ -1289,8 +1111,7 @@ def main(stdscr):
                         loop_state.active_module = mod_name
                         break
                 else:
-                    # Nothing was expanded — no active input claim:
-                    # dismiss at top level.
+                    # Nothing to close, so hide tuicc.
                     if cfg.return_to_origin and loop_state.origin_region_id is not None:
                         provider.focus_region(loop_state.origin_region_id)
                     do_dismiss(loop_state, resize, spawn_picker, help_state, launcher, provider, wifi_agent, bluez_agent)
@@ -1308,7 +1129,7 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         pass
     except Exception as e:
-        # curses.wrapper's own try/finally already restored the terminal.
-        # Raised again for whoever started tuicc from a shell.
+        # curses.wrapper() already restored the terminal. Raise the error
+        # again, so that the user sees it in the shell.
         show_why_it_ended(e, write_crash_log(e))
         raise

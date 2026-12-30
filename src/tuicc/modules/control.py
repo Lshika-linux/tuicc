@@ -1,16 +1,8 @@
-"""Control module: user-defined [[control.toggle]] entries as a dense
-toggle grid — VISION.md's R5. "Toggles are a contract, not features":
-this module has zero per-toggle code, it just renders whatever
-cfg.control_toggles (config.py's _build_control_toggles) says and
-advances through it on Enter. A binary on/off switch and a multi-way
-cycle (Performance Mode's power-saver/balanced/performance) are the
-same row here — see control.py's own module docstring for why that
-unification happened.
+"""Module "Control": one row for each [[control.toggle]] in the config.
 
----
-IMPORTANT: Each module owns both how it draws itself and where its own
-focusable items are — the core never guesses a module's internal
-layout.
+There is no code for a specific toggle. Enter selects the next state. A
+switch with two states and a toggle with more states work the same, see
+control.py in the parent package.
 """
 
 import curses
@@ -22,13 +14,8 @@ from tuicc import control
 
 
 def required_fh(cfg) -> int:
-    """How many rows this box needs to show every configured toggle
-    without clipping or wasted space — one row per cfg.control_toggles
-    entry, plus 2 for the top/bottom border, minimum 1 content row even
-    with zero toggles configured (draw()'s own "(no toggles
-    configured)" line still needs somewhere to go). Used by
-    render.py's apply_auto_fh() for boxes with fh_auto set — see
-    layout.py's own module docstring for the full fh_auto model.
+    """The number of rows: one for each toggle, and 2 for the border. If there
+    are no toggles, one row is necessary for the message.
     """
     return max(len(cfg.control_toggles), 1) + 2
 
@@ -50,13 +37,8 @@ def _state_by_name(states: list[dict], name: str) -> dict:
 
 
 def _toggle_dot_color(ctx, toggle_index: int, state_index: int | None, theme: dict) -> int:
-    """ctx.control_colors (main.py's assign_control_toggle_pairs, see
-    its own docstring) holds a curses color pair only for states that
-    configured an explicit `color` — everything else (state_index is
-    None, e.g. current state unknown/errored, or that particular state
-    just didn't set one) falls back to the theme's own "accent" role,
-    same "look it up, fall back if missing" pattern connectivity.py's
-    _connection_dot already uses for connected/disconnected.
+    """The color of the dot. If the state has no color in the config or is not
+    known, use the accent color.
     """
     if state_index is None:
         return theme.get("accent", 0)
@@ -64,27 +46,18 @@ def _toggle_dot_color(ctx, toggle_index: int, state_index: int | None, theme: di
 
 
 def _is_binary(states: list[dict]) -> bool:
-    """A plain on/off switch (2 states) can show its state entirely
-    through the dot itself (filled/outline, the _connection_dot
-    convention) — the "[on]"/"[off]" suffix would just repeat
-    information the dot already carries. An N-way cycle (3+ states,
-    e.g. Performance Mode's power-saver/balanced/performance) can't:
-    a single filled dot doesn't distinguish which of 3+ states it is
-    even with a per-state color — the bracket text stays for those,
-    only dropped for plain toggles.
+    """True if the toggle has 2 states. The dot is then sufficient to show the
+    state. For 3 or more states, the row also shows the name of the state.
     """
     return len(states) == 2
 
 
 def _dot_glyph(is_binary: bool, current_name: str | None, state_index: int | None) -> str:
-    """Filled (●) / outline (○) — for a binary toggle this now means
-    the actual state itself, not just "known vs unknown": state_index
-    == 0 (declaration order — the packaged examples all declare their
-    "on" state first) is filled, everything else (including "off" and
-    "current state unknown/errored", state_index is None either way)
-    is outline. An N-way cycle keeps the old "known vs unknown" rule —
-    it has its own per-state color to distinguish which state it's in
-    (see _toggle_dot_color), a plain filled dot can't.
+    """The dot: ● or ○.
+
+    With 2 states, ● is the first state in the config ("on"). ○ is the
+    second state or a state that is not known. With more states, ● means
+    only that the state is known.
     """
     if is_binary:
         return "●" if state_index == 0 else "○"
@@ -92,10 +65,8 @@ def _dot_glyph(is_binary: bool, current_name: str | None, state_index: int | Non
 
 
 def _row_suffix(kind: str, is_binary: bool, current_name: str | None, error: str | None) -> str:
-    """The text after the label — "[ERROR]"/"(poll error message)" take
-    priority regardless of shape; otherwise a binary toggle shows
-    nothing (the dot already says it, see _dot_glyph), an N-way cycle
-    shows "[state_name]" (its dot alone can't).
+    """The text after the label: an error, or the name of the state if there
+    are more than 2 states.
     """
     if kind == "action_error":
         return " [ERROR]"
@@ -109,11 +80,9 @@ def _row_suffix(kind: str, is_binary: bool, current_name: str | None, error: str
 
 
 def _row_kind(current_name: str | None, error: str | None, action_error: str | None, pending: bool) -> str:
-    """Which of the four mutually-exclusive ways a toggle's row can
-    render, decided once so draw() doesn't repeat this priority logic
-    inline. Priority: pending > action_error > poll_error > normal —
-    action_error outranks a plain poll error since the last thing the
-    user DID is more relevant than the last thing merely observed.
+    """How to draw the row: "pending", "action_error", "poll_error" or
+    "normal", in this priority. An error of an action comes before an error
+    of a poll, because the user caused it.
     """
     if pending:
         return "pending"
@@ -125,12 +94,7 @@ def _row_kind(current_name: str | None, error: str | None, action_error: str | N
 
 
 def _pending_blink_style(theme):
-    """Blinks between selected and dim twice a second — same idiom as
-    connectivity.py's own _pending_blink_style (duplicated rather than
-    imported: each module stays self-contained, matching this
-    codebase's existing precedent of connectivity.py not importing it
-    from anywhere else either).
-    """
+    """Alternate between selected and dim two times each second."""
     blink_on = int(time.time() * 2) % 2 == 0
     if blink_on:
         return theme.get("selected", 0), curses.A_BOLD
@@ -172,15 +136,12 @@ def draw(stdscr, box, ctx, module_name):
             text_color, attr = _pending_blink_style(theme)
             dot, dot_color = "●", (text_color | attr)
         elif kind == "action_error":
-            # See CLAUDE/VISION.md's R3 section (gammastep/Night Light
-            # example) — a failing command used to produce zero visible
-            # feedback, the row just silently kept its old state.
+            # The command failed. The user must see this.
             dot, dot_color = "⚠", theme.get("urgent", 0)
             text_color, attr = theme.get("urgent", 0), curses.A_BOLD
         elif kind == "poll_error":
-            # No-silent-failure (VISION.md R3/R5): distinct from
-            # "unknown, not polled yet" — same "error" row kind as
-            # connectivity.py's _build_rows.
+            # The last poll failed. This is not the same as "not polled
+            # yet".
             dot, dot_color = "⚠", theme.get("urgent", 0)
             text_color, attr = theme.get("urgent", 0), 0
         else:
@@ -222,15 +183,9 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
         if toggle["shell_true"]:
             preview_text.append(("!! SHELL=TRUE !!", theme.get("urgent", 0)))
         if action_error:
-            # The failed command's own captured output (see
-            # actions.start_and_watch()) — see
-            # CLAUDE/VISION.md's R3 section for the gammastep/Night
-            # Light example this surfaces. One preview_text entry per
-            # physical line, not one entry holding an embedded "\n":
-            # draw_centered_lines (render_utils.py) positions each
-            # entry as exactly one row via its own x/y math, so a raw
-            # "\n" inside a single entry just makes curses jump to
-            # column 0 of the next real terminal row, escaping the box.
+            # The output of the command that failed. Each line is a separate
+            # entry, because draw_centered_lines() puts each entry on one
+            # row. A "\n" in an entry would move the text out of the box.
             for line in action_error.splitlines():
                 preview_text.append((f"⚠ {line}", theme.get("urgent", 0)))
 
@@ -248,12 +203,8 @@ TARGET_KIND = "control_toggle"
 
 
 def handle(ctx, item, cfg):
-    """Enter always advances to the next configured state — a plain
-    toggle and a multi-way cycle are the same action here, see this
-    module's own docstring. pending_key=toggle_index (not target_name):
-    only one advance can be meaningfully in flight per toggle at a
-    time, matching how audio's own set_volume uses pending_key for the
-    same reason (see status_worker.py's request_action docstring).
+    """Go to the next state. pending_key is the index of the toggle, because
+    each toggle can do only one change at a time.
     """
     toggle_index = int(item.id.split(":")[1])
     toggle = cfg.control_toggles[toggle_index]

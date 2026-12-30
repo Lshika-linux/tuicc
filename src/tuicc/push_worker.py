@@ -1,25 +1,9 @@
-"""PushWorker: event-driven counterpart to StatusWorker (status_worker.py)
-— same external contract (get/get_error/get_action_error/is_pending/
-has_pending/request_action/start/stop), completely different internal
-mechanism.
+"""PushWorker: reads a value when an event tells that it changed.
 
-Why this exists as a SEPARATE class rather than a mode/flag on
-StatusWorker: StatusWorker's own _run() loop is built entirely around
-"iterate every domain, check which is due, sleep 0.2s, repeat" — that
-works well for polling (cheap to check N domains every tick), but a
-push domain needs to BLOCK waiting for an external event (a kernel
-poll() call, a subprocess's streamed output, ...) for however long that
-takes, which doesn't fit a shared fixed-tick loop without multiplexing
-every domain's own wait mechanism together — real complexity for no
-benefit when a domain can just own its own thread instead — two independent,
-narrow abstractions instead of one generic one trying to do both badly.
-
-Each PushDomain gets its OWN dedicated thread, blocked in domain.watch()
-(a generator: yields once per detected change, returns when told to
-stop) — not sharing StatusWorker's tick loop at all. combined_status.py
-is what makes this invisible to every module: modules never touch a
-PushWorker or StatusWorker directly, only the CombinedStatus facade
-that routes each domain name to whichever one actually owns it.
+It has the same functions as the StatusWorker, which asks again and again.
+Each domain has its own thread, because it must wait for its event. The one
+thread of the StatusWorker cannot wait for a long time. combined_status.py
+hides the difference from the modules.
 """
 
 import threading
@@ -29,16 +13,14 @@ from typing import Callable
 
 @dataclass
 class PushDomain:
-    """One thing this worker watches for changes. watch(stop_event) is a
-    generator — blocks internally however it needs to (a kernel poll()
-    call, a streaming subprocess, ...), yields once per detected change,
-    and returns once stop_event is set (checked on its own schedule, not
-    interrupted mid-block). refresh() is the read side — like
-    Domain.poll() in status_worker.py, a zero-argument callable
-    returning the domain's current state — called once right after
-    start(), without waiting for the first event, and again after every
-    change watch() yields. Both run on the domain's own thread, so a
-    slow refresh() holds up nothing else.
+    """One thing that the worker watches.
+
+    - watch(stop_event) is a generator. It waits, yields for each change,
+      and ends after stop_event is set.
+    - refresh() has no argument and returns the current value. It runs at
+      the start and after each change.
+
+    Both run in the thread of the domain.
     """
     name: str
     watch: Callable[[threading.Event], object]
@@ -89,11 +71,7 @@ class PushWorker:
                     break
                 self._refresh_once(domain)
         except Exception as e:
-            # domain.watch() itself raising (not domain.refresh(), see
-            # _refresh_once's own try/except) — a real failure in the
-            # watch mechanism (e.g. the underlying file/subprocess
-            # vanished) surfaces the same no-silent-failure way a poll
-            # failure does, rather than the thread just quietly dying.
+            # watch() failed. Store the error, so that the user can see it.
             with self._lock:
                 self._errors[domain.name] = str(e) or type(e).__name__
 
@@ -110,14 +88,8 @@ class PushWorker:
             return self._action_errors.get(domain_name)
 
     def get_action_error_for(self, domain_name, key):
-        """Same as StatusWorker's own get_action_error_for() — None
-        unless the error actually belongs to THIS specific key, not
-        just this domain. No current push domain has more than one
-        action target sharing a domain the way wifi/bluetooth do on
-        StatusWorker, but CombinedStatus forwards to whichever worker
-        actually owns a domain, so this has to exist here too or a
-        caller that doesn't know/care which worker backs a domain
-        would get an AttributeError depending on wiring.
+        """The error of the last action, but only if it was for this key. See
+        StatusWorker.get_action_error_for().
         """
         with self._lock:
             if self._action_error_keys.get(domain_name) != key:
@@ -133,15 +105,11 @@ class PushWorker:
             return len(self._pending) > 0
 
     def request_action(self, domain_name, action_name, arg=None, pending_key=None):
-        """Same shape as StatusWorker's own request_action (see its
-        docstring for pending_key), but run on a short-lived thread per
-        call instead of a shared serialized queue, since a push domain
-        has no shared _run() loop. No ordering guarantee across two
-        concurrent actions on the same domain — acceptable today, every
-        current push domain being read-only or low-frequency.
-        Re-refreshes immediately after the action runs, since
-        domain.watch() noticing the change isn't guaranteed to be
-        instant.
+        """Run an action in its own thread, see StatusWorker.request_action().
+
+        Two actions of one domain can run at the same time. The value is
+        read again after the action, because watch() can report the change
+        later.
         """
         if pending_key is None:
             pending_key = arg

@@ -1,14 +1,11 @@
-"""Connection, registration and dispatch shared by every D-Bus agent.
+"""The code that all D-Bus agents share: connect, register, receive calls.
 
-An agent is an object a daemon (iwd, bluez, NetworkManager) calls back
-into when it needs the user: a password, a pairing confirmation. Only
-the mechanical part lives here; which manager to register with and the
-answers themselves stay in each agent, since those are what actually
-differ per daemon.
+An agent is an object that a daemon (iwd, bluez, NetworkManager) calls when
+it needs the user, for a password or a pairing. Each agent file contains
+only the parts that are different.
 
-One background thread per agent does all of it: it connects, registers,
-hands over the daemon's calls, and registers again after the daemon was
-restarted, because a daemon forgets its agents when it exits.
+Each agent has one thread. After a restart of the daemon, the thread
+registers the agent again, because the daemon does not remember it.
 """
 
 import queue

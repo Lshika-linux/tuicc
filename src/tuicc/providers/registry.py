@@ -1,9 +1,7 @@
-"""Registry mapping provider names (from config) to Provider classes.
+"""The WM providers by their names in the config.
 
-Kept separate from base.py to avoid a circular import: base.py defines
-the Provider contract, sway.py (and future i3.py, scroll.py....) import
-base.py to implement it — this file imports all of them, so it must
-not be imported by any of them.
+This is not in base.py, because the providers import base.py. No provider
+can import this file.
 """
 
 from tuicc.providers.base import Provider

@@ -1,37 +1,13 @@
-"""Window-layout save/restore module: save the current desktop layout to
-a numbered slot, or load/delete a previously saved one — each slot
-carrying a user-editable display name (see config.py's winrestore_names).
-Box title stays "Sessions" (UI label, independent of this module's own
-name) — see winrestore.py's own top docstring for why the underlying
-save/restore mechanism itself is no longer session-exact.
+"""Module "Sessions": saves the window layout into a slot, and loads, renames
+or deletes it.
 
-Every row always shows its dot, name, AND its four actions
-(LOAD/SAVE/DEL/NAME, right-aligned to the box's own edge) — the
-actions just sit dimmed and unreachable by Tab until you actually
-commit to that slot, not hidden. Two-level navigation underneath that,
-mirroring resize_mode.py's browsing/editing split: level 1 (browsing)
-is just the 3 slot rows — Tab/arrows cycle between them, Enter on one
-"expands" it, lighting its actions up from dimmed to selectable and
-moving the cursor onto them; level 2 (expanded) is those four actions
-for the one expanded slot — Enter on one performs it (same
-confirm-dialog flow as before for DELETE/overwriting LOAD). Unlike
-resize_mode, this needs no dedicated hijack tier of its own for the
-browsing<->expanded transition itself — nav_items() alone decides
-what's navigable (and draw() alone decides what's merely dimmed vs.
-truly selectable) at either level, so Tab/Shift+Tab/arrows keep
-working unchanged; only Escape (to collapse back to browsing) and raw
-keystrokes (while renaming) need main.py to check in, mirroring
-launcher.py's typing_mode / help_mode's color editor — is_expanded()/
-collapse()/is_naming()/handle_naming_key() below are the hooks main.py
-calls for exactly that, the same "module owns its own mode-state,
-main.py owns *when* to call into it" split resize_mode/help_mode use.
+Each slot is one row with a dot, a name and the actions LOAD/SAVE/DEL/NAME.
+At level 1, Tab selects a slot. Enter expands it, and at level 2 Tab selects
+an action. Esc goes back. The actions of the other slots are visible but
+dim.
 
-_expanded_slot/_naming_slot/_name_input are plain module-level state —
-same "private state, nothing else needs to reach into" pattern
-launcher.py's _apps_cache (and this module's own former _active_mode)
-used. Renaming persists to config.toml's [winrestore] name_<N> keys via
-config.set_winrestore_name(), same "type in place, Enter applies"
-mechanism as help_mode's color editor.
+main.py calls collapse() on Esc and handle_naming_key() while the user types
+a name. The names are in [winrestore] in config.toml.
 """
 
 import curses
@@ -44,22 +20,17 @@ from tuicc.winrestore import WINRESTORE_DIR, as_windows, capture_session, keep_o
 
 SLOT_COUNT = 3
 ACTIONS = ["load", "save", "del", "name"]
-NAME_COL_WIDTH = 9  # fixed so every row's actions line up, regardless of that row's own name length
+NAME_COL_WIDTH = 9  # fixed, so that the actions of all rows are below each other
 
 def required_fh(cfg) -> int:
-    """One row per slot (always SLOT_COUNT — not user-configurable
-    today, see config.py's own WINRESTORE_SLOT_COUNT docstring) plus 2
-    for the top/bottom border. Takes cfg for interface consistency
-    with the other required_fh() functions (render.py's
-    AUTO_FH_PROVIDERS calls all of them the same way) even though this
-    one doesn't currently read anything from it — if SLOT_COUNT ever
-    becomes configurable, this is where that would plug in.
+    """The number of rows that this box needs: one for each slot, and 2 for the
+    border. cfg is not used, but all required_fh() functions have it.
     """
     return SLOT_COUNT + 2
 
 
-_expanded_slot = None   # int | None — which slot's actions are showing, if any
-_naming_slot = None      # int | None — which slot is mid-rename, if any
+_expanded_slot = None  # int | None: the slot whose actions are open
+_naming_slot = None  # int | None: the slot that gets a new name
 _name_input = ""
 
 
@@ -76,15 +47,11 @@ def is_expanded() -> bool:
 
 
 def collapse() -> int | None:
-    """Leaves the expanded (level 2) state, back to browsing all three
-    slot rows — main.py calls this on Escape while a slot is expanded.
-    Returns the slot that WAS expanded (None if none was), so the
-    caller can reselect "winrestore:<slot>:row" directly — same reason
-    handle_row sets ActionContext.reselect_item_id: nav_items() no
-    longer reports the just-selected action id the instant this
-    collapses, which would otherwise trip main.py's stale-selection
-    recovery into jumping to the sidebar (the same failure mode as the
-    expand direction).
+    """Close the open slot and return its number, or None if no slot is open.
+
+    The caller then selects "winrestore:<slot>:row". The action that was
+    selected no longer exists, and without a new selection the sidebar would
+    be selected.
     """
     global _expanded_slot
     slot = _expanded_slot
@@ -93,12 +60,9 @@ def collapse() -> int | None:
 
 
 def expanded_preview() -> dict | None:
-    """{target_region: [Window, ...]} for the currently-expanded slot's
-    saved layout, see as_windows() — None if nothing's expanded, or that slot has
-    nothing saved yet. main.py reads this once per frame and threads it
-    into RenderContext.winrestore_preview for sidebar.py to render —
-    see that field's own docstring for why it goes through main.py
-    instead of sidebar.py reaching into this module directly.
+    """The windows of the open slot for each workspace, or None.
+
+    main.py puts this into RenderContext.winrestore_preview for the sidebar.
     """
     if _expanded_slot is None:
         return None
@@ -120,15 +84,8 @@ def start_naming(slot: int, current_name: str) -> None:
 
 
 def handle_naming_key(key: int) -> bool:
-    """Same shape as help_mode.handle_color_input_key/launcher.py's
-    handle_typing_key — Enter isn't handled here (applying the name
-    needs cfg state this function doesn't have), so the caller checks
-    for confirm before falling back to this for everything else.
-
-    Returns still_claiming (False only on Escape) — see
-    launcher.py's handle_typing_key docstring for why main.py's
-    dispatch reads this directly now instead of re-checking
-    is_naming() afterward.
+    """Process one key of the name field. Return False on Esc. Enter does not
+    come here, because main.py saves the name.
     """
     global _naming_slot, _name_input
     if key == 27:  # Escape: cancel, discard the in-progress edit
@@ -144,11 +101,8 @@ def handle_naming_key(key: int) -> bool:
 
 
 def apply_naming() -> tuple[int, str] | None:
-    """(slot, new_name) on success. Always succeeds if a rename is in
-    progress — an empty/whitespace-only name just resets back to the
-    "Slot N" default (see config.py's winrestore_names loading), there's
-    no invalid case the way a color value has one. None if nothing's
-    being renamed.
+    """Return (slot, new_name), or None if no name is being typed. An empty
+    name gives the default "Slot <N>" again.
     """
     global _naming_slot, _name_input
     if _naming_slot is None:
@@ -198,9 +152,7 @@ def draw(stdscr, box, ctx, module_name):
 
         if slot == _naming_slot:
             try:
-                # _name_input is live, user-typed text — genuinely can
-                # contain wide/CJK characters, not just defensive
-                # hygiene against a hypothetical.
+                # The user can type wide characters.
                 stdscr.addstr(row, x + 3, wc_truncate(f"{_name_input}_", max(inner_w - 2, 0)), selected_color)
             except curses.error:
                 pass
@@ -209,9 +161,8 @@ def draw(stdscr, box, ctx, module_name):
         is_this_expanded = slot == _expanded_slot
         is_row_selected = f"winrestore:{slot}:row" == ctx.selected_id
         name = _slot_name(ctx.config, slot)
-        # selected only applies to the name while browsing (level 1) —
-        # once expanded the cursor has moved onto one of the actions,
-        # so the name itself goes back to plain text color.
+        # While a slot is open, the selection is on an action, so the name
+        # has the normal color.
         name_color = selected_color if (is_row_selected and not is_this_expanded) else text_color
         actions = action_positions(ACTIONS, x, w)
         name_w = min(NAME_COL_WIDTH, actions[0][1] - (x + 3) if actions else inner_w - 2) - 1
@@ -220,14 +171,9 @@ def draw(stdscr, box, ctx, module_name):
         except curses.error:
             pass
 
-        # Every row always shows its 4 actions, not just the expanded
-        # one — dimmed everywhere except the currently-expanded row,
-        # where they're plain (or selected-colored, cursor permitting)
-        # and actually navigable. Right-aligned to the box's own right
-        # edge (see action_positions), not tied to name column width.
-        # DEL always uses the urgent role (same as power_menu's own
-        # confirm=true actions) — it's the one destructive action here,
-        # worth standing out even dimmed, not just once selected.
+        # All rows show their actions, dim if the slot is not open. DEL is
+        # always urgent. The actions are at the right edge, see
+        # action_positions().
         for action, cx in actions:
             label = action.upper()
             base_color = urgent_color if action == "del" else text_color
@@ -272,12 +218,8 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
 def handle_row(ctx, item, cfg):
     global _expanded_slot
     _expanded_slot = int(item.focus_target)
-    # See ActionContext.reselect_item_id's docstring — without this,
-    # the just-selected "winrestore:N:row" id vanishes from nav_items()'
-    # own output the moment _expanded_slot changes (it now reports
-    # this slot's 4 actions instead), tripping main.py's "no longer
-    # valid, recover somehow" fallback into jumping to the sidebar
-    # instead of landing on the newly-revealed actions.
+    # Select the first action, because the item of the row no longer exists.
+    # See ActionContext.reselect_item_id.
     ctx.reselect_item_id = f"winrestore:action:{_expanded_slot}:{ACTIONS[0]}"
     _load_or_say_why_not(ctx, _session_path(_expanded_slot))
     return False, None
@@ -321,12 +263,8 @@ def handle_action(ctx, item, cfg):
             ctx.toast_message = f"Layout not saved: {e.strerror}"
             ctx.toast_urgent = True
         _expanded_slot = None
-        # Same reasoning as handle_row/collapse() — nav_items() drops
-        # this action id the instant _expanded_slot resets, which would
-        # otherwise trip the sidebar-jump recovery fallback.
-        # Unlike load below, save has no reason to jump to the sidebar
-        # (nothing new appeared to look at) — just back to browsing,
-        # cursor on the row just saved.
+        # Go back to the row of the slot, because the item of the action no
+        # longer exists.
         ctx.reselect_item_id = f"winrestore:{slot}:row"
         return False, None
 
@@ -340,10 +278,7 @@ def handle_action(ctx, item, cfg):
                 ctx.toast_message = "Nothing is saved here"
             return False, None
 
-        # Warn instead of silently piling new windows onto whatever's
-        # already on a target region — but only when there's actually
-        # something to overwrite, so the common case (loading onto an
-        # empty desktop) doesn't need an extra confirm every time.
+        # Ask first if there are open windows on these workspaces.
         occupied = {r.id: len(r.windows) for r in ctx.provider.get_state().regions if r.windows}
         targets = {e["target_region"] for e in entries}
         overlap = targets & occupied.keys()
@@ -351,8 +286,8 @@ def handle_action(ctx, item, cfg):
             count = sum(occupied[region] for region in overlap)
             return False, {
                 "restore_entries": entries,
-                # Confirming clears these regions first — "load" means
-                # "this is the desktop now", not "add these on top".
+                # The windows on these workspaces are closed before the
+                # layout is loaded.
                 "kill_regions": list(overlap),
                 "confirm_text": f"Load? Closes {count} window{'s' if count > 1 else ''}",
                 "dismiss_after_confirm": False,
@@ -360,9 +295,8 @@ def handle_action(ctx, item, cfg):
             }
 
         ctx.restore.begin(entries)
-        # See ActionContext.reselect_region_id's docstring — bounces
-        # selection back to the sidebar's own-workspace item instead of
-        # leaving it sitting in the Sessions module after a load.
+        # Select the current workspace in the sidebar, see
+        # ActionContext.reselect_region_id.
         ctx.reselect_region_id = ctx.provider.get_state().focused_region_id
         _expanded_slot = None
         return False, None

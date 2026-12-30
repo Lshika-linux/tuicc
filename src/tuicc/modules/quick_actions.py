@@ -1,9 +1,4 @@
-"""Quick actions module: user-defined commands, run on Enter.
-
----
-IMPORTANT: Each module owns both how it draws itself and where its own focusable
-items are — the core never guesses a module's internal layout.
-"""
+"""Module "Quick actions": commands of the user, which run on Enter."""
 
 import curses
 
@@ -48,10 +43,7 @@ def draw(stdscr, box, ctx, module_name):
             label = action["label"]
 
         try:
-            # action["icon"] is a user-configured, genuinely-likely-to-
-            # be-emoji field (that's its whole purpose) — the one site
-            # in this module most likely to actually hit a wide/VS16
-            # character in practice, not just defensive hygiene.
+            # The icon is often an emoji, which can be 2 columns wide.
             stdscr.addstr(row, x + 2, wc_truncate(label, inner_w), text_color | (curses.A_BOLD if is_selected else 0))
         except curses.error:
             pass
@@ -87,13 +79,8 @@ def handle(ctx, item, cfg):
     action_index = int(item.id.split(":")[1])
     action = cfg.quick_actions[action_index]
     if action["confirm"]:
-        # A copy, not the config dict itself — "module" tags which
-        # module's draw() should show this, config.quick_actions is
-        # shared, shouldn't be mutated by a single confirm.
-        # exit_after (from TOML, default True) replaces the old
-        # hardcoded True — most quick actions still behave like
-        # before (mirrors power_menu's always-dismiss lock/logout/
-        # reboot/shutdown), but a non-destructive one-off (e.g.
-        # "restart polybar") can opt out and stay open afterward.
+        # A copy, because the config must not change. "module" tells which
+        # module shows the question. exit_after = false in the config keeps
+        # tuicc visible after the command.
         return False, {**action, "module": "quick_actions", "dismiss_after_confirm": action.get("exit_after", True)}
     return run_menu_command(ctx, action) and action.get("exit_after", True), None

@@ -1,19 +1,10 @@
-"""MPRIS backend — talks to whatever media players are running over
-D-Bus (org.mpris.MediaPlayer2.*, SESSION bus — player-facing, unlike
-iwd/BlueZ's SYSTEM bus). Genuinely simpler than iwd, as VISION.md's R5
-predicted: plain request-response (GetAll + a handful of no-argument
-methods), no stateful station/adapter path to look up first, no
-per-network follow-up call.
+"""MPRIS backend: reads and controls the media players through D-Bus.
 
-Every currently-running MPRIS-capable app (Firefox, mpv, Spotify, ...)
-registers its OWN bus name (org.mpris.MediaPlayer2.<app>[.instanceN]) —
-there's no single "the media player" the way iwd has one Station, so
-get_players() enumerates all of them via org.freedesktop.DBus.ListNames
-and returns one Player per name. Real, captured-live fixture (this
-session, Firefox playing a YouTube tab): Metadata routinely omits
-fields other players might fill in (mpris:length, mpris:artUrl not
-present at all here) — parse_metadata()'s .get()-with-default handling
-throughout is a direct response to that, not defensive guessing.
+Each player (Firefox, mpv, Spotify) has its own name on the session bus:
+org.mpris.MediaPlayer2.<app>. get_players() asks for all names and makes one
+Player for each.
+
+Players do not give all fields, so each field has a default.
 """
 
 from jeepney import DBusAddress, DBusErrorResponse, MessageType, new_method_call
@@ -35,21 +26,13 @@ ACTION_TIMEOUT_SECONDS = 5
 
 
 def filter_mpris_names(names: list[str]) -> list[str]:
-    """Pure logic half of listing players: given every bus name
-    currently on the session bus (org.freedesktop.DBus.ListNames'
-    own output), keep only the ones a real MPRIS player registers.
-    Testable without any D-Bus connection.
-    """
+    """The names of the media players from a list of all bus names."""
     return [name for name in names if name.startswith(MPRIS_PREFIX)]
 
 
 def parse_metadata(metadata: dict) -> dict:
-    """metadata is Player.Metadata's own unwrapped a{sv} contents —
-    {key: (signature, value)} pairs per MPRIS's xesam:* vocabulary.
-    Every field is genuinely optional per the spec, and varies live
-    between real players (see this module's own docstring) — .get()
-    with a safe default throughout, never a KeyError over a field some
-    player simply didn't fill in.
+    """The title, artist, album and URL from the Metadata of a player: {key:
+    (signature, value)}. All of them are optional.
     """
     title = metadata.get("xesam:title", (None, ""))[1]
     artist_list = metadata.get("xesam:artist", (None, []))[1]
@@ -102,23 +85,16 @@ def _build_player(connection, bus_name: str) -> Player:
 
 class MprisBackend(MediaBackend):
     def get_players(self) -> list[Player]:
-        """No internal try/except — same reasoning as every other R3/R5
-        backend (audio/, the fixed connectivity/iwd.py and bluez.py): a
-        real failure (session bus unreachable, ...) must propagate to
-        status_worker.StatusWorker's poll wrapper, not vanish into a
-        silent []. A single player that can't be read (gone since
-        ListNames, or hanging) is left out as long as another one can.
+        """All players. Errors are not caught here, the StatusWorker shows
+        them. If only some players cannot be read, they are left out.
         """
         connection = open_dbus_connection(bus="SESSION")
         try:
             dbus_addr = DBusAddress("/org/freedesktop/DBus", bus_name=BUS_NAME_DBUS, interface=BUS_NAME_DBUS)
             msg = new_method_call(dbus_addr, "ListNames")
             names = _reply_body(connection.send_and_get_reply(msg, timeout=5))[0]
-            # sorted(): ListNames' own order isn't guaranteed stable
-            # between calls — modules/media.py keys its expanded-row
-            # state by bus_name specifically to be resilient to
-            # reordering, but a deterministic order still avoids rows
-            # visibly shuffling position between polls for no reason.
+            # The sequence from D-Bus can change. A sorted list keeps the
+            # rows in place.
             players, failure = [], None
             for name in sorted(filter_mpris_names(names)):
                 try:

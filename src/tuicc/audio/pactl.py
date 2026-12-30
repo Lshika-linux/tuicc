@@ -1,9 +1,8 @@
-"""pactl backend — PulseAudio's (also PipeWire's pulse-compatible
-layer's) own CLI, the fallback for setups without wpctl specifically.
-Parses `pactl list sinks`'s per-sink blocks, and `pactl get-default-
-sink` (which returns a Name, not a numeric id) to know which one is
-default — the two calls are combined in get_sinks() since neither
-alone has the full picture.
+"""pactl backend, for systems without wpctl. It works with PulseAudio and with
+PipeWire.
+
+`pactl list sinks` gives the outputs. `pactl get-default-sink` gives the
+name of the default one.
 """
 
 import re
@@ -19,18 +18,14 @@ _VOLUME_RE = re.compile(r"Volume:.*?(\d+)%")
 
 
 def parse_list_sinks(text: str, default_sink_name: str | None) -> list[AudioSink]:
-    """`pactl list sinks`'s full (not `short`) output -> a list of
-    AudioSink — `short` doesn't include Mute/Volume, only `list` does.
-    default_sink_name is `pactl get-default-sink`'s own output
-    (stripped), compared against each block's Name (not its numeric
-    #id — pactl's get-default-sink has no numeric-id equivalent) to
-    set is_default; None if the caller couldn't determine it (a sink
-    still parses fine, just never comes out marked default).
+    """Make a list of AudioSink from the output of `pactl list sinks`.
+
+    The short form of the command has no volume, so the full form is
+    necessary. default_sink_name is the output of `pactl get-default-sink`.
+    If it is None, no output is marked as the default.
     """
     sinks = []
-    # Splits on "Sink #<id>\n" headers, keeping each id as its own
-    # capture group — blocks alternates [id, body, id, body, ...],
-    # dropping the empty text.split() leaves before the first header.
+    # The result is [text before the first header, id, body, id, body, ...].
     parts = re.split(r"^Sink #(\d+)\n", text, flags=re.MULTILINE)[1:]
     for i in range(0, len(parts), 2):
         sink_id, body = parts[i], parts[i + 1]
@@ -53,9 +48,8 @@ def parse_list_sinks(text: str, default_sink_name: str | None) -> list[AudioSink
 
 class PactlBackend(AudioBackend):
     def get_sinks(self) -> list[AudioSink]:
-        """No internal try/except — same reasoning as WpctlBackend's
-        own docstring: a pactl failure must propagate to
-        status_worker.StatusWorker's poll wrapper, not vanish.
+        """All outputs. Errors are not caught here, the StatusWorker shows
+        them.
         """
         sinks = command_output("pactl", "list", "sinks")
         try:

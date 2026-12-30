@@ -1,15 +1,7 @@
-"""One-time construction of every long-lived dependency main()'s loop
-needs — backends, D-Bus agents, the shared StatusWorker — split out so
-this whole "build the world" step can be read independent of the render
-loop and curses event handling that follows it.
+"""Makes everything that main() needs one time at the start: the backends, the
+D-Bus agents and the StatusWorker.
 
-Not curses-free despite taking no `stdscr` argument: build_app() calls
-theme_setup.setup_theme(), which calls curses.start_color(), which
-requires curses.initscr() to already have run. True by the time main()
-calls this (curses.wrapper(main) in main.py's own __main__ block
-guarantees it) — NOT true if build_app() is ever called standalone,
-which is also why there's no test file here (see build_app()'s own
-docstring).
+curses must already be started, because setup_theme() uses it.
 """
 
 from dataclasses import dataclass, field
@@ -43,16 +35,9 @@ from tuicc.tree_refresh import TreeRefresh
 
 @dataclass
 class AppContext:
-    """What main()'s loop still needs once build_app() returns — every
-    other name build_app() constructs (backends, samplers, the domains
-    list itself) is folded into one of these fields and has no life of
-    its own past that function.
-
-    A third "*Context" type alongside RenderContext (context.py,
-    per-frame render state) and ActionContext (actions.py, a
-    TARGET_KIND handler's .provider/.connectivity) — same naming
-    family, different scope: this one is whole-app-lifetime, built
-    once, not rebuilt or narrowed per frame/action like the other two.
+    """What main() needs from build_app(). It exists until tuicc stops.
+    RenderContext and ActionContext are different: they are for one frame or
+    one action.
     """
     cfg: Config
     theme_pairs: dict
@@ -61,89 +46,57 @@ class AppContext:
     wifi_agent: WifiAgent
     bluez_agent: BluezAgent | None
     pid_feed: procmon.PidFeed
-    # Always a CombinedStatus now (see build_app()) — routes every
-    # domain to the shared StatusWorker except weather and (when
-    # battery.PYUDEV_AVAILABLE) battery, which are PushDomains of the
-    # PushWorker. An empty PushWorker (nothing pushed) is a harmless,
-    # valid CombinedStatus too, so this stays one type regardless of
-    # which case applies.
+    # A CombinedStatus. Weather, and battery if pyudev is available, are in
+    # the PushWorker. All other domains are in the StatusWorker.
     status_worker: CombinedStatus
     cava_reader: CavaReader
     action_ctx: ActionContext
-    # Provider.wm_config()'s result — None on i3/older setups or a WM
-    # whose config wasn't parseable. See RenderContext.wm_config's own
-    # docstring for why this is built once here, not per-frame.
+    # The result of Provider.wm_config(), or None.
     wm_config: object
-    # When update_frame() re-reads the WM tree — see tree_refresh.py.
-    # The default (no subscription) re-reads every frame, which is what
-    # tests building an AppContext by hand get.
+    # Decides when to read the WM tree again, see tree_refresh.py. The
+    # default reads it in each frame, which is correct for tests.
     tree_refresh: TreeRefresh = field(default_factory=TreeRefresh)
 
 
 def build_app(preset_override: int | None = None) -> AppContext:
-    """Not unit-tested: setup_theme() below hits curses.start_color(),
-    which raises outside a real curses.initscr() session, and
-    build_provider()/the backend constructors can hit real WM IPC or
-    D-Bus — same untestable-by-design territory theme_setup.py's own
-    curses-touching functions are already in (tests/test_theme.py only
-    covers the curses-free theme.py). Covered by the full test suite
-    staying green plus a live-start smoke check instead.
+    """Make the AppContext.
 
-    preset_override passes straight through to load_config() — main()
-    computes it (config.pick_preset_for_size() against the real
-    terminal grid, only available once curses.wrapper() has handed it
-    stdscr) before calling build_app(), since build_app() itself stays
-    deliberately stdscr-free otherwise (see this module's own docstring).
+    There is no unit test, because this needs curses, a WM and D-Bus.
+    preset_override goes to load_config(). main() calculates it, because it
+    needs the size of the terminal.
     """
     cfg = load_config(preset_override=preset_override)
-    # See render.py's apply_auto_fh()/layout.py's ModuleBox.fh_auto own
-    # docstrings — must run after cfg is fully built (required_fh()
-    # reads control_toggles/visible_slots/weather fields off it), so it
-    # can't happen inside load_config() itself.
+    # The heights of fh_auto boxes depend on the config, so this must run
+    # after load_config(). See render.apply_auto_fh().
     apply_auto_fh(cfg.layout, cfg)
     theme_pairs = setup_theme(cfg.theme)
-    # Second curses-pair range, for [[control.toggle]] colors — must
-    # start past theme_pairs' own range or the two collide. cfg.theme's
-    # own "background" (already resolved to a curses color number, or
-    # -1 for "inherit") — see assign_control_toggle_pairs' own
-    # docstring for why a toggle color pair needs this too.
+    # The colors of [[control.toggle]] use curses pairs after those of the
+    # theme. They also contain the background color.
     control_colors = assign_control_toggle_pairs(
         cfg.control_toggles, len(theme_pairs) + 1, cfg.theme.get("background", -1)
     )
     provider = build_provider(cfg.provider_name)
-    # Before this instance marks its OWN window — see
-    # Provider.cleanup_stale_self_marks()'s own docstring for why a
-    # leftover bad mark from an earlier, crashed/killed launch has to
-    # be swept up before it can keep hiding an unrelated window this
-    # session too.
+    # This must run before mark_self(), see
+    # Provider.cleanup_stale_self_marks().
     provider.cleanup_stale_self_marks()
     provider.mark_self(cfg.self_app_id)
-    # Once, not per-frame — see Provider.wm_config()'s own docstring
-    # for why (an IPC round-trip + regex parse over the WM's whole
-    # config text every single render tick would be real, needless
-    # overhead for something that only changes on a WM config reload).
+    # One time only, because the config of the WM rarely changes.
     wm_config = provider.wm_config()
 
     wifi_backend = build_wifi_backend(cfg.wifi_backend_name)
     bluetooth_backend = build_bluetooth_backend(cfg.bluetooth_backend_name)
-    # Unconditional: every WIFI_BACKENDS name has a matching WIFI_AGENTS
-    # entry (registry.py, enforced by test_registry.py) — no None-guard
-    # needed, unlike bluez_agent below.
+    # Each WiFi backend has an agent, see registry.py.
     wifi_agent = build_wifi_agent(cfg.wifi_backend_name)
-    # Only one bluetooth backend exists today — conditional for parity
-    # with wifi's config-driven selection, not a real branch yet.
+    # There is only one Bluetooth backend.
     bluez_agent = BluezAgent() if cfg.bluetooth_backend_name == "bluez" else None
     audio_backend = build_audio_backend(cfg.audio_backend_name)
     media_backend = MprisBackend()
-    # PidFeed: the "windows" Domain's poll() runs off the main thread
-    # and must never touch `provider` — this is how it learns the
-    # window list instead (procmon.py). Constructed once, not per-poll,
-    # so CPU%/swap-rate/throttle samplers see consecutive polls' state.
+    # The "windows" domain runs in the background and must not use the
+    # provider. It gets the list of windows from the PidFeed, see
+    # procmon.py. The samplers compare two polls, so they are made one time
+    # only.
     pid_feed = procmon.PidFeed()
-    # Captured by the "windows" Domain's poll lambda below via a plain
-    # closure — moving this whole function doesn't change that; the
-    # lambda binds to build_app()'s own local scope same as it bound to
-    # main()'s before.
+    # The "windows" domain below uses these.
     proc_sampler = procmon.ProcMonSampler()
     sysinfo_sampler = sysinfo.SysInfoSampler()
     sensors_source = sensors.SensorsSource()
@@ -155,8 +108,8 @@ def build_app(preset_override: int | None = None) -> AppContext:
             poll=wifi_backend.get_networks,
             actions={
                 "connect": wifi_backend.connect,
-                # WifiBackend.disconnect() takes no arg — only one
-                # network connects at a time.
+                # disconnect() has no argument, because only one network can
+                # be connected.
                 "disconnect": lambda ssid: wifi_backend.disconnect(),
                 "scan": lambda _arg: wifi_backend.scan(),
                 "forget": wifi_backend.forget,
@@ -170,24 +123,15 @@ def build_app(preset_override: int | None = None) -> AppContext:
                 "set_powered": "WiFi on/off",
             },
         ),
-        # Single-object poll (not a list) — same precedent "battery"/
-        # "wifi_scanning" below already set for a Domain that isn't a
-        # per-item list. Read-only (empty actions): power toggling goes
-        # through the "wifi" domain's own "set_powered" action above,
-        # not a separate action here, since is_pending()/get_action_
-        # error_for() keying off "wifi" is what modules/connectivity.py
-        # already reads for every other wifi action.
+        # One object, not a list. It has no actions. The power action is in
+        # the "wifi" domain, because the module looks there for errors of
+        # all WiFi actions.
         Domain(
             name="wifi_adapter",
             poll=wifi_backend.get_adapter_info,
             actions={},
         ),
-        # Single-object poll, same shape as "wifi_adapter" above — the
-        # live, negotiated details of whichever network is CURRENTLY
-        # connected (frequency, real negotiated security...), genuinely
-        # different information from WifiNetwork.security itself — see
-        # ConnectionDiagnostics' own docstring for why the two answers
-        # can differ for a real access point.
+        # Data about the current connection, see ConnectionDiagnostics.
         Domain(
             name="wifi_diagnostics",
             poll=wifi_backend.get_connection_diagnostics,
@@ -212,17 +156,14 @@ def build_app(preset_override: int | None = None) -> AppContext:
                 "set_trusted": "Bluetooth trust",
             },
         ),
-        # Single-object poll (not a list), same shape as "wifi_adapter"
-        # — the controller/radio itself, not any one paired device.
+        # The adapter, not a device.
         Domain(
             name="bluetooth_adapter",
             poll=bluetooth_backend.get_adapter_info,
             actions={},
         ),
-        # Separate tiny Domains, not folded into wifi/bluetooth above:
-        # scan()/start_discovery() are fire-and-forget, so is_pending()
-        # alone would only flicker for one D-Bus call — these poll the
-        # daemon's own real Scanning/Discovering property instead.
+        # A scan action ends immediately, so its pending state is too short.
+        # These domains read the real scan state.
         Domain(
             name="wifi_scanning",
             poll=wifi_backend.is_scanning,
@@ -239,16 +180,14 @@ def build_app(preset_override: int | None = None) -> AppContext:
             name="audio",
             poll=audio_backend.get_sinks,
             actions={
-                # set_volume/set_mute take a (sink_id, value) tuple as
-                # request_action's single arg — see status_worker.py.
+                # The argument is (sink_id, value), see status_worker.py.
                 "set_default_sink": audio_backend.set_default_sink,
                 "set_volume": lambda arg: audio_backend.set_volume(arg[0], arg[1]),
                 "set_mute": lambda arg: audio_backend.set_mute(arg[0], arg[1]),
             },
             announce={"set_default_sink": "Output switch"},
-            # Shorter than the 5s default: the default sink can change
-            # outside tuicc's own control flow (WirePlumber auto-
-            # switching) — polling is the only way to notice.
+            # A short interval, because other programs can change the
+            # default output.
             poll_interval=1,
         ),
         Domain(
@@ -260,13 +199,13 @@ def build_app(preset_override: int | None = None) -> AppContext:
                 "previous": media_backend.previous,
             },
             announce={"play_pause": "Play/pause", "next": "Next track", "previous": "Previous track"},
-            poll_interval=1,  # same reasoning as "audio" above
+            poll_interval=1,  # the same reason as for "audio"
         ),
         Domain(
             name="brightness",
             poll=brightness.get_percent,
             actions={"set": brightness.set_percent},
-            poll_interval=0.3,  # matches battery; brightnessctl's own subprocess cost is cheap at this rate
+            poll_interval=0.3,  # the same as battery
         ),
         Domain(
             name="windows",
@@ -287,14 +226,12 @@ def build_app(preset_override: int | None = None) -> AppContext:
             name="diagnostics",
             poll=diagnostics.poll_diagnostics,
             actions={},
-            # journalctl/systemctl calls are real work, but not
-            # time-sensitive enough to need a tighter poll_interval.
+            # journalctl and systemctl are slow, so the usual interval
+            # applies.
         ),
     ]
-    # One Domain per toggle, not shared — one toggle's status_command
-    # erroring shouldn't blank every other toggle. "advance" is the
-    # only action: modules/control.py computes the next state name and
-    # passes it as the arg, this domain doesn't track state itself.
+    # One domain for each toggle, so that an error in one does not change
+    # the others. modules/control.py calculates the next state.
     for i, toggle in enumerate(cfg.control_toggles):
         domains.append(Domain(
             name=f"toggle:{i}",
@@ -307,21 +244,15 @@ def build_app(preset_override: int | None = None) -> AppContext:
         ))
     # The domains with a thread of their own.
     push_domains = []
-    # Only registered when [weather] is actually configured — an
-    # unconfigured feature shouldn't show up as a permanently-erroring
-    # domain.
+    # Only if [weather] is in the config. If not, the domain would always
+    # have an error.
     if cfg.weather_lat is not None or cfg.weather_geoclue or cfg.weather_ip_approx:
         weather_source = weather.WeatherSource(cfg)
         push_domains.append(PushDomain(name="weather", watch=weather_source.watch, refresh=weather_source.refresh))
 
-    # battery is a PushDomain (event-driven, pyudev-backed) when
-    # actually available, a plain poll Domain otherwise — same
-    # read_status() function either way, just a different worker
-    # noticing when to call it. See CLAUDE/NOTES/design-decisions.md
-    # #battery-push-pyudev for why pyudev specifically, and why this
-    # check has to be a real runtime probe (battery.PYUDEV_AVAILABLE),
-    # not just "did the package import" — no manual setup either way,
-    # this falls back silently and automatically.
+    # If pyudev works, the kernel reports changes of the battery. If not,
+    # the battery is read again and again. See
+    # CLAUDE/NOTES/design-decisions.md#battery-push-pyudev.
     if battery.PYUDEV_AVAILABLE:
         push_domains.append(PushDomain(name="battery", watch=battery.watch, refresh=battery.read_status))
     else:
@@ -330,16 +261,14 @@ def build_app(preset_override: int | None = None) -> AppContext:
     status_worker = CombinedStatus(StatusWorker(domains), PushWorker(push_domains))
     status_worker.start()
 
-    # Unconditional, unlike cava_reader below — an agent must register
-    # before any connect attempt could trigger a callback. Registration
-    # failures surface via get_error(), not raised.
+    # The agents must be registered before the first connection. If this
+    # fails, get_error() has the reason.
     wifi_agent.start()
     if bluez_agent is not None:
         bluez_agent.start()
 
-    # Not a Domain — cava is a continuous stream, not poll-and-snapshot
-    # (cava.py). Started/stopped lazily below, only while something's
-    # actually playing.
+    # cava gives data all the time, so it is not a domain. It runs only
+    # while music plays.
     cava_reader = CavaReader()
 
     action_ctx = ActionContext(provider=provider, status=status_worker)

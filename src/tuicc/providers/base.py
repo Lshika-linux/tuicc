@@ -1,10 +1,8 @@
+"""The contract for all WM providers.
+
+The core and the modules use only this interface. They never use a WM
+directly.
 """
-The contract every WM provider must fulfil.
-
-Core code and modules only ever talk to this interface
- — never to any WM-specific tool directly.
-
- """
 
 from abc import ABC, abstractmethod
 
@@ -35,70 +33,46 @@ class Provider(ABC):
 
     @abstractmethod
     def close_window(self, window_id: str) -> None:
-        """Close the given window. Required, not optional like
-        mark_self/resolve_pid/set_floating_geometry below — every WM
-        worth supporting can close a window; there's no meaningful
-        degraded case to fall back to the way there is for marks or
-        floating-window geometry.
-        """
+        """Close a window. This is necessary for all providers."""
         raise NotImplementedError
 
     def mark_self(self, app_id: str | None = None) -> None:
-        """Mark tuicc's own window (called once at startup) so get_state()
-        excludes it from the Windows it reports. app_id, if given, tells
-        what to look for instead of "whatever's focused at call time" — see
-        CLAUDE/NOTES/known-limitations.md#mark-self-focus-race for the
-        race that fallback has, and design-decisions.md
-        #optional-provider-methods for why this defaults to a no-op.
+        """Mark the window of tuicc, so that get_state() leaves it out.
+
+        If app_id is given, the window with that app_id is marked. If not,
+        the focused window is marked, which can be incorrect, see
+        CLAUDE/NOTES/known-limitations.md#mark-self-focus-race. Optional,
+        see design-decisions.md#optional-provider-methods.
         """
         pass
 
     def cleanup_stale_self_marks(self) -> None:
-        """Strips a _tuicc_self_<pid> mark sitting on the WRONG window —
-        the concrete, checkable damage mark_self()'s known focus-race
-        fallback can leave behind (see that method's own docstring): an
-        earlier tuicc launch raced against whatever was focused at that
-        moment and marked an unrelated window instead of its own,
-        leaving that window silently excluded from get_state() forever
-        after (found live, confirmed: a stray mark from an earlier test
-        launch hid a real, unrelated app from tuicc's own sidebar/
-        preview with no error anywhere). Called once at startup, BEFORE
-        mark_self() marks the current instance's own window, so a
-        leftover bad mark from a previous run never gets the chance to
-        keep hiding an unrelated window this session. Optional, default
-        no-op: sway/i3 both implement it via the same mark mechanism
-        mark_self()/dismiss_self() already use.
+        """Remove marks of tuicc from windows that are not tuicc.
+
+        mark_self() can mark an incorrect window if it does not get an
+        app_id. That window would then be invisible in tuicc. This runs one
+        time at the start, before mark_self(). Optional, the default does
+        nothing.
         """
         pass
 
     def self_focused(self) -> bool | None:
-        """Whether tuicc's own marked window is currently the WM-focused
-        window. None if indeterminate — mark_self() hasn't run/found
-        anything yet, or this provider has no marks concept at all — same
-        "can't tell" convention every other optional method here uses,
-        never a guess. Used to detect a genuine resummon (dismissed then
-        shown again) even when the underlying workspace never changes —
-        get_state()/WMState.focused_region_id alone can't see this,
-        since tuicc filters its own window out of everything it reports
-        (see mark_self()'s own docstring for why). Found live: dismissing
-        and resummoning via the user's own WM keybind — the common case,
-        talking to sway/i3 directly, never going through tuicc's own
-        code at all — left stale menu/prompt state and a stale sidebar
-        selection in place, since neither of tuicc's other two signals
-        (a dismiss going through its own action handlers, or the
-        focused workspace actually changing) fired for that scenario.
-        Optional, default no-op returning None: a WM with no marks
-        concept just can't support this signal.
+        """True if the window of tuicc has the focus, None if this is not
+        known.
+
+        get_state() leaves out tuicc, so it does not show when tuicc hides
+        and shows again on the same workspace. frame_update.py uses this to
+        find that. Optional, the default is None.
         """
         return None
 
     def can_hide_self(self) -> bool:
-        """Whether dismiss_self() will actually hide tuicc's window. A
-        mark placed by the focus-based fallback (no self_app_id) may sit
-        on the user's own terminal or another app, so hiding it would
-        send that window to the scratchpad instead — see
+        """True if dismiss_self() can hide the window of tuicc.
+
+        Without an app_id, the mark can be on the terminal of the user, and
+        dismiss_self() would hide that. See
         CLAUDE/NOTES/known-limitations.md#first-run-dismiss-hides-terminal.
-        Default False: a provider without dismiss_self() can't hide.
+        The default is False.
         """
         return False
 
@@ -111,70 +85,65 @@ class Provider(ABC):
         return False
 
     def dismiss_self(self) -> None:
-        """Hide tuicc's own window without ending the process — see
-        CLAUDE/NOTES/design-decisions.md#dismiss-vs-quit. Optional,
-        default no-op: sway/i3 implement it via the same mark
-        mark_self() applies, immune to that method's fallback race.
+        """Hide the window of tuicc. The process continues, see
+        CLAUDE/NOTES/design-decisions.md#dismiss-vs-quit. Optional, the
+        default does nothing.
         """
         pass
 
     def focus_self(self, fullscreen: bool = False, next_window: str | None = None) -> None:
-        """Reclaim keyboard focus for tuicc's own window — called by
-        pending_moves.process() after it has placed a launched window.
-        Severe if unimplemented: see CLAUDE/NOTES/wm-quirks.md
-        #focus-on-map-stealing. fullscreen re-asserts that state, see
-        #fullscreen-drop-on-map. next_window is who the WM should give
-        the focus to once tuicc is out of the way: it gets the focus
-        first, for an instant nobody sees, see
-        CLAUDE/NOTES/design-decisions.md#launched-window-is-next.
-        Optional, default no-op.
+        """Give the focus back to the window of tuicc.
+
+        pending_moves.process() calls this after a new window took the
+        focus. Without it, the user types into the new window, see
+        CLAUDE/NOTES/wm-quirks.md#focus-on-map-stealing. fullscreen turns
+        fullscreen on again, see #fullscreen-drop-on-map.
+
+        next_window is the window that gets the focus when tuicc hides. It
+        has the focus for a moment before tuicc gets it, see
+        CLAUDE/NOTES/design-decisions.md#launched-window-is-next. Optional,
+        the default does nothing.
         """
         pass
 
     def focus_in_passing(self, window_id: str, fullscreen: bool = False) -> None:
-        """Gives window_id the focus and takes it straight back for
-        tuicc's own window. Called for a launched window just before it's
-        placed on another workspace, so that it's the one the WM gives
-        the focus to over there. Nobody may see it, and whose turn it is
-        on tuicc's own workspace has to stay as it was. May leave the
-        window floating: place_tiled() and the like come next. Optional,
-        default no-op, which is right for a WM that puts a window that
-        was moved to a workspace first in line there by itself (i3).
+        """Give the focus to a window and immediately back to tuicc.
+
+        This runs before a new window moves to a different workspace. It is
+        then the window that gets the focus there. The user must not see
+        this, and the sequence of windows on the workspace of tuicc must not
+        change. The window can be floating after this, because the placement
+        comes next. Optional. The default does nothing, which is correct for
+        a WM that does this itself (i3).
         """
         pass
 
     def no_focus_next_window(self, pid: int) -> None:
-        """Ask the WM not to auto-focus the next window from pid, called
-        right after spawn_detached() returns. A root-cause complement to
-        focus_self(), not a replacement — see CLAUDE/NOTES/wm-quirks.md
-        #no-focus-pid-criteria for why pid (not class/app_id) and why i3
-        can't do it, and CLAUDE/NOTES/known-limitations.md
-        #fork-exec-pid-mismatch for when it silently no-ops. Optional,
-        default no-op.
+        """Tell the WM not to focus the next window of this process.
+
+        This runs immediately after spawn_detached(). It does not work for
+        all apps, so focus_self() is still necessary. See
+        CLAUDE/NOTES/wm-quirks.md#no-focus-pid-criteria and
+        known-limitations.md#fork-exec-pid-mismatch. Optional, the default
+        does nothing.
         """
         pass
 
     def wm_config(self):
-        """Best-effort WmConfigInfo (wm_config_parser.py) parsed from the
-        WM's own config text — see that module's docstring for the full
-        reasoning (GitHub issue #9) and its real, documented limits.
-        Called once at startup (app_setup.py), not per-frame — this
-        doesn't change except on a WM config reload, unlike get_state();
-        see RenderContext.wm_config's own docstring. Optional, default
-        None: a WM whose IPC protocol has no config-introspection
-        message at all just gets no extra defaults — modules already
-        union this against whatever regions genuinely exist, so None
-        degrades to exactly today's behavior, not a crash.
+        """The names of the workspaces and the rules from the config of the WM,
+        see wm_config_parser.py.
+
+        This runs one time at the start. Optional. If the result is None,
+        tuicc uses only the workspaces that exist.
         """
         return None
 
     def resolve_pid(self, window_id: str) -> int | None:
-        """Best-effort process id for the window's owning process — used
-        by pending_moves.py's own pid-tier launcher-spawn matching and
-        by sysmon.py's per-window CPU/RAM aggregation. Not part of the
-        per-frame get_state() path. Optional, default no-op returning
-        None: only needed for a WM whose get_state() doesn't already put
-        pid on Window (sway does; i3.py resolves via X11 _NET_WM_PID).
+        """The process id of a window, or None.
+
+        This is for a WM that does not give the pid in get_state(), such as
+        i3. It can be slow, so do not call it for all windows in each frame.
+        Optional, the default is None.
         """
         return None
 
@@ -187,23 +156,24 @@ class Provider(ABC):
         pass
 
     def place_tiled(self, window_id: str, region_id: str, new_group: str | None = None) -> str | None:
-        """Tile window_id on region_id without joining a stack/tabs that
-        are already there. new_group ("stacked"/"tabbed") makes it the
-        only member of a new group and returns that group's id for
-        move_window_to_group(). Optional, the default is a plain
-        move_window_to_region() and None: on a WM without groups there
-        is nothing to stay out of.
+        """Put a window on a workspace as a tile, outside all stacks and tabs
+        that are there.
+
+        If new_group is "stacked" or "tabbed", the window becomes the only
+        member of a new group. The result is the id of that group for
+        move_window_to_group(). Optional. The default moves the window and
+        returns None.
         """
         self.move_window_to_region(window_id, region_id)
         return None
 
     def arrange_tiled(self, region_id: str, tree: dict) -> bool:
-        """Arranges open windows on region_id as in tree, what
-        get_tiled_tree() returned when they were like that, now with the
-        window_ids of today. Doesn't change the focus. Returns False if
-        the sizes couldn't be set yet; size_tiled() does that once the
-        region is on a screen. Optional, the default just moves the
-        windows there.
+        """Put open windows on a workspace in the arrangement of `tree`.
+
+        `tree` comes from get_tiled_tree(), with the current window ids. The
+        focus does not change. If the result is False, the sizes are not set
+        yet, and size_tiled() must do it when the workspace is visible.
+        Optional. The default only moves the windows.
         """
         if tree["type"] == "window":
             self.move_window_to_region(tree["window_id"], region_id)
@@ -226,46 +196,29 @@ class Provider(ABC):
         return None
 
     def list_container_groups(self, region_id: str) -> list[dict]:
-        """Every top-level stacked/tabbed group already sitting on
-        region_id's own workspace, labeled S1/S2/T1/... in on-screen
-        order — see tiled_tree.list_container_groups()'s own docstring
-        for the exact shape and the "top-level only" scoping. Used by
-        the launcher's placement-mode picker (modules/launcher.py's
-        LauncherState.placement_mode) to offer "launch into S1" etc.
-        as real, named choices, not just a generic "stacked"/"tabbed".
-        Optional, default `[]`: a WM without a tree/group concept just
-        never offers an existing-group target, same graceful
-        degradation as get_tiled_tree()'s own None default.
+        """The stacks and tab groups on a workspace, with their labels ("S1",
+        "T1").
+
+        The launcher uses them for "into S1". See
+        tiled_tree.list_container_groups(). Optional, the default is an
+        empty list.
         """
         return []
 
     def move_window_to_group(self, window_id: str, container_id: str) -> bool:
-        """Moves window_id to join container_id SPECIFICALLY — see
-        tiled_tree.move_window_to_group()'s own docstring for the
-        mark-based mechanism.
-        Returns whether it actually worked; the caller (main.py's
-        launcher confirm handling) falls back to plain `tiled`
-        placement when this isn't supported or fails, same as every
-        other optional-degrades-to-simpler-behavior method here.
-        Optional, default False.
+        """Put a window into this stack or tab group, see
+        tiled_tree.move_window_to_group().
+
+        Return False if this does not work. The caller then uses "tiled".
+        Optional, the default is False.
         """
         return False
 
     def copy_to_clipboard(self, text: str) -> bool:
-        """Copy text to the system clipboard — sysmon.py's diagnostics
-        row uses this so a real journal/kernel error dump can be
-        pasted elsewhere (a search engine, a bug report, a support
-        forum) instead of only ever being readable inside tuicc's own
-        narrow preview box. Genuinely tied to the DISPLAY SERVER
-        (Wayland vs X11), not the WM itself, but that maps 1:1 onto
-        this codebase's own sway/i3 provider split (sway = Wayland,
-        i3 = X11), so it lives here rather than as a separate
-        registry the way audio/connectivity's real multi-backend
-        cases need. Optional, default no-op returning False: sway/i3
-        both implement it via an external CLI tool (wl-copy / xclip)
-        that might not be installed — same missing-binary-is-not-an-
-        error tolerance as brightness.py/cava's own external tools.
-        Returns whether it actually worked, so a caller can choose to
-        surface a failure rather than silently claim success.
+        """Copy text to the clipboard and return True if this worked.
+
+        This is in the provider, because sway needs a Wayland program
+        (wl-copy) and i3 an X11 program (xclip). If the program is not
+        installed, the result is False. Optional, the default is False.
         """
         return False

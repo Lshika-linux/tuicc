@@ -1,12 +1,5 @@
-"""The contracts wifi and bluetooth backends must fulfil.
-
-Two separate ABCs in one file, not two separate files: they're
-independent contracts (a wifi backend never needs to know a bluetooth
-backend exists), but small enough that splitting them into their own
-files/folders, i feel would be more ceremony than the code warrants. What
-must stay separate is *implementations* (iwd.py never imports
-bluez.py) — that's the boundary that actually matters, not file
-count.
+"""The contracts for the WiFi and Bluetooth backends. The two are independent,
+and no backend imports a different one.
 """
 
 from abc import ABC, abstractmethod
@@ -29,45 +22,38 @@ class WifiBackend(ABC):
 
     @abstractmethod
     def scan(self) -> None:
-        """Fire-and-forget: ask the backend to (re)scan for networks.
-        No return value — a scan's results show up via the next
-        get_networks() call, once the backend's own scan completes
-        (see IwdBackend.scan()'s docstring for why this doesn't wait).
+        """Start a search for networks. This does not wait. The results are in
+        get_networks() after the search.
         """
         raise NotImplementedError
 
     @abstractmethod
     def is_scanning(self) -> bool:
-        """Real ground truth for whether a scan is currently in
-        progress — see IwdBackend.is_scanning()'s own docstring for
-        why this needs to be its own poll, separate from scan() and
-        from get_networks()."""
+        """True while the adapter searches. This is a separate poll, because
+        scan() ends immediately.
+        """
         raise NotImplementedError
 
     @abstractmethod
     def forget(self, ssid: str) -> None:
-        """Deletes a saved (known) network's stored credentials —
-        connecting to it again afterward needs a fresh passphrase.
-        Raises on failure, same StatusWorker action-error convention
-        connect()/disconnect() already follow."""
+        """Delete the saved password of a network. If this fails, raise an
+        error.
+        """
         raise NotImplementedError
 
     @abstractmethod
     def connect_hidden(self, ssid: str) -> None:
-        """Connects to a network that doesn't broadcast its SSID —
-        can't be found in a normal scan, so the name has to come from
-        the user typing it rather than picking a row. Same agent-
-        passphrase round trip as connect() if it needs credentials."""
+        """Connect to a network that does not send its name. The user types the
+        name. If a password is necessary, the agent asks for it, the same as
+        in connect().
+        """
         raise NotImplementedError
 
     @abstractmethod
     def get_adapter_info(self) -> AdapterInfo | None:
-        """Static-ish info about the wifi adapter/device itself (name,
-        address, model, vendor, supported modes, current mode/power/
-        state) — None only when no wifi adapter could be found at all
-        (same "genuinely nothing there" case get_networks() already
-        returns [] for, distinct from a real poll failure which raises
-        instead, same as every other backend method here)."""
+        """The WiFi adapter, or None if there is none. If the adapter cannot be
+        read, raise an error.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -78,25 +64,19 @@ class WifiBackend(ABC):
 
     @abstractmethod
     def get_connection_diagnostics(self) -> ConnectionDiagnostics | None:
-        """Live, negotiated details of whichever network is CURRENTLY
-        connected — None when nothing is connected right now (a real
-        "genuinely nothing there" case, not a failure). See
-        ConnectionDiagnostics' own docstring for why this is genuinely
-        different information from WifiNetwork.security, not a
-        duplicate poll of the same thing."""
+        """Data about the current connection, or None if there is none. See
+        ConnectionDiagnostics.
+        """
         raise NotImplementedError
 
 
 class WifiAgent(ABC):
-    """The contract a wifi backend's own D-Bus "Agent"/"secrets agent"
-    must fulfil — one per WifiBackend, mutually exclusive by config
-    (see registry.py's build_wifi_agent()). main.py's call sites read
-    this contract generically (`wifi_agent`), never asking which
-    concrete backend it is. Deliberately not extended to bluetooth:
-    BluezAgent's reply_pairing(bool) is a fundamentally different shape
-    than reply_passphrase(str). `mailbox` is a plain constructor-set
-    attribute on every implementation, not an abstract property — see
-    AgentMailbox's own module docstring for that convention.
+    """The contract for the agent of a WiFi backend. The agent receives the
+    question for a password.
+
+    There is one agent for each WiFi backend, see registry.py. main.py does
+    not know which one it uses. BluezAgent is different, because its answer
+    is yes or no. Each agent has the attribute `mailbox`, see AgentMailbox.
     """
     @abstractmethod
     def start(self) -> None:
@@ -145,17 +125,14 @@ class BluetoothBackend(ABC):
 
     @abstractmethod
     def is_discovering(self) -> bool:
-        """Real ground truth for whether discovery is currently in
-        progress — see BluezBackend.is_discovering()'s own docstring
-        for why this needs to be its own poll, separate from
-        start_discovery() and from get_devices()."""
+        """True while the adapter searches. This is a separate poll, because
+        start_discovery() ends immediately.
+        """
         raise NotImplementedError
 
     @abstractmethod
     def get_adapter_info(self) -> BluetoothAdapterInfo | None:
-        """The controller/radio itself — mirrors WifiBackend's own
-        get_adapter_info(). None only when no Bluetooth adapter could
-        be found at all."""
+        """The Bluetooth adapter, or None if there is none."""
         raise NotImplementedError
 
     @abstractmethod

@@ -1,28 +1,11 @@
-"""Battery status via /sys/class/power_supply/BAT* — data source for the
-`bars` module's BAT bar. A single, plain module (not a registry package
-like audio/connectivity), same reasoning brightness.py's own docstring
-gives for brightnessctl: /sys is the only reasonable source.
+"""Battery status from /sys/class/power_supply/BAT*, for the bars module.
 
-Battery *reading* only — CLAUDE/VISION.md's R6 (system monitor) owns
-per-window CPU/RAM aggregation separately.
+If there is no BAT* directory, there is no battery, which is not an error.
+If a battery exists but cannot be read, the error is raised.
 
-No internal try/except on capacity/status/energy_now/energy_full once a
-BAT* directory is confirmed to exist — same no-silent-failure stance as
-audio/connectivity's backends: a real read failure on a battery that IS
-there must propagate, not vanish into a wrong number. Only "no BAT*
-directories at all" comes back as an empty list (see get_packs()).
-
-watch() (below) is a second, independent, push-based way of noticing a
-change, for latency polling can't match — pyudev-backed (netlink
-`power_supply` subsystem monitoring), after a sysfs select.poll()-based
-first attempt was confirmed live to never fire on a real charger
-plug/unplug. See CLAUDE/NOTES/design-decisions.md
-#battery-push-pyudev for the live udevadm confirmation this is built
-on, and CLAUDE/NOTES/known-limitations.md#battery-push-unreliable for
-the sysfs attempt this replaced. app_setup.py checks PYUDEV_AVAILABLE
-before wiring watch() in at all — if pyudev somehow isn't installed,
-battery falls back to being a plain StatusWorker poll Domain exactly
-like before this existed, not a silent battery-reading blackout.
+watch() reports changes immediately. It uses pyudev. If pyudev does not
+work, app_setup.py uses polls. See
+CLAUDE/NOTES/design-decisions.md#battery-push-pyudev.
 """
 
 import os
@@ -36,18 +19,11 @@ except ImportError:
 
 
 def _probe_pyudev_available() -> bool:
-    """PYUDEV_AVAILABLE isn't just "did the pyudev package import" —
-    pyudev.Context() lazily dlopen()s the real libudev.so via ctypes
-    the first time it's actually constructed, which can fail even when
-    the Python package itself installed fine. Confirmed live in this
-    exact codebase's own NixOS dev environment: pip-installed pyudev
-    imports cleanly, but Context() raises ImportError("No library
-    named udev") — NixOS doesn't expose libraries at the standard FHS
-    paths ctypes.util.find_library() searches, unlike most other
-    distros. Probed once, here, at import time, rather than only
-    failing later inside watch() itself — app_setup.py's own push-vs-
-    pull wiring decision needs to know this UP FRONT, not discover it
-    only once a PushWorker thread is already running.
+    """True if pyudev works.
+
+    A successful import is not sufficient. pyudev loads libudev.so only when
+    a Context is made, and on NixOS it does not find the library. See
+    CLAUDE/NOTES/known-limitations.md#pyudev-libudev-nixos.
     """
     if pyudev is None:
         return False
@@ -66,22 +42,15 @@ POWER_SUPPLY_PATH = "/sys/class/power_supply"
 @dataclass
 class BatteryPack:
     name: str  # "BAT0", "BAT1", ...
-    percent: int  # 0-100, this pack's own /capacity reading — always present
-    status: str  # whatever the kernel reports, raw ("Charging"/"Discharging"/
-                 # "Not charging"/"Full"/"Unknown") — aggregate() is the only
-                 # place that interprets it
-    energy_now: int | None  # µWh, None if this pack's driver doesn't expose
-                             # energy_* at all (some only expose charge_*/
-                             # capacity) — aggregate() falls back when this
-                             # happens on ANY pack
+    percent: int  # 0-100, always present
+    status: str  # the text of the kernel, for example "Charging" or "Full"
+    energy_now: int | None  # µWh, None if the battery does not report it
     energy_full: int | None
 
 
 def _read_int(path: str) -> int | None:
-    """None if the file doesn't exist at all (this pack's driver genuinely
-    doesn't expose this attribute) — distinct from a real read failure
-    (permission, I/O error), which raises and propagates rather than
-    silently returning a fallback (see module docstring).
+    """Read a number from a file, or None if the file does not exist. Other
+    errors are raised.
     """
     if not os.path.exists(path):
         return None
@@ -97,16 +66,8 @@ def _read_str(path: str, default: str) -> str:
 
 
 def get_packs(base_path: str = POWER_SUPPLY_PATH) -> list[BatteryPack]:
-    """Every BAT* the kernel exposes under base_path, sorted by name for a
-    stable order. An empty list is a normal answer (desktop, no battery),
-    not an error — the caller (bars module) just draws no BAT bar, same
-    "degraded, not broken" tolerance the Provider contract's optional
-    methods get.
-
-    base_path is a parameter (not a hardcoded read of POWER_SUPPLY_PATH)
-    so tests can point this at a fake tree instead of monkeypatching os
-    internals — mirrors how providers/sway.py's own tests inject a fake
-    connection rather than patching subprocess globally.
+    """All batteries, sorted by name. The list is empty if there are none.
+    Tests can give a different base_path.
     """
     if not os.path.isdir(base_path):
         return []
@@ -116,7 +77,7 @@ def get_packs(base_path: str = POWER_SUPPLY_PATH) -> list[BatteryPack]:
         base = os.path.join(base_path, name)
         capacity = _read_int(os.path.join(base, "capacity"))
         if capacity is None:
-            continue  # this BAT* entry doesn't actually expose a capacity — not a real pack
+            continue  # no capacity, so not a battery
         packs.append(BatteryPack(
             name=name,
             percent=capacity,
@@ -128,16 +89,12 @@ def get_packs(base_path: str = POWER_SUPPLY_PATH) -> list[BatteryPack]:
 
 
 def get_ac_online(base_path: str = POWER_SUPPLY_PATH) -> bool | None:
-    """True if any non-battery power source (AC mains, a USB-C PD port,
-    ...) currently reports itself online — the "is a charger physically
-    connected" signal, distinct from any BAT pack's own `status` field.
-    See CLAUDE/NOTES/design-decisions.md#battery-ac-online-separate for
-    why this needs to be separate and why every entry under base_path
-    is checked rather than a hardcoded "AC" name.
+    """True if a charger is connected, None if the computer does not report
+    chargers.
 
-    None (not False) if this machine exposes no non-battery power
-    sources at all — distinct from "checked, none are online", same
-    None-vs-[] discipline as get_packs().
+    This is separate from the status of the battery, and all devices that
+    are not batteries count. See
+    CLAUDE/NOTES/design-decisions.md#battery-ac-online-separate.
     """
     if not os.path.isdir(base_path):
         return None
@@ -155,11 +112,9 @@ def get_ac_online(base_path: str = POWER_SUPPLY_PATH) -> bool | None:
 
 
 def aggregate(packs: list[BatteryPack], ac_online: bool | None = None) -> dict | None:
-    """One combined {"percent", "status", "ac_online"} view across every
-    pack — percent energy-weighted when possible, status pack-OR'd,
-    ac_online passed through unchanged. See
+    """Make one {"percent", "status", "ac_online"} from all batteries, or None
+    if there are none. See
     CLAUDE/NOTES/design-decisions.md#battery-energy-weighted-percent.
-    None (not a dict) if `packs` is empty — "no battery", not "0%".
     """
     if not packs:
         return None
@@ -185,33 +140,18 @@ def aggregate(packs: list[BatteryPack], ac_online: bool | None = None) -> dict |
 
 
 def read_status(base_path: str = POWER_SUPPLY_PATH) -> dict | None:
-    """The one-call combined reading — aggregate(get_packs(),
-    get_ac_online()) — pulled out as its own function since it's now
-    used as both a plain StatusWorker poll target (the PYUDEV_AVAILABLE
-    fallback) and a PushWorker refresh target (app_setup.py wires
-    whichever applies), rather than duplicating the same lambda twice.
+    """Read all batteries and the charger. The StatusWorker and the PushWorker
+    both use this.
     """
     return aggregate(get_packs(base_path), get_ac_online(base_path))
 
 
 def watch(stop_event, poll_timeout: float = 1.0, fallback_seconds: float = 2.0):
-    """Generator: blocks on pyudev's netlink monitor for `power_supply`
-    subsystem uevents (AC/BAT* change events), yielding once per
-    detected event — draining any already-queued burst first, since a
-    single physical plug/unplug commonly fires several devices' worth
-    of events within milliseconds (AC, BAT0, BAT1, a USB-C PD source,
-    ... all at once — confirmed live via `udevadm monitor
-    --subsystem-match=power_supply`, see CLAUDE/NOTES/
-    design-decisions.md#battery-push-pyudev) — or every fallback_seconds
-    regardless, same "never silently stale" ceiling the earlier sysfs
-    attempt had. The caller still re-runs read_status() itself for the
-    fresh value either way; this only signals "something changed."
+    """Yield when the power supply changes, and also each fallback_seconds.
 
-    Raises ImportError immediately if pyudev isn't actually installed
-    (PYUDEV_AVAILABLE is False) rather than silently doing nothing —
-    app_setup.py checks that flag BEFORE ever wiring this in as a
-    PushDomain, so reaching here with pyudev missing would be a real
-    wiring bug, not a runtime condition to degrade from quietly.
+    A charger causes many events at the same time, but this yields only one
+    time for all of them. The caller then reads the values. If pyudev is not
+    installed, raise an ImportError.
     """
     if not PYUDEV_AVAILABLE:
         raise ImportError("pyudev is not installed — battery.watch() requires it")
@@ -229,9 +169,7 @@ def watch(stop_event, poll_timeout: float = 1.0, fallback_seconds: float = 2.0):
             break
         now = time.monotonic()
         if device is not None:
-            # Drain the rest of this burst without blocking further —
-            # one refresh covers whatever just happened, no need to
-            # yield once per device in the same physical event.
+            # Read all other events of this change without a wait.
             while monitor.poll(timeout=0) is not None:
                 pass
             last_yield = now

@@ -1,34 +1,13 @@
-"""Content and pure logic for the F1 help menu — a keybinds/FAQ page,
-a resize-mode reference, and a live color editor for the 8 shared
-theme roles.
+"""The F1 help: the keys, resize mode, and the color editor.
 
-Deliberately holds everything that isn't main-loop state ownership:
-page content, the digit->page mapping, the color-input field's key
-handling/validation, AND (via HelpState) the session state itself and
-the functions that transform it — mirroring resize_mode.py's
-ResizeState/SpawnPickerState split. main.py owns one HelpState
-instance and calls into these functions instead of containing the
-logic inline; it still decides *when* to call them (which key means
-what) and owns cfg/theme_pairs, since applying a color edit touches
-main.py's own live curses state.
+This file has the text of the pages, the state (HelpState) and the functions
+that change it. main.py decides when to call them. It also applies a new
+color, because that changes the config and curses.
 
-draw_color_mockup and draw() are the two functions here that touch
-curses — same reasoning modules/ files mix pure logic with a real
-draw(): the page content (which little box demonstrates which role,
-how the colors page's two panes are laid out) is domain knowledge
-that belongs with everything else in this file, not smeared across
-main.py or a "generic" render_utils primitive that would have to know
-about tuicc's specific pages/roles anyway.
-
-Keybinds are folded into the Help page as a plain reference, not a
-standalone page or a live rebind UI — key_label() can't recover a name
-from a Ctrl+<letter> code (it falls back to "?", see keybinds.py), so
-a rebind-and-redisplay flow would show garbage for exactly the
-shortcuts most worth rebinding.
-
-The color editor accepts a named color, a "#hex" string, or "inherit"
-— not an [R, G, B] list, which isn't practical to type into a single
-line. Still fully available by hand-editing config.toml directly.
+The help shows the keys but cannot change them, because a key code cannot
+always be changed back into a name, see keybinds.py. The color editor
+accepts a name, "#hex" or "inherit". The [R, G, B] format is possible only
+in config.toml.
 """
 
 import curses
@@ -40,10 +19,7 @@ from tuicc.render_utils import draw_box_outline, draw_filled_box, draw_text_pane
 TOP_MENU = ["Help", "Resize mode", "Colors"]
 PAGE_NAMES = ["help", "resize", "colors"]
 
-# Re-exported under this file's own established name (existing tests
-# import it as help_mode.COLOR_ROLES) — theme.py's THEME_ROLES is the
-# canonical list now, since theme_presets.py needs the same 8 names
-# and shouldn't import them from a UI-page-content module.
+# The list is in theme.py. The tests use this name.
 COLOR_ROLES = THEME_ROLES
 
 
@@ -74,20 +50,15 @@ def _two_columns(rows: list[tuple[str, str]]) -> list[str]:
 
 
 def keybinds_lines(raw_keys: dict) -> list[str]:
-    """raw_keys is config.get_raw_navigation_keys() — the original
-    strings ("F1", "Ctrl+L", "Left") as written in config.toml, not
-    Config.keybinds' resolved codes (see get_raw_navigation_keys for
-    why: key_label() can't reliably reverse those).
+    """The lines for the keys. raw_keys is the result of
+    config.get_raw_navigation_keys().
     """
     return _two_columns(list(raw_keys.items()))
 
 
 def shortcuts_lines(raw_power_menu_actions: list[dict]) -> list[str]:
-    """raw_power_menu_actions is config.get_raw_power_menu_actions() —
-    a Ctrl+<letter> shortcut works from anywhere in the running app,
-    not just [navigation.keys], so it deserves its own line in the
-    same reference rather than being left out because it's a
-    different mechanism under the hood.
+    """The lines for the global shortcuts. raw_power_menu_actions is the result
+    of config.get_raw_power_menu_actions().
     """
     return _two_columns([
         (action["shortcut"], action["label"])
@@ -181,20 +152,12 @@ def color_role_lines(
     error: str | None = None,
     message: str | None = None,
 ) -> list[str]:
-    """The whole Colors page as one role-per-row list, each row showing
-    its current value — editing happens inline, on this same list (the
-    selected row's value swaps for the live-typed text, everything
-    else stays put), not a separate page you navigate away to.
+    """The lines of the colors page: one row for each role with its value.
 
-    message (main.py's own feedback after F4/F5 — "Applied Dracula",
-    "Saved as new preset 3") is deliberately NOT time-based like
-    resize_message elsewhere in this codebase: that toast is drawn by
-    the normal bottom-of-loop status line, which never runs while this
-    panel owns the whole screen (help_state.active). Persisting here
-    until the next F4/F5 press (or Escape resets it, see enter()) keeps
-    it visible for exactly as long as you're still looking at this
-    page — the same "linger until something else happens" precedent
-    color_error already sets on this same page.
+    The user types the new value in the same row. `message` ("Applied
+    Dracula") stays until the next F4 or F5 or until the page closes. It
+    does not disappear after some time, because the status line is not
+    visible here.
     """
     lines = []
     for i, role in enumerate(COLOR_ROLES):
@@ -223,12 +186,8 @@ def color_role_lines(
 
 
 def format_color_value(value) -> str:
-    """A raw [theme] value (from config.get_raw_theme_values()[role]) as
-    text — an [R, G, B] list becomes a hex string (the field itself
-    only accepts named/hex/inherit input, so showing the list literally
-    would prefill something you couldn't just re-submit unedited);
-    anything else is already a plain string, used as-is. None (role
-    missing from config.toml) formats to empty.
+    """Change a [theme] value into text. [R, G, B] becomes a hex color, because
+    the editor accepts only that. None becomes "".
     """
     if value is None:
         return ""
@@ -239,9 +198,7 @@ def format_color_value(value) -> str:
 
 
 def parse_color_input(text: str) -> tuple[int | None, str | None]:
-    """(curses_color, None) on success, or (None, error message) — a
-    bad value is something to show the user, never a crash.
-    """
+    """Return (curses_color, None), or (None, error message)."""
     text = text.strip()
     if not text:
         return None, "Type a color name, #hex, or 'inherit', then Enter."
@@ -252,11 +209,8 @@ def parse_color_input(text: str) -> tuple[int | None, str | None]:
 
 
 def handle_color_input_key(key: int, text: str) -> tuple[str, bool]:
-    """Same shape as launcher.py's handle_typing_key, scoped to this
-    one field — Enter is deliberately NOT handled here (same reasoning
-    as handle_typing_key: applying the value needs cfg/theme state
-    this function doesn't have), so the caller checks for confirm
-    before falling back to this for everything else.
+    """Process one key of the color field. Enter does not come here, because
+    main.py applies the color.
     """
     if key == 27:  # Escape
         return "", False
@@ -268,13 +222,10 @@ def handle_color_input_key(key: int, text: str) -> tuple[str, bool]:
 
 
 def draw_color_mockup(stdscr, box, theme_pairs):
-    """A small static mockup of tuicc's own UI — inactive + active
-    module boxes with sample text/selected/warning/urgent lines, an
-    accent floating-window rectangle, and a background strip — so
-    editing a role is visible in context immediately, not just as an
-    abstract name change. Every piece has its own try/except: a narrow
-    terminal clipping one element must not blank out everything drawn
-    before it.
+    """Draw a small example of tuicc with the current colors.
+
+    Each part catches its own errors, so that the other parts show in a
+    narrow terminal.
     """
     x, y, w, h = box
 
@@ -288,10 +239,8 @@ def draw_color_mockup(stdscr, box, theme_pairs):
         put(y, x, "(too narrow for a preview)"[:max(w, 0)], theme_pairs.get("text", 0))
         return
 
-    # Bottom row reserved for the "background" strip (it has no shape
-    # of its own — a fill, not an outline/text color, so it needs a
-    # row that isn't also a box's own border) — the two module boxes
-    # get the rest, when there's enough height to spare one.
+    # The last row shows the background color. The two example boxes use the
+    # other rows.
     has_bg_row = h >= 7
     boxes_h = h - 1 if has_bg_row else h
 
@@ -379,11 +328,7 @@ def start_color_edit(state: HelpState, raw_theme_values: dict) -> None:
 
 
 def type_color_key(state: HelpState, key: int) -> bool:
-    """Returns still_claiming (== still_editing) — see
-    launcher.py's handle_typing_key docstring for why main.py's
-    dispatch reads this directly now instead of re-checking
-    state.color_editing afterward.
-    """
+    """Process one key. Return False when editing ends."""
     state.color_input, still_editing = handle_color_input_key(key, state.color_input)
     state.color_editing = still_editing
     if not still_editing:
@@ -393,12 +338,11 @@ def type_color_key(state: HelpState, key: int) -> bool:
 
 
 def apply_color_edit(state: HelpState) -> tuple[str, int, str] | None:
-    """On success, (role, curses_color, typed_value) — the caller
-    (main.py) applies curses_color to cfg.theme/reassign_theme_pairs
-    and persists typed_value via config.set_theme_color, since those
-    touch cfg/live curses state that belongs to main.py, not this
-    module. None on failure — state.color_error is set for display,
-    editing stays active so the user can just fix it and retry.
+    """Return (role, curses_color, typed_value), or None if the value is not
+    correct.
+
+    main.py applies and saves the color. If the value is not correct,
+    color_error is set and the field stays open.
     """
     color, error = parse_color_input(state.color_input)
     if error is not None:
@@ -414,10 +358,7 @@ def apply_color_edit(state: HelpState) -> tuple[str, int, str] | None:
 
 def draw(stdscr, term_width, term_height, theme_pairs, state: HelpState,
          raw_keys: dict, raw_power_menu_actions: list, raw_theme_values: dict) -> None:
-    """The whole help-menu panel for the current frame — main.py calls
-    this instead of draw_all() while state.active is true, same "one
-    call, no layout logic at the call site" shape as draw_color_mockup.
-    """
+    """Draw the help page. main.py calls this in place of draw_all()."""
     panel_margin = 4
     panel_box = (
         panel_margin, panel_margin,

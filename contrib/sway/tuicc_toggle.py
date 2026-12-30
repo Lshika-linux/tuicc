@@ -1,67 +1,35 @@
 #!/usr/bin/env python3
-"""Single-keybind summon/dismiss/focus toggle for tuicc on sway.
+"""One key for tuicc on sway: start it, show it or hide it.
 
-Bind ONE key to this script instead of tuicc's plain launch command
-(see README's "Summoning tuicc" section) and it picks the right action
-based on tuicc's current state:
+  - tuicc does not run            -> start it
+  - tuicc has the focus           -> hide it (move it to the scratchpad)
+  - tuicc runs, without the focus -> show it, or go to it
 
-  - not running at all          -> launch it
-  - running and currently focused -> dismiss it (move to scratchpad)
-  - running but not focused        -> bring it to focus (un-hiding it
-                                       from the scratchpad if that's
-                                       where it's currently parked, or
-                                       just switching to it otherwise)
+`scratchpad show` hides a window that is already visible. Thus the script
+first finds out which workspace the window is on. The scratchpad is the
+workspace "__i3_scratch".
 
-The "not focused" case needs to know WHICH of those two situations
-it's in — sway's own `scratchpad show` command toggles based on
-"is this window currently shown", not "is it focused", so blindly
-calling it on a window that's already visible-but-unfocused would
-hide it again instead of focusing it. Checking which workspace
-currently contains the window (sway's scratchpad lives under the
-pseudo-workspace "__i3_scratch") disambiguates the two cases.
-
-tuicc doesn't require any particular terminal — LAUNCH_CMD below just
-needs to run one that can set a stable app_id/WM_CLASS on launch (most
-can). Native-Wayland terminals (kitty, alacritty, foot, wezterm...)
-report as `app_id`; an XWayland one (xterm, urxvt...) reports as
-`class` instead — sway's `for_window [app_id=...]` criteria won't
-match the latter at all, `[class=...]` won't match the former, and a
-`for_window` block can't OR the two together. So this script (and the
-matching for_window setup below) always checks/targets BOTH — one of
-each pair matches, the other is a harmless no-op, and neither this
-script nor your WM config needs to know or care which kind of client
-you picked.
+You can use any terminal that can set an app_id or a class. Terminals for
+Wayland (kitty, alacritty, foot, wezterm) have an app_id. Terminals for X11
+(xterm, urxvt) have a class. The script and the rules below use both. One of
+the two matches, and the other does nothing.
 
 Setup:
-  1. Edit APP_ID/TUICC_MAIN/LAUNCH_CMD below to match your own setup
-     (install.sh does this for you, filling in LAUNCH_CMD for
-     whichever terminal you choose).
+  1. Set APP_ID, TUICC_MAIN and LAUNCH_CMD below. install.sh does this
+     for you.
   2. Make this file executable: chmod +x tuicc_toggle.py
-  3. Bind a key to it, e.g. (sway config):
+  3. Add this to the sway config, in place of the line that starts tuicc:
        for_window [app_id="tuicc_scratch"] floating enable
        for_window [class="tuicc_scratch"] floating enable
        bindsym $mod+Tab exec ~/scripts_sway/tuicc_toggle.py
-     replacing whatever direct `exec kitty --app-id ... -e ...` line
-     README's "Summoning tuicc" section has you start with. Don't also
-     keep a static `for_window ... move scratchpad` rule alongside
-     this script — that rule hides tuicc the instant it maps, before
-     this script's first launch ever gets to show it. `floating
-     enable` alone is enough; this script does the scratchpad
-     move/show itself.
 
-Fullscreen is config-driven, not hardcoded here: this script reads
-`[wm] fullscreen_only` from tuicc's own ~/.config/tuicc/config.toml
-(install.sh sets this for you, matching whatever you answer its own
-fullscreen prompt) and, if true, chains `, fullscreen enable` onto the
-"scratchpad show"/"focus" actions below (never onto "move scratchpad"
-— you're hiding it there, not showing it). Why re-assert it at all
-instead of just adding `fullscreen enable` to the for_window rule and
-leaving it there: see CLAUDE/NOTES/wm-quirks.md#fullscreen-drop-on-map
-for why sway drops a fullscreen container back to floating on almost
-every summon otherwise, and why that also breaks the launcher's
-keyboard-focus reliability, not just its looks. If `fullscreen_only` is
-false (the default) or config.toml can't be read, this script just
-does plain floating show/focus.
+Do not keep a `for_window ... move scratchpad` rule. It hides tuicc
+immediately after the start.
+
+If `fullscreen_only` in ~/.config/tuicc/config.toml is true, the script
+turns fullscreen on each time it shows tuicc. This is necessary, because
+sway turns it off when a different window opens. See
+CLAUDE/NOTES/wm-quirks.md#fullscreen-drop-on-map.
 """
 import json
 import subprocess
@@ -75,9 +43,8 @@ CONFIG_PATH = Path.home() / ".config" / "tuicc" / "config.toml"
 
 
 def _fullscreen_only() -> bool:
-    """Same default (False) and same "no config file yet = defaults"
-    behavior as tuicc's own config.py — this script deliberately
-    doesn't create or require config.toml to exist.
+    """The value of `fullscreen_only` in config.toml. If there is no file, it
+    is False, the same as in config.py.
     """
     try:
         with open(CONFIG_PATH, "rb") as f:
@@ -101,10 +68,8 @@ def find_tuicc(node, workspace_name=None):
 
 
 def _run_for_both_criteria(action: str) -> None:
-    # Exactly one of these ever matches a real window (see the module
-    # docstring) — the other selects nothing and is a no-op, not an
-    # error, so running both unconditionally is safe and simpler than
-    # figuring out in advance which one applies.
+    # Only one of the two matches the window. The other does nothing and is
+    # not an error.
     subprocess.run(["swaymsg", f'[app_id="{APP_ID}"] {action}'])
     subprocess.run(["swaymsg", f'[class="{APP_ID}"] {action}'])
 

@@ -1,16 +1,10 @@
-"""Bars module: vertical VOL/BRI/BAT gauges, at most 3 (BAT omitted on a
-battery-less machine — see _collect_bars). Display-only for now —
-nav_items() returns [] on purpose, see its own docstring.
+"""Module "Bars": vertical bars for volume (VOL), brightness (BRI) and battery
+(BAT).
 
-See CLAUDE/NOTES/design-decisions.md#bars-separate-from-control for why
-this is its own module rather than sliders in control.py, and
-#bars-fill-quantization for why the fill and the readout text are two
-independently-computed numbers.
-
----
-IMPORTANT: Each module owns both how it draws itself and where its own
-focusable items are — the core never guesses a module's internal
-layout.
+BAT is not shown if there is no battery. The bars only show values, the user
+cannot change them here. See
+CLAUDE/NOTES/design-decisions.md#bars-separate-from-control and
+#bars-fill-quantization.
 """
 
 import curses
@@ -19,64 +13,42 @@ from dataclasses import dataclass
 from tuicc.navigation import NavItem
 from tuicc.render_utils import draw_box_outline, draw_centered_lines, eighth_block_level
 
-BAR_W = 3  # glyph columns per bar — matches the 3-char label/readout convention below
+BAR_W = 3  # columns for each bar, the same as for its label and value
 BAR_GAP = 1  # blank column between two bars
 
-# The bar's own fill snaps to the nearest multiple of this (see
-# _quantize_percent()) — see CLAUDE/NOTES/design-decisions.md
-# #bars-fill-quantization for why, and why 5 matches the future VOL/BRI
-# adjustment step.
+# The filled part of a bar changes in steps of 5 %, see _quantize_percent().
 BAR_FILL_STEP = 5
 
-# Index 0 (0% filled) is unused in practice — draw() skips addstr for
-# level 0 entirely (see #bars-fill-quantization). Kept as a real index
-# so _BAR_BLOCKS[level] stays a direct 1:1 lookup matching
-# eighth_block_level's own 0..8 range, same convention media.py's
-# _CAVA_BLOCKS uses.
+# The index is the result of eighth_block_level(), 0..8. draw() does not
+# draw level 0.
 _BAR_BLOCKS = " ▁▂▃▄▅▆▇█"
 
-# Minimum inner content rows (box height - 2 for top/bottom border) for
-# an actual vertical bar to fit: one row for the readout, at least one
-# row of bar, one row for the label. Below this, draw() falls back to
-# one compact text line instead of half-drawing a broken layout — same
-# "compact fallback for short terminals" idea swcc's own
-# draw_workspace_boxes used.
+# The minimum number of rows for bars: the value, one row of the bar, and
+# the label. If the box is lower, draw() shows one line of text.
 _MIN_CONTENT_ROWS_FOR_BARS = 3
 
 
 @dataclass
 class BarSpec:
-    label: str  # "VOL"/"BRI"/"BAT" — exactly 3 chars, lines up under the bar
-    percent: int | None  # 0-100 to fill, or None when there's nothing
-                          # meaningful to show (poll error, or "no sinks"/
-                          # "not polled yet") — the bar then renders as an
-                          # empty track, never a guessed fill
-    readout: str  # exactly what's shown above the bar — see _readout()
-    dim: bool  # whole bar (fill + readout) rendered muted — VOL-when-
-               # muted only, for now: the fill stays at its real level
-               # (so you can see what it'll return to on unmute), just dimmed
-    urgent: bool  # readout rendered in the theme's urgent color — a REAL
-                  # poll error, not just "nothing to show yet"
-    charging: bool = False  # BAT only — fill glows the theme's "accent"
-                             # color, not just the readout text. See
-                             # CLAUDE/NOTES/design-decisions.md
-                             # #bars-battery-states.
-    plugged: bool = False  # BAT only, mutually exclusive with charging.
-                            # See CLAUDE/NOTES/design-decisions.md
-                            # #bars-battery-states — _bat_spec sets
-                            # `label` to "AC" instead of "BAT" for this
-                            # case, the only visible difference.
+    label: str  # "VOL", "BRI" or "BAT", always 3 characters
+    percent: int | None  # 0-100, or None: the bar is empty
+    readout: str  # the text above the bar, see _readout()
+    dim: bool  # the full bar is dim, for a muted volume
+    urgent: bool  # the text above the bar is urgent, after a poll error
+    charging: bool = False  # BAT only: the bar has the accent color
+    plugged: bool = False  # BAT only: a charger is connected but does not charge
 
 
 def _readout(percent: int | None, special: str | None = None) -> str:
-    """Exactly BAR_W (3) characters, so it lines up with the bar/label
-    below it — same convention swcc's own _readout used: "100%"/"0%"
-    don't fit in three columns, so the two edges get their own codes.
+    """The text above the bar, always 3 characters.
 
-        special   -> whatever the caller passed verbatim ("MUT"/"CHG"/"---")
-        percent None -> "---" (nothing to show)
-        percent >= 100 -> "MAX"   percent <= 0 -> "MIN"
-        anything else -> "NN%"
+    "100%" and "0%" do not fit, so they have their own names.
+
+        special         -> the text of the caller ("MUT"/"CHG"/"---")
+        percent None    -> "---"
+        percent >= 100  -> "MAX"
+        percent <= 0    -> "MIN"
+        other values    -> "NN%"
     """
     if special is not None:
         return special
@@ -91,10 +63,8 @@ def _readout(percent: int | None, special: str | None = None) -> str:
 
 
 def _vol_spec(sinks: list | None, error: str | None) -> BarSpec:
-    """sinks is ctx.status.get("audio") — a list of AudioSink, or None on
-    a poll error. An empty list (audio backend genuinely reports no
-    sinks) is NOT an error — same None-vs-[] discipline the rest of this
-    codebase uses — so it renders as a plain unavailable dash, not urgent.
+    """The volume bar. `sinks` is a list of AudioSink, or None after a poll
+    error. An empty list is not an error, so the text is then not urgent.
     """
     if sinks is None:
         return BarSpec("VOL", None, _readout(None), dim=False, urgent=error is not None)
@@ -113,12 +83,10 @@ def _bri_spec(percent: int | None, error: str | None) -> BarSpec:
 
 
 def _bat_spec(data: dict | None, error: str | None) -> BarSpec | None:
-    """data is ctx.status.get("battery"), or None either for "no
-    battery hardware" (error also None, a normal answer) or "a battery
-    IS there but the last poll failed" (error set). Only the second
-    case renders a bar — draw() omits BAT entirely rather than showing
-    a permanently-broken dash on hardware that will never have one.
-    Three mutually exclusive states, in priority order — see
+    """The battery bar.
+
+    `data` is None if there is no battery, or if the last poll failed.
+    draw() leaves out the bar in the first case. For the three states, see
     CLAUDE/NOTES/design-decisions.md#bars-battery-states.
     """
     if data is None:
@@ -153,10 +121,8 @@ def _collect_bars(ctx) -> list[BarSpec]:
 
 
 def _quantize_percent(percent: int, step: int = BAR_FILL_STEP) -> int:
-    """Rounds percent to the nearest multiple of step (clamped to
-    0-100) — used for the BAR's own visual fill only, NEVER the readout
-    text (see this module's own docstring for why). step<=0 just clamps,
-    no rounding — defensive only, every real caller passes BAR_FILL_STEP.
+    """Round to the nearest multiple of `step`, 0-100. This is only for the
+    filled part of the bar. The text shows the exact value.
     """
     percent = max(0, min(100, percent))
     if step <= 0:
@@ -217,9 +183,7 @@ def draw(stdscr, box, ctx, module_name):
             readout_color = theme.get("accent", 0) | curses.A_BOLD
             fill_color = theme.get("accent", 0) | curses.A_BOLD
         else:
-            # Also covers "plugged" (spec.plugged) — same plain styling
-            # as any ordinary reading; "plugged" shows up through the
-            # LABEL ("AC" instead of "BAT", see _bat_spec), not color.
+            # This includes "plugged". Only its label is different.
             readout_color = theme.get("accent", 0) | curses.A_BOLD
             fill_color = theme.get("text", 0) | curses.A_BOLD
 
@@ -229,15 +193,14 @@ def draw(stdscr, box, ctx, module_name):
             pass
 
         raw_value = spec.percent if spec.percent is not None else 0
-        value = _quantize_percent(raw_value)  # bar's own fill only — spec.readout above stays exact
+        value = _quantize_percent(raw_value)  # only for the bar, the text is exact
         for row_offset in range(bar_rows):
             row = bar_bottom - row_offset  # row_offset=0 is the BOTTOMMOST row (0% start)
-            row_idx = bar_rows - 1 - row_offset  # eighth_block_level's own row_idx: 0=top
+            row_idx = bar_rows - 1 - row_offset  # 0 is the top row
 
             level = eighth_block_level(value, 100, row_idx, bar_rows)
             if level == 0:
-                continue  # nothing drawn at all — blends straight into the terminal background,
-                          # same as a partial glyph's own unpainted remainder below (never drawn either)
+                continue  # draw nothing, so that the background of the terminal shows
             glyph = _BAR_BLOCKS[level]
 
             try:
@@ -252,10 +215,5 @@ def draw(stdscr, box, ctx, module_name):
 
 
 def nav_items(box, ctx, module_name) -> list[NavItem]:
-    """Empty on purpose — this first pass is display-only, see this
-    module's own docstring. Grab/adjust interaction (a real NavItem per
-    bar, TARGET_KIND + a mode_stack tier of its own — see main.py's
-    MODE_HANDLERS registry, CLAUDE/NOTES/design-decisions.md
-    #mode-stack-phase-1) is a follow-up pass.
-    """
+    """Empty, because the user cannot change the bars yet."""
     return []

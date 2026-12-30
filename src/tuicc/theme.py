@@ -1,27 +1,18 @@
-"""Theme: resolves config color values into curses color numbers.
+"""Changes the color values of the config into curses color numbers.
 
-    [theme] section in config.toml (per-role values)  ──┐
-                                                        ├─> Config.theme
-    NAMED_COLORS / hex / RGB, all via resolve_color() ──┘   (role -> curses color number)
+A value can be:
+- a name: "cyan"
+- a hex color: "#7dd3fc"
+- a list: [R, G, B]
+- "inherit": the color of the terminal (-1)
 
-Accepts three formats per role: a named color ("cyan"), a hex string
-("#7dd3fc", approximated to the nearest of curses's 256-color
-palette), an [R, G, B] list (same approximation), or the literal
-string "inherit" (curses's default terminal color, -1).
-
-This file only resolves color values into numbers curses understands
-(0-255, or -1 for inherit) — it stays pure and curses-free, testable
-without a running screen. Turning those numbers into actual drawable
-curses.init_pair() pairs happens in theme_setup.py, run once at
-startup.
+A hex color and a list become the nearest of the 256 colors. This file does
+not use curses, so that tests can call it. theme_setup.py makes the curses
+pairs.
 """
 
 
-# The 8 roles every theme (config.toml's own, or a theme_presets.py
-# scheme) has to define — canonical home for this list. help_mode.py
-# re-exports it as COLOR_ROLES (its own established name, existing
-# tests import it that way) rather than duplicating it; theme_presets.py
-# imports it directly under this name.
+# The roles of a theme. help_mode.py and theme_presets.py use this list.
 THEME_ROLES = [
     "background", "border", "border_selected", "text",
     "accent", "selected", "warning", "urgent",

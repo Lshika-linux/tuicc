@@ -1,11 +1,7 @@
-"""wpctl backend — WirePlumber's CLI, the primary audio backend
-(PipeWire/WirePlumber is what every current sway/i3 desktop actually
-runs). Parses `wpctl status`'s "Sinks:" section rather than talking to
-PipeWire's own D-Bus-adjacent protocol directly — there's no stable
-D-Bus interface for it the way iwd/BlueZ have (PipeWire uses its own
-native IPC protocol, not D-Bus), so a CLI text pattern (same category
-as bluez.py's bluetoothctl parsing) is the pragmatic choice here, not
-an inconsistency with iwd.py's D-Bus approach.
+"""wpctl backend, the default audio backend. wpctl belongs to WirePlumber.
+
+It reads the text of `wpctl status`, because PipeWire has no D-Bus
+interface.
 """
 
 import re
@@ -14,21 +10,16 @@ from tuicc.audio.base import AudioBackend
 from tuicc.audio.model import AudioSink
 from tuicc.command_output import command_output
 
-# Matches a sink row anywhere in the line, on purpose — wpctl's own
-# box-drawing/indentation prefix (`│`, ` ├─`, spacing) isn't parsed
-# structurally, only used by parse_status_sinks below as a "still
-# inside the Sinks section" boundary. Each row looks like:
+# One output. The characters before it (│, ├─, spaces) are not examined. The
+# "*" is only on the default output:
 #   *   64. Built-in Audio Analog Stereo        [vol: 0.50 MUTED]
-# the leading `*` (present only on the default sink) is optional.
 _SINK_ROW_RE = re.compile(r"(\*)?\s*(\d+)\.\s+(.+?)\s+\[vol:\s*([\d.]+)(\s+MUTED)?\]")
 
 
 def parse_status_sinks(text: str) -> list[AudioSink]:
-    """The "Sinks:" section of `wpctl status` output -> a list of
-    AudioSink. Stops at the next section header ("Sources:"/
-    "Filters:"/"Streams:"/"Devices:" — wpctl prints several sections,
-    Sinks is only one of them) so a system with sources or other
-    devices listed doesn't get their rows misparsed as sinks too.
+    """Make a list of AudioSink from the section "Sinks:" of `wpctl status`. It
+    ends at the next header, because the rows of other sections look the
+    same.
     """
     sinks = []
     in_sinks = False
@@ -56,11 +47,8 @@ def parse_status_sinks(text: str) -> list[AudioSink]:
 
 class WpctlBackend(AudioBackend):
     def get_sinks(self) -> list[AudioSink]:
-        """No internal try/except here — same reasoning as
-        connectivity/iwd.py and bluez.py's own R3 follow-up fix: a
-        failure (wpctl missing, wireplumber not running) needs to
-        propagate so status_worker.StatusWorker's poll wrapper can
-        record it as a real last_error, not vanish into a silent [].
+        """All outputs. Errors are not caught here, the StatusWorker shows
+        them.
         """
         return parse_status_sinks(command_output("wpctl", "status"))
 

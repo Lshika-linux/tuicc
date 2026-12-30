@@ -1,14 +1,7 @@
-"""Registry mapping backend names (from config) to backend classes —
-one registry per contract, kept in one file since neither knows about
-the other.
+"""The WiFi and Bluetooth backends by their names in the config.
 
-WIFI_AGENTS is a fourth registry alongside the three backend ones —
-NOT a backend contract, but the same "one dict, one build_*() lookup"
-shape, for the same reason: a wifi *agent* is 1:1 with a wifi
-*backend* of the same protocol, mutually exclusive by config, exactly
-like WifiBackend itself. See base.py's WifiAgent docstring for why
-this doesn't extend to bluetooth (BluezAgent has no second
-implementation to register alongside).
+WIFI_AGENTS has the agent for each WiFi backend. Bluetooth has only one
+agent, so it is not here.
 """
 
 from tuicc.connectivity.base import WifiBackend, WifiAgent, BluetoothBackend

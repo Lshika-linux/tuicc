@@ -1,18 +1,11 @@
-"""iwd_agent.py — the D-Bus "Agent" tuicc registers with iwd so that
-Network.Connect() on an unknown/credential-needing network can prompt
-the user interactively (RequestPassphrase) instead of failing. See
-agent_mailbox.py's own module docstring for the cross-thread handoff
-design and why the dispatch loop never blocks waiting for an answer.
-iwd.py's CONNECT_TIMEOUT_SECONDS is the other half of the same
-round-trip this file drives.
+"""The agent for iwd: receives the question for a WiFi password.
 
-Why this can't be a StatusWorker Domain, and why it needs
-jeepney.io.threading (not io.blocking, which the rest of connectivity/
-uses): see VISION.md's R4 section — a Domain.poll() call can't listen
-indefinitely without stalling every other domain on StatusWorker's one
-shared thread, and RegisterAgent needs a connection that stays open
-for as long as the daemon should be able to call back into it, which
-io.blocking's per-call open/close pattern doesn't provide.
+connect() in iwd.py calls Connect(), and iwd then calls RequestPassphrase of
+this agent. The user answers in the main thread, see agent_mailbox.py.
+
+An agent is not a domain, because it must wait for calls all the time. Its
+connection must stay open, so it uses jeepney.io.threading and not
+io.blocking.
 """
 
 from dataclasses import dataclass
@@ -36,23 +29,21 @@ UNKNOWN_METHOD_ERROR = "org.freedesktop.DBus.Error.UnknownMethod"
 class PassphraseRequest:
     ssid: str
     network_path: str
-    _msg: object  # the raw jeepney Message this request answers — internal, agent-only
+    _msg: object  # the D-Bus message that gets the answer
 
 
 def build_reply_for(member, request, answer):
-    """Pure logic: given the incoming method's name and (for
-    RequestPassphrase specifically) the user's typed answer, decide
-    what to send back. Returns ("return", signature, body) for a
-    normal reply, or ("error", error_name, body) for a D-Bus error
-    reply. Kept separate from the live dispatch loop's socket/thread
-    glue so it's fixture-testable with no D-Bus connection — same
-    split iwd.py's own find_station_path_in_objects gets.
+    """The answer for a D-Bus call: ("return", signature, body) or ("error",
+    name, body).
+
+    `answer` is the text of the user, for RequestPassphrase only. This
+    function does not use D-Bus, so that tests can call it.
     """
     if member == "RequestPassphrase":
         return "return", "s", (answer,)
     if member in ("RequestPrivateKeyPassphrase", "RequestUserNameAndPassword", "RequestUserPassword"):
-        # Rare EAP/enterprise cases, out of MVP scope (VISION.md's R4
-        # section) — a real, honest D-Bus error, not silence.
+        # Networks with a user name and password (EAP) are not supported.
+        # Reply with an error.
         return "error", CANCELED_ERROR, ()
     return "error", UNKNOWN_METHOD_ERROR, ()
 
@@ -74,11 +65,8 @@ class IwdAgent(DBusAgentBase, WifiAgent):
         )
 
     def reply_passphrase(self, passphrase: str) -> None:
-        """Called from the render thread once the UI has a typed
-        passphrase. Builds and sends the real D-Bus reply directly —
-        safe from this thread (DBusRouter.send() is lock-protected,
-        see agent_mailbox.py's module docstring for why nothing needs
-        to block waiting for this call).
+        """Send the password to iwd. The main thread calls this, which is safe
+        because DBusRouter.send() has a lock.
         """
         request = self.mailbox.pop_request()
         if request is None:
@@ -87,12 +75,7 @@ class IwdAgent(DBusAgentBase, WifiAgent):
         self._send_reply(request._msg, kind, sig, body)
 
     def cancel_current(self) -> None:
-        """User pressed Escape — replies with a real Canceled error.
-        Distinct from the daemon-initiated Cancel/Release path in
-        _handle_message below, which sends no reply at all (the
-        daemon already gave up waiting for one by the time it sends
-        that).
-        """
+        """Tell iwd that the user canceled the question (Esc)."""
         request = self.mailbox.pop_request()
         if request is None:
             return
@@ -103,11 +86,9 @@ class IwdAgent(DBusAgentBase, WifiAgent):
         no_reply = bool(msg.header.flags & MessageFlag.no_reply_expected)
 
         if member in ("Cancel", "Release"):
-            # The daemon itself is giving up on whatever's currently
-            # pending (network went away, iwd's own timeout fired,
-            # ...) — clear it without replying to the original
-            # RequestPassphrase; nothing is waiting for that reply
-            # anymore.
+            # iwd canceled its question, for example because the network is
+            # gone. Remove the question. iwd does not wait for an answer to
+            # it.
             self.mailbox.pop_request()
             return
 
@@ -117,8 +98,7 @@ class IwdAgent(DBusAgentBase, WifiAgent):
             self.mailbox.publish(PassphraseRequest(ssid=ssid, network_path=network_path, _msg=msg))
             return
 
-        # Rare/unimplemented method — reply with a real error rather
-        # than silence, per VISION.md's R3 discipline.
+        # An unknown method. Reply with an error, so that iwd does not wait.
         kind, name, body = build_reply_for(member, None, None)
         if not no_reply:
             self._send_reply(msg, kind, name, body)

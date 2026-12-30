@@ -866,3 +866,33 @@ This one check covers all three real cases: a dead tuicc's leftover mark (P no l
 
 **Needs actions off the polling thread:** otherwise one queued while hidden would wait for the slower loop.
 
+
+## Layout engine: three passes, and why each is as narrow as it is {#layout-engine-passes}
+
+Every box is calculated from its own ratios. `layout_engine.py` makes three exceptions, in this order, each of them for both axes:
+
+1. **A fixed box (`fh`/`fw`) holds the edge of the terminal.** It has an exact number of rows because its content needs them, so it is moved back rather than cut off.
+2. **Fixed boxes on top of each other are chained** (`_chain_fixed_boxes()`), starting from the far edge. Pass 1 only knows the terminal, not a sibling that holds the same edge: Control was drawn into Power on a low terminal. If the whole stack doesn't fit, the boxes nearest the start still overlap. Nothing more can be done without making one smaller.
+3. **A flexible box gives way to a fixed one** (`_squeeze_one_axis()`), down to size 0, which `render.py` doesn't draw. It runs last, so that it sees where the fixed boxes ended up.
+
+**Why flexible boxes react only to fixed ones.** A wider rule was tried. Control and Power, both `fh` with a ratio width, overlapped in rows when the stack didn't fit, were then compared in columns too, tied, and one of them lost its whole width.
+
+**Why a tie gives 0.** A fixed neighbor that starts at the same position takes up the whole space, and only the flexible box can yield.
+
+**Why an overlap of one cell on the other axis doesn't count** (`MIN_MEANINGFUL_OVERLAP_CELLS`). Preview ended at 0.921875 and Bars began at 0.920833. The two edges are rounded separately, so they touched at some widths and overlapped by one cell at others. Each time they did, both counted as starting in the same row and both disappeared, every two or three columns while the terminal was being resized.
+
+**Why heights come before widths.** A box that has already given way in height must not take columns from its neighbor as well: that left a hole under Bars on low terminals.
+
+**`fh_auto` is "automatic until you touch it".** `render.apply_auto_fh()` recalculates the height at the start and after a change of the preset. A resize of the height in F2 turns it off, a resize of the width or a move doesn't.
+
+## Workspace names come from the text of the WM's config {#workspace-config-parsing}
+
+GitHub issue #9: tuicc showed the slots "1" to `total_workspaces`, so a workspace called "20" or "chat" never appeared until it existed.
+
+**Why parse the config.** sway and i3 only report workspaces that exist. Which ones the user plans to use is written down in one place, the `bindsym`/`for_window`/`assign` lines, and `get_config()` returns that text with every `include` already in it. There is no IPC call that lists the key bindings: the `binding` event reports one at a time, when it is pressed.
+
+**Blocks are skipped** by counting braces, not by looking for `mode`. A mode that uses the number keys for something else would look like workspace switching. A `bindsym` inside a block for another reason is missed too, which is rare.
+
+**Bindings made by a script at runtime can't be found.** They are in no text and no reply.
+
+So the result is only ever a default. `sidebar.slot_ids()` adds every workspace that exists, so one the parser missed shows up as soon as it is used.

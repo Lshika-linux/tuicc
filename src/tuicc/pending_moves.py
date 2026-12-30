@@ -1,19 +1,13 @@
-"""Matches launched apps to the windows they open and puts each window
-where it was meant to go.
+"""Finds the window of each app that was started and puts it in the correct
+place.
 
-A WM never says which launch a window belongs to: a process starts, and
-some time later (100 ms for a terminal, ten seconds for a heavy Electron
-app) a window shows up in get_state(). So every launch becomes an entry
-in PendingMovesQueue, and process() looks each frame at the windows that
-weren't there when it happened, decides whose each one is (_entry_for())
-and places it. See CLAUDE/NOTES/design-decisions.md
-#matching-windows-to-launches for what real apps do and why the rules
-are what they are.
+A WM does not tell which app a window belongs to. An app can need from 0.1
+to 10 seconds to open one. Thus each start becomes an entry in the
+PendingMovesQueue. In each frame, process() looks at the new windows, finds
+their entries (_entry_for()) and places them. For the rules, see
+CLAUDE/NOTES/design-decisions.md#matching-windows-to-launches.
 
-Same "pure function over an explicit value" style as resize_mode.py/
-help_mode.py/launcher.py's LauncherState: a dataclass is just the state,
-every function here takes one and mutates it, main.py still owns *when*
-to call them.
+The functions change the queue, and main.py decides when to call them.
 """
 
 import os
@@ -29,10 +23,9 @@ from tuicc.wm_config_parser import bare_workspace_id, resolve_workspace_target
 
 SPAWN_LOG_DIR = Path.home() / ".config" / "tuicc" / "logs"
 
-# How long a launch may take to open its first window. As long as
-# something it started is still running, it may just be slow (a cold
-# start, an updater). Once all of that has exited, only an app that was
-# already running, or one started through another service, can open it.
+# The maximum time for the first window. If a process of the app still runs,
+# it can be slow (first start, an update). If all have ended, only an app
+# that already ran, or a service, can open the window.
 LAUNCH_TIMEOUT_SECONDS = 60.0
 AFTER_EXIT_SECONDS = 20.0
 # How long after its process exited a launch counts as "that app was
@@ -42,8 +35,8 @@ ALREADY_OPEN_SECONDS = 3.0
 # How long a window gets to show where it comes from before its name
 # alone decides. See CLAUDE/NOTES/design-decisions.md#pid-grace-seconds.
 PID_GRACE_SECONDS = 6.0
-# How long to watch for one more window of the same launch after each
-# one: an updater's window comes first and looks just like the real one.
+# The time to wait for one more window after each window. The window of an
+# updater comes first and looks the same as the real one.
 SETTLE_SECONDS = 6.0
 # How long after a launch or a window the main loop should poll fast.
 FAST_POLL_SECONDS = 8.0
@@ -51,9 +44,9 @@ FAST_POLL_SECONDS = 8.0
 # Placement modes that start a new group, and the group's layout.
 NEW_GROUP_LAYOUTS = {"stack_new": "stacked", "tab_new": "tabbed"}
 
-# Where a floating launch goes: centered, half the workspace each way.
-# Every further one shifts down-right by a step, so they don't cover each
-# other; 6 * 0.04 still fits in the 0.25 left on each side.
+# The place of a floating window: the center, half of the workspace in each
+# direction. Each next one is one step down and to the right, so that they
+# do not cover each other. 6 steps of 0.04 fit in the space of 0.25.
 DEFAULT_FLOATING_RECT = (0.25, 0.25, 0.5, 0.5)
 FLOATING_CASCADE_STEP = 0.04
 FLOATING_CASCADE_STEPS = 6
@@ -67,13 +60,15 @@ FLOATING_TOLERANCE = 0.03
 
 @dataclass
 class PendingMovesQueue:
-    """entries are dicts, built by _new_entry() plus whatever
-    queue_launcher_spawn() and launch_slot() add. claimed_ids are the
-    windows already given to an entry, cleared once the queue is empty.
+    """The apps that were started and wait for their windows.
 
-    focus_taken_by is the window that took the focus away from tuicc, as
-    long as the focus stays on it, and seen_ids the windows of the last
-    frame: see _note_focus_loss().
+    - entries: dicts from _new_entry(), with more keys from
+      queue_launcher_spawn() or launch_slot().
+    - claimed_ids: windows that already belong to an entry. It is cleared
+      when the queue is empty.
+    - focus_taken_by: the window that took the focus from tuicc, while it
+      has it.
+    - seen_ids: the windows of the last frame, see _note_focus_loss().
     """
     entries: list = field(default_factory=list)
     claimed_ids: set = field(default_factory=set)
@@ -242,11 +237,12 @@ def _was_running_before(entry: dict, window: Window) -> bool:
 
 
 def _name_is_enough(entry: dict, window: Window, now: float) -> bool:
-    """Whether a window with the right name but no trace of entry's launch
-    can be its window. Not while the launched process is still running
-    and may yet open its own, unless the window comes from a copy that
-    was there before. After PID_GRACE_SECONDS it is enough either way:
-    some apps cut every trace, and i3 may not know the window's pid.
+    """True if the name of a window is sufficient to give it to the entry.
+
+    This is for windows without a sign of the process that opened them. If
+    the process of the entry still runs, it can open its own window later,
+    so the name is not sufficient. It is sufficient if the window belongs to
+    a process from before, or after PID_GRACE_SECONDS.
     """
     return (
         _has_exited(entry)
@@ -287,10 +283,10 @@ def _entry_for(entries: list[dict], window: Window, all_windows: list[Window], n
         if entry["matched_by_name"] and _has_name(entry, window) and not _was_running_before(entry, window):
             return entry
 
-    # 3. Neither. A copy that was already running opened it, and its
-    # windows are called something the .desktop file doesn't say. Only
-    # right after the launch ended, and only if no open window has the
-    # expected name, or any other new window could end up here.
+    # 3. No sign and no known name. Then a process that already ran opened
+    # the window. This applies only immediately after the start, and only if
+    # no open window has the expected name. If not, all new windows could
+    # match.
     for entry in waiting:
         if (entry["process"].returncode == 0
                 and now - entry.get("over_since", now) <= SETTLE_SECONDS
@@ -315,7 +311,8 @@ def _place(entry: dict, window: Window, provider, region: str, now: float) -> No
     mode = entry["mode"]
     saved_rect = entry.get("rect") if not entry["windows"] else None
     if window.floating and saved_rect is None and (_has_had_window(entry) or mode in ("tiled", "floating")):
-        # A dialog, or an app the WM's own rules float: keeps its size.
+        # A dialog, or a window that a rule of the WM made floating. It
+        # keeps its size.
         provider.move_window_to_region(window.id, region)
     elif mode == "floating":
         rect = saved_rect or cascade_floating_rect(entry["floating_index"] + len(entry["windows"]))
@@ -328,10 +325,11 @@ def _place(entry: dict, window: Window, provider, region: str, now: float) -> No
 
 
 def _keep_floating_rects(entry: dict, windows: list[Window], provider, now: float) -> None:
-    """Corrects a just-floated window that isn't where it was put. An app
-    may still answer with the size it had as a tile, and the WM then goes
-    by that. One that keeps coming back with a size of its own (a dialog
-    that can't be resized) gets to keep it, centered on the same spot.
+    """Correct a floating window that is not in its place.
+
+    An app can still ask for the size that it had as a tile, and the WM
+    accepts that. If the window always comes back with its own size (a
+    dialog), it keeps the size, in the center of the same place.
     """
     watch = entry.get("floating_watch")
     if not watch:
@@ -354,15 +352,15 @@ def _keep_floating_rects(entry: dict, windows: list[Window], provider, now: floa
 
 
 def _note_focus_loss(queue: PendingMovesQueue, windows: list[Window], had_focus: bool, covers_all: bool) -> None:
-    """Remembers which window took the focus from tuicc: that shows only
-    now, but the window may be matched frames later. It has to be one
-    that wasn't there a frame ago. The focus going to any other window
-    means the user went there, or hid tuicc and the WM gave the focus to
-    what was underneath.
+    """Store the window that took the focus from tuicc.
 
-    covers_all: tuicc is fullscreen and still on the focused workspace.
-    Nobody can have picked a window underneath it, so one that has the
-    focus now has asked for it. i3 lets it have that.
+    This is visible only in this frame, but the entry of the window can be
+    found later. The window must be new. If an old window has the focus, the
+    user went there, or tuicc is hidden.
+
+    covers_all: tuicc is fullscreen on the focused workspace. The user
+    cannot select a window below it, so the window asked for the focus
+    itself. i3 permits this.
     """
     focused = next((w.id for w in windows if w.focused), None)
     if had_focus and (covers_all or focused not in queue.seen_ids):
@@ -376,16 +374,15 @@ def _settle_focus(
     queue: PendingMovesQueue, provider, placed: list[tuple[str, str]], unclear: list[str], focused_region_id: str | None,
     has_focus: bool, fullscreen_only: bool,
 ) -> bool:
-    """Leaves the focus where it belongs and returns whether tuicc had to
-    take it back. placed are the windows placed this frame, unclear the
-    ones that may turn out to be what some launch is waiting for.
+    """Give the focus to the correct window. Return True if tuicc took it back.
 
-    tuicc keeps the focus, or takes it back from a window that has just
-    taken it. What was placed right under it is what the user goes on
-    with once tuicc is hidden. If the user is somewhere else (tuicc
-    hidden, another workspace), the focus isn't tuicc's to take. A window
-    that opens right in front of them gets it then, which is what the WM
-    would have done without no_focus_next_window().
+    `placed` are the windows that were placed in this frame. `unclear` are
+    new windows that can still belong to an entry.
+
+    tuicc keeps the focus, or takes it back from a new window. The placed
+    window gets it when tuicc hides. If the user is somewhere else, tuicc
+    does not take the focus. A window that opens in front of the user then
+    gets it.
     """
     landed_here = [window_id for window_id, region in placed if bare_workspace_id(region) == focused_region_id]
     taken = queue.focus_taken_by in [*queue.claimed_ids, *unclear]
@@ -406,9 +403,9 @@ def _label(entry: dict) -> str:
 
 
 def _exit_message(entry: dict) -> str:
-    """One line, safe for draw_status_line's single-line/term_width-
-    clipped toast — full captured output (if any) stays in the on-disk
-    log file, referenced by name only, never embedded here.
+    """The message for an app that ended without a window. It is one line. The
+    full output is in the log file, and the message contains the name of the
+    file.
     """
     message = f"{_label(entry)} exited (code {entry['process'].returncode})"
     if entry["log_path"] is not None:
@@ -432,8 +429,8 @@ def _still_pending(entry: dict, state: WMState, now: float, result: "PendingMove
     if _has_had_window(entry):
         if now - entry["last_matched_at"] <= SETTLE_SECONDS:
             return True
-        # Everything it opened has closed again but it's still running:
-        # an updater or a splash screen, the real window is yet to come.
+        # All its windows are closed, but it still runs. This is an updater
+        # or a start screen, so the real window comes later.
         return (
             over_since is None and not entry["windows"]
             and now - entry["started_at"] <= LAUNCH_TIMEOUT_SECONDS
@@ -464,18 +461,17 @@ def _still_pending(entry: dict, state: WMState, now: float, result: "PendingMove
 
 @dataclass
 class PendingMovesResult:
-    """What process() did this frame — see CLAUDE/NOTES/design-decisions.md
-    #pending-moves-process-contract. restored_regions has one item per
-    window of a restored layout. failure_messages are ready-made one-line
-    toasts.
-    already_open has (app, workspace name) for a launch that only brought
-    up a window the app already had, so no new one is coming; None for a
-    name if that window is parked.
+    """The results of process() for one frame, see
+    CLAUDE/NOTES/design-decisions.md#pending-moves-process-contract.
 
-    What concerns a saved layout goes to winrestore.note_result() instead:
-    slot_windows and slot_extras have (slot, window id) for the first and
-    any further window of its launch, slot_failures (slot, message), None
-    for a message meaning already_open.
+    - restored_regions: the workspace of each restored window.
+    - failure_messages: messages of one line.
+    - already_open: (app, workspace name) if an app only showed a window
+      that was already open. The name is None if that window is hidden.
+    - slot_windows, slot_extras: (slot, window id) for the first and the
+      other windows of a saved layout. For winrestore.note_result().
+    - slot_failures: (slot, message). None means that the app was already
+      open.
     """
     reclaimed_focus: bool = False
     restored_regions: list = field(default_factory=list)
@@ -490,15 +486,15 @@ def process(
     queue: PendingMovesQueue, provider, state: WMState, now: float, has_focus: bool, had_focus: bool,
     fullscreen_only: bool = False, wm_config=None,
 ) -> PendingMovesResult:
-    """One frame's worth of work on the queue: gives every new window to
-    the launch it belongs to, places it, settles the focus and drops the
-    entries that are done. An entry isn't done with its first window, see
-    SETTLE_SECONDS.
+    """Process the queue for one frame.
 
-    has_focus/had_focus: whether tuicc's own window has the focus now and
-    had it a frame ago. wm_config turns the bare workspace number an
-    entry carries into the workspace's configured name, so that a
-    workspace nobody is on yet gets created under it ("8:VIII", not "8").
+    Find the entry of each new window, place the windows, correct the focus
+    and remove the entries that are complete. An entry waits for more
+    windows after the first one, see SETTLE_SECONDS.
+
+    has_focus and had_focus tell if tuicc has the focus now and had it in
+    the last frame. wm_config gives the full name of a workspace ("8:VIII"),
+    which is necessary to make a new one.
     """
     result = PendingMovesResult()
     names = wm_config.workspace_names if wm_config is not None else None

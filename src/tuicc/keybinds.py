@@ -1,26 +1,12 @@
-"""Keybinding resolution: maps config key names to curses key codes.
+"""Changes the names of keys in the config into curses key codes.
 
-Special names (arrows, Tab, Enter...) map to their curses constants.
-A single character maps via ord() — so users can bind e.g. "h"/"j"/
-"k"/"l" instead of arrow keys, and uppercase letters work as an
-implicit Shift (curses reports "A" and "a" as different codes on
-their own, no special handling needed).
+- Special keys have a name: "Up", "Tab", "Enter", "F2".
+- One character is the key itself. "A" and "a" are different keys.
+- "Ctrl+<letter>" works. Ctrl with other keys does not, because terminals do
+  not report it in the same way.
+- "Shift+Tab" is the only combination with Shift, for the same reason.
 
-Shift+Tab is the one Shift combination handled explicitly, via
-curses.KEY_BTAB — a standard, reliably supported terminal code.
-General "any key + Shift" isn't attempted: curses doesn't expose
-modifier state separately from the key itself for most keys, and
-support for e.g. Shift+arrow varies by terminal.
-
-"Ctrl+<letter>" IS supported, unlike Shift — terminals report it
-reliably as a plain ASCII control code (Ctrl+A=1 ... Ctrl+Z=26, i.e.
-ord(letter.upper()) - 64), with no modifier-detection ambiguity.
-Ctrl combos with anything other than a single letter (digits,
-punctuation, arrows) are not attempted, for the same reliability
-reason Shift combos mostly aren't.
-
-Kept pure (no live curses screen needed to resolve a constant), same
-reasoning as theme.py vs theme_setup.py.
+This file needs no curses screen, so that tests can use it.
 """
 
 import curses
@@ -39,10 +25,8 @@ SPECIAL_KEYS = {
     "Delete": curses.KEY_DC,
     "PgUp": curses.KEY_PPAGE,
     "PgDn": curses.KEY_NPAGE,
-    # F-keys: their own namespace, separate from both Ctrl+ (reserved
-    # for power_menu-style global system actions) and plain characters
-    # (reserved for the launcher's "start typing from anywhere"
-    # fallback) — the right category for a mode toggle like resize.
+    # F keys are for modes such as resize. They do not conflict with Ctrl+
+    # (global shortcuts) or with letters (launcher).
     **{f"F{n}": curses.KEY_F0 + n for n in range(1, 13)},
 }
 
@@ -51,13 +35,10 @@ _KEY_NAMES_BY_CODE = {code: name for name, code in SPECIAL_KEYS.items()}
 
 
 def key_label(code: int) -> str:
-    """Reverse of resolve_key: a short display string for a resolved
-    key code, so UI text can show what a user actually bound instead
-    of a hardcoded label (e.g. the Y/N confirm-dialog hint reflecting
-    the real confirm_yes/confirm_no keys). Best-effort: Ctrl+ combos
-    and anything outside SPECIAL_KEYS/printable ASCII have no way to
-    recover the original name from the code alone, so they fall back
-    to "?" rather than guessing.
+    """A short name for a key code, for messages such as "Y/N".
+
+    A key code does not always show which key it is, for example with Ctrl+.
+    The result is then "?".
     """
     if code in _KEY_NAMES_BY_CODE:
         return _KEY_NAMES_BY_CODE[code]

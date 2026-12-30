@@ -1,20 +1,9 @@
-"""Control module's toggle backend — VISION.md's R5. Unlike audio/
-connectivity, there's no registry of alternative implementations here:
-every [[control.toggle]] entry is an arbitrary user-configured shell
-command (see config.py's _build_control_toggles), so "the backend" is
-just running those commands plus the one piece of real logic worth
-testing as a pure function — matching a probed state against the
-configured list, and advancing through it. A plain on/off switch and a
-multi-way cycle (e.g. Performance Mode's power-saver/balanced/
-performance) are the exact same shape here, found while designing the
-config contract with the user: len(states) == 2 is just the toggle
-case of len(states) == N, and advancing is (index + 1) % len(states)
-regardless of N.
+"""Runs the commands of the [[control.toggle]] entries.
 
-No internal try/except in probe_state — same reasoning as every other
-R3/R5 backend (audio/, brightness.py, the fixed connectivity/iwd.py
-and bluez.py): a real failure (missing binary, timeout) must propagate
-to status_worker.StatusWorker's poll wrapper, not vanish silently.
+Each toggle has two or more states. The next state is (index + 1) % number
+of states. Thus a switch with two states needs no special code.
+
+Errors of a poll are not caught here, the StatusWorker shows them.
 """
 
 import shlex
@@ -23,24 +12,18 @@ import time
 
 from tuicc.actions import start_and_watch
 
-# How long run_state_command briefly waits to see whether a just-spawned
-# command has ALREADY exited, before giving up and assuming it's a
-# legitimate long-runner — see actions.start_and_watch().
+# The time to wait for a command that fails immediately, see
+# actions.start_and_watch().
 QUICK_FAILURE_WINDOW_SECONDS = 0.3
 
-# How long run_state_command additionally polls for the target state to
-# actually be confirmed via status_command, after the quick-failure
-# window above already passed — see run_state_command's own docstring
-# for why this exists (StatusWorker's pending/blink indicator is tied
-# directly to how long this whole function takes to return).
+# The maximum time to wait until the toggle reports the new state, see
+# run_state_command().
 CONFIRM_TIMEOUT_SECONDS = 2.0
 
 
 def probe_state(status_command: str, shell_true: bool) -> bool:
-    """Runs status_command, True if it exited 0 ("currently in this
-    state"). capture_output=True so a probe's own stdout/stderr never
-    lands on tuicc's curses screen, same reasoning as every subprocess
-    call elsewhere in this codebase.
+    """True if status_command ends with exit code 0, which means "this is the
+    current state".
     """
     cmd = status_command if shell_true else shlex.split(status_command)
     result = subprocess.run(cmd, shell=shell_true, capture_output=True, text=True, timeout=5)
@@ -48,13 +31,11 @@ def probe_state(status_command: str, shell_true: bool) -> bool:
 
 
 def find_current_state(states: list[dict], shell_true: bool) -> str:
-    """Probes each state's status_command in declaration order, returns
-    the name of the first one whose exit code is 0. A state with no
-    status_command (only valid on the last entry) is the implicit
-    "whatever's left" — returned only if every earlier probe came back
-    false. Raises RuntimeError if every state has a status_command and
-    none matched, surfaced via StatusWorker's last_error like any other
-    poll failure rather than assumed.
+    """The name of the first state whose status_command reports 0.
+
+    Only the last state can have no status_command. It is the result if no
+    other state matched. If all states have one and none matched, raise a
+    RuntimeError.
     """
     unprobed_name = None
     for state in states:
@@ -69,12 +50,8 @@ def find_current_state(states: list[dict], shell_true: bool) -> str:
 
 
 def next_state_name(states: list[dict], current_name: str | None) -> str:
-    """(current_index + 1) % len(states) — a plain flip and a
-    multi-way cycle are the same advance rule, just a different
-    len(states). Falls back to the first state if current_name is None
-    or unrecognized (StatusWorker hasn't polled yet, or last errored)
-    — a reasonable default, not error-masking: modules/control.py's
-    draw() shows that error state separately.
+    """The name of the next state, or of the first one if the current state is
+    not known.
     """
     names = [state["name"] for state in states]
     if current_name not in names:
@@ -86,16 +63,11 @@ def next_state_name(states: list[dict], current_name: str | None) -> str:
 def run_state_command(
     states: list[dict], target_name: str, shell_true: bool, confirm_timeout: float = CONFIRM_TIMEOUT_SECONDS
 ) -> None:
-    """Spawns target_name's command detached, briefly checking for a
-    fast failure (start_and_watch), then polls
-    find_current_state() until it reports target_name (or
-    confirm_timeout elapses). This function's return is what clears
-    StatusWorker's `pending` flag (see status_worker.py's _run()) —
-    without this wait, pending would clear the instant the command was
-    merely spawned, well before its real effect was visible, stalling
-    the whole module's redraw cadence in between (has_pending()-tied).
-    Bounded by confirm_timeout so a toggle that never converges doesn't
-    block the sequential action queue forever.
+    """Run the command of a state and wait until the toggle reports this state.
+
+    The row blinks until this function ends. Without the wait, it would stop
+    before the change is visible. The wait has a maximum (confirm_timeout),
+    because the next action must not wait forever.
     """
     for state in states:
         if state["name"] != target_name:

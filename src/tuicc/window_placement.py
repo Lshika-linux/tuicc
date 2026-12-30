@@ -1,10 +1,9 @@
-"""Puts a freshly launched window where the launcher's placement picker
-said: a tile of its own, a new stack/tabs of its own, or floating at a
-given spot, and in line for the focus behind tuicc. And arranges the
-windows of a saved layout the way they were. Shared by
-providers/sway.py and providers/i3.py, which speak the same commands and
-hand out the same tree. (Joining an existing group is
-tiled_tree.move_window_to_group().)
+"""Puts a window in the place that the user selected: as a tile, in a new stack
+or tab group, or floating. It also arranges the windows of a saved layout.
+
+sway.py and i3.py both use this file, because their commands and trees are
+the same. To put a window into a group that exists, see
+tiled_tree.move_window_to_group().
 """
 
 from tuicc.tiled_tree import move_window_to_group, set_container_layout, share_of
@@ -12,17 +11,16 @@ from tuicc.wm_config_parser import bare_workspace_id
 
 
 def place_tiled(conn, window_id: str, region_id: str, new_group: str | None = None) -> str | None:
-    """Tiles window_id on workspace region_id, next to that workspace's
-    last-focused window like any ordinary new window, but never inside a
-    stack or tabs that were already there. With new_group ("stacked"/
-    "tabbed") the window becomes the only member of a new group; returns
-    that group's con id, None otherwise.
+    """Put a window on a workspace as a tile, outside all stacks and tab groups
+    that are there.
 
-    `layout stacking` regroups every sibling, so the window is wrapped in
-    a container of its own first (`split vertical`). Not for an only
-    child: there `split` turns its parent instead of wrapping it, and
-    there is nobody to pull in anyway. See CLAUDE/NOTES/design-decisions.md
-    #tile-of-its-own.
+    If new_group is "stacked" or "tabbed", the window becomes the only
+    member of a new group, and the result is the id of that group.
+
+    `layout stacking` changes all windows of the container, so the window
+    first gets its own container (`split vertical`). This is not necessary
+    for an only child, because `split` then changes its parent. See
+    CLAUDE/NOTES/design-decisions.md#tile-of-its-own.
     """
     conn.command(f"[con_id={window_id}] floating disable, move container to workspace number {region_id}")
     _leave_groups(conn, window_id)
@@ -37,16 +35,14 @@ def place_tiled(conn, window_id: str, region_id: str, new_group: str | None = No
 
 
 def arrange_tiled(conn, region_id: str, tree: dict) -> bool:
-    """Arranges open windows on workspace region_id as in tree, a
-    tiled_tree.py tree whose leaves have a window_id. Other windows there
-    stay as they are, next to all of it. The focus stays where it is.
-    Returns whether the sizes are right too, see size_tiled().
+    """Arrange open windows on a workspace as in `tree` (see tiled_tree.py,
+    each leaf has a window_id). Other windows there and the focus do not
+    change. Return True if the sizes are also correct, see size_tiled().
 
-    From the outside in: the first window of every branch stands in for
-    the whole branch, and once all of them are side by side, each one is
-    split up further. A container can't be empty, so there is no other
-    way to have one before its windows. See CLAUDE/NOTES/
-    design-decisions.md#session-restore-replay.
+    This works from the outer containers to the inner ones, because a
+    container cannot be empty. First, one window of each branch is put in
+    place. Then each of them is divided again. See
+    CLAUDE/NOTES/design-decisions.md#session-restore-replay.
     """
     first = _first_window(tree)
     if tree["type"] == "window":
@@ -83,11 +79,11 @@ SMALLEST_SHARE = 10
 
 
 def size_tiled(conn, tree: dict) -> bool:
-    """Gives the windows arranged by arrange_tiled() the shares saved in
-    tree. Returns False if that has to wait: neither WM measures what is
-    under a fullscreen window, tuicc's own included, and sway even says
-    that resizing there worked. i3 doesn't measure a workspace before it
-    is shown either.
+    """Set the sizes that are saved in `tree`. Call arrange_tiled() first.
+
+    Return False if this must wait. A WM does not calculate the sizes below
+    a fullscreen window, and i3 also not on a workspace that was never
+    visible. sway reports success in this case.
     """
     if tree["type"] == "window":
         return True
@@ -101,8 +97,7 @@ def size_tiled(conn, tree: dict) -> bool:
 
 
 def _container_of(conn, tree: dict):
-    """The container that has exactly tree's children, None if there is
-    no such one any more."""
+    """The container that has the same children as `tree`, or None."""
     root = conn.get_tree()
     con = root.find_by_id(int(_first_window(tree)))
     last = root.find_by_id(int(_last_window(tree)))
@@ -157,13 +152,14 @@ LEAVE_GROUPS_MAX_STEPS = 32
 
 
 def _leave_groups(conn, window_id: str) -> bool:
-    """Steps a just-moved window out of the stacked/tabbed groups it
-    landed in. `move container to workspace` drops it next to the
-    last-focused window, which may be a member of one, and the WM has no
-    command for "next to this group". Re-reads the tree after every step
-    and stops as soon as no group is left around the window: one step
-    too many at the edge would push it onto another output. Returns
-    False if it couldn't get out.
+    """Move a window out of the stacks and tab groups around it.
+
+    `move container to workspace` puts the window next to the last focused
+    window, which can be in a group. There is no command for "next to this
+    group". The tree is read again after each step, because one step too
+    many can move the window to a different output.
+
+    Return False if this did not work.
     """
     previous = None
     direction = None
@@ -186,9 +182,9 @@ def _leave_groups(conn, window_id: str) -> bool:
 
 
 def _outermost_shared_group(con):
-    """The outermost stacked/tabbed container around con that holds any
-    other window too, None if there is none. One holding only con itself
-    is con's own (`workspace_layout tabbed` wraps every new window)."""
+    """The outermost group around `con` that contains other windows, or None. A
+    group that contains only `con` is its own (`workspace_layout tabbed`).
+    """
     found = None
     node = con.parent
     while node is not None and node.type in ("con", "workspace"):
@@ -199,9 +195,9 @@ def _outermost_shared_group(con):
 
 
 def _way_out(group) -> str:
-    """The direction that takes a window out of group and leaves it right
-    next to it: along the parent's own axis, away from a neighbour that
-    is a container, because a window moved towards one ends up inside.
+    """The direction that moves a window out of `group` and next to it. It must
+    not point to a container, because the window would then go into that
+    container.
     """
     if group.type == "workspace":
         # The whole workspace is the group. Across its axis makes the WM
@@ -218,17 +214,17 @@ def _way_out(group) -> str:
 
 
 def focus_own_window(conn, own_mark: str, fullscreen: bool, next_window: str | None = None, leaving: bool = False) -> None:
-    """Gives the focus to tuicc's window, and before that to next_window:
-    the WM hands the focus on to whoever had it last. All in a single
-    command, so nothing of it is ever seen. No window under a fullscreen
-    one can have the focus, so tuicc isn't for that long. That also makes
-    the WM work out the layout under tuicc, see CLAUDE/NOTES/wm-quirks.md
-    #fullscreen-suppresses-layout.
+    """Give the focus to next_window and then to tuicc. When tuicc hides, the
+    WM gives the focus to the window that had it before.
 
-    leaving: next_window is about to be moved to another workspace. It
-    floats while it has the focus: sway puts the containers around a
-    focused window in line together with it, and one of those would then
-    be next here, not the window the user came from.
+    This is one command, so the user does not see it. A window below a
+    fullscreen window cannot have the focus, so tuicc is not fullscreen for
+    a moment. The WM then also calculates the layout, see
+    CLAUDE/NOTES/wm-quirks.md#fullscreen-suppresses-layout.
+
+    `leaving` means that next_window moves to a different workspace after
+    this. It is floating while it has the focus. If not, sway also remembers
+    the containers around it, and the wrong window gets the focus here.
     """
     own_window = f"[con_mark={own_mark}]"
     steps = [f"{own_window} focus" + (", fullscreen enable" if fullscreen else "")]
@@ -242,16 +238,13 @@ def focus_own_window(conn, own_mark: str, fullscreen: bool, next_window: str | N
 
 
 def place_floating(conn, window_id: str, region_id: str, rect: tuple[float, float, float, float]) -> None:
-    """Floats window_id on workspace region_id at rect (normalized 0..1
-    within that workspace).
+    """Make a window floating on a workspace. rect is 0..1 of that workspace.
 
-    sway hands a floating window to whichever workspace is visible on its
-    output every time it gets a position, `floating enable` included, so
-    both commands end by moving it back to region_id. Within one output
-    that keeps the coordinates. `absolute`, because plain `move position`
-    counts from the workspace's corner on sway but from the output's on
-    i3. See CLAUDE/NOTES/design-decisions.md
-    #floating-enable-workspace-reparenting.
+    When a floating window gets a position, sway moves it to the visible
+    workspace of its output. Thus both commands end with a move back to
+    region_id. `absolute` is necessary, because `move position` starts from
+    the workspace in sway but from the output in i3. See
+    CLAUDE/NOTES/design-decisions.md#floating-enable-workspace-reparenting.
     """
     back = f"move container to workspace number {region_id}"
     conn.command(f"[con_id={window_id}] floating enable, {back}")

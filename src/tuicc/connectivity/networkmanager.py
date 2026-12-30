@@ -1,22 +1,11 @@
-"""NetworkManager backend — talks to NetworkManager directly over
-D-Bus (org.freedesktop.NetworkManager), the second WifiBackend
-alongside iwd.py's, for users who don't run iwd.
+"""NetworkManager backend: uses the D-Bus interface
+org.freedesktop.NetworkManager. It is for users who do not run iwd.
 
-Real structural differences from iwd.py (no bulk ObjectManager tree
-walk, per-BSSID not per-SSID access points, no built-in scan-result-to-
-saved-profile link, genuinely async ActivateConnection needing a real
-poll loop) are documented in
-CLAUDE/NOTES/design-decisions.md#networkmanager-vs-iwd — read that
-before touching this file.
-
-Live-confirmed against a real, running NetworkManager (2026-08-24 —
-list/connect/disconnect/forget/power toggle/wrong-password error path/
-diagnostics all exercised on real hardware; see CLAUDE/NOTES/known-
-limitations.md#nm-failure-reason-race for the one open gap found doing
-so). Originally built on a machine that only ran iwd, hence the
-fixture-only testing discipline this file still follows throughout —
-see CLAUDE/NOTES/design-decisions.md#networkmanager-vs-iwd for what
-that means in practice.
+It is different from iwd.py in important ways, for example in how it finds
+networks and waits for a connection. Read
+CLAUDE/NOTES/design-decisions.md#networkmanager-vs-iwd before you change
+this file. For a known problem with failure reasons, see
+CLAUDE/NOTES/known-limitations.md#nm-failure-reason-race.
 """
 
 import re
@@ -48,7 +37,7 @@ NM_DEVICE_TYPE_WIFI = 2
 # NM80211ApFlags (nm-dbus-types.html)
 NM_AP_FLAG_PRIVACY = 0x1
 
-# NM80211ApSecurityFlags — same bit values apply to both WpaFlags and RsnFlags
+# NM80211ApSecurityFlags. WpaFlags and RsnFlags use the same bits.
 NM_AP_SEC_KEY_MGMT_PSK = 0x100
 NM_AP_SEC_KEY_MGMT_802_1X = 0x200
 NM_AP_SEC_KEY_MGMT_SAE = 0x400  # WPA3-Personal
@@ -62,20 +51,15 @@ NM_ACTIVE_CONNECTION_STATE_ACTIVATED = 2
 NM_ACTIVE_CONNECTION_STATE_DEACTIVATING = 3
 NM_ACTIVE_CONNECTION_STATE_DEACTIVATED = 4
 
-# NM80211Mode (nm-dbus-types.html) — Device.Wireless's own "Mode"
-# property, for get_adapter_info(). Normalized onto iwd's own
-# "station"/"ap"/"ad-hoc" vocabulary where the concept matches (see
-# _nm_wifi_mode_label() below), same reasoning classify_security()
-# already gives for reusing iwd's security-token vocabulary.
+# NM80211Mode (nm-dbus-types.html), the "Mode" of Device.Wireless.
+# _nm_wifi_mode_label() changes it into the words that iwd uses.
 NM_802_11_MODE_ADHOC = 1
 NM_802_11_MODE_INFRA = 2
 NM_802_11_MODE_AP = 3
 NM_802_11_MODE_MESH = 4
 
-# NMDeviceState (nm-dbus-types.html), the subset get_adapter_info()'s
-# own state label needs — grouped into the handful of states a user
-# actually cares about, not the full transition granularity NM itself
-# tracks internally.
+# NMDeviceState (nm-dbus-types.html), only the values that
+# get_adapter_info() needs.
 NM_DEVICE_STATE_UNKNOWN = 0
 NM_DEVICE_STATE_UNMANAGED = 10
 NM_DEVICE_STATE_UNAVAILABLE = 20
@@ -101,18 +85,13 @@ _FAILURE_REASON_MESSAGES = {
     NM_DEVICE_STATE_REASON_SSID_NOT_FOUND: "network not found",
 }
 
-# See connect()'s own docstring / _wait_for_activation() — mirrors
-# iwd.py's own CONNECT_TIMEOUT_SECONDS and its exact reasoning: the
-# real long pole is the registered NetworkManagerAgent's GetSecrets
-# round-trip waiting on the user, not NetworkManager's own activation
-# machinery.
+# The wait contains the time in which the user types the password, see
+# CONNECT_TIMEOUT_SECONDS in iwd.py.
 CONNECT_TIMEOUT_SECONDS = 120
 CONNECT_POLL_INTERVAL_SECONDS = 0.5
 
-# See is_scanning()'s own docstring — how long a scan can run before
-# this backend gives up waiting for LastScan to move (RequestScan()
-# can silently no-op — rfkill, a busy device — with no error of its
-# own to catch).
+# The maximum time for a scan. RequestScan() can do nothing and give no
+# error, for example if the radio is blocked, see is_scanning().
 SCAN_TIMEOUT_SECONDS = 15
 
 
@@ -121,21 +100,10 @@ def _call(connection, path, interface, member, signature="", body=(), timeout=5)
 
 
 def frequency_to_channel(freq_mhz):
-    """IEEE 802.11 frequency (MHz) -> channel number, standard band
-    formulas. NetworkManager's AccessPoint exposes Frequency directly
-    but, unlike iwd's own GetDiagnostics, no equivalent Channel
-    property — found live testing this backend for real: without this,
-    get_connection_diagnostics()'s Channel stayed silently None on
-    every NM connection even though Frequency was right there, a real,
-    user-visible gap (modules/connectivity.py's own preview table
-    only ever renders the Channel row when it's not None — see
-    `_adapter_info_table`). Returns None for anything outside the
-    three real 802.11 bands (a bogus/unexpected Frequency) rather than
-    a nonsense channel number — same "honest gap over a wrong guess"
-    discipline as cipher (the one field of the three this docstring
-    used to group together that's still a real gap — see
-    _read_iw_link()'s own docstring for why rssi/rx_bitrate no longer
-    are).
+    """Calculate the channel number from the frequency in MHz.
+
+    NetworkManager gives only the frequency. If it is not in one of the
+    three WiFi bands, the result is None.
     """
     if freq_mhz is None:
         return None
@@ -155,13 +123,10 @@ _IW_RX_BITRATE_RE = re.compile(r"^\s*rx bitrate:\s*([\d.]+)\s*MBit/s", re.MULTIL
 
 
 def parse_iw_link_output(output):
-    """Pure parsing of `iw dev <iface> link`'s plain-text output ->
-    (rssi, rx_bitrate) as (int dBm, float Mb/s) — either None if that
-    line isn't present (not connected, or a future `iw` version
-    changes its own text format — never guess, never crash on an
-    unexpected shape). Kept separate from _read_iw_link()'s own
-    subprocess call so it's fixture-testable with real captured `iw`
-    output and no live process needed.
+    """Read (rssi in dBm, rx_bitrate in Mb/s) from the output of `iw dev
+    <iface> link`.
+
+    A value that is not in the output is None.
     """
     signal_match = _IW_SIGNAL_RE.search(output)
     rssi = int(signal_match.group(1)) if signal_match else None
@@ -171,26 +136,11 @@ def parse_iw_link_output(output):
 
 
 def _read_iw_link(iface):
-    """(rssi, rx_bitrate) via `iw dev <iface> link` — NetworkManager's
-    own D-Bus API has neither (see get_connection_diagnostics()'s own
-    docstring: Device.Wireless exposes a single undifferentiated
-    Bitrate, and nothing at all for signal strength), but the kernel's
-    nl80211 layer genuinely has both — confirmed live, this session,
-    against this machine's own real connection (`iw dev wlan0 link`
-    showing distinct rx/tx bitrates and a real dBm signal reading NM
-    itself never surfaces). Same "reuse the one already-correct tool"
-    precedent brightness.py's brightnessctl and sysmon's `sensors -j`
-    already set, rather than reimplementing nl80211 parsing from
-    scratch. (None, None) on anything that goes wrong — missing `iw`
-    binary, a hang, a non-zero exit, not currently connected: this is
-    optional enhancement data layered on top of an otherwise-complete
-    D-Bus-sourced ConnectionDiagnostics (frequency/channel/security/
-    tx_bitrate all still work with no `iw` installed at all), not a
-    hard requirement the way get_percent()'s own brightnessctl call is
-    for ITS domain — so unlike that one's deliberate no-internal-
-    try/except discipline, a missing/failing `iw` here is a real,
-    accepted degrade, same tolerance cava.py's own CavaReader already
-    has for a missing `cava` binary.
+    """Get (rssi, rx_bitrate) from `iw dev <iface> link`.
+
+    NetworkManager does not have these two values on D-Bus, but the kernel
+    does. `iw` is optional: if it is not installed or fails, the result is
+    (None, None), and all other values still show.
     """
     try:
         result = subprocess.run(["iw", "dev", iface, "link"], capture_output=True, text=True, timeout=2)
@@ -202,14 +152,10 @@ def _read_iw_link(iface):
 
 
 def find_wifi_device_path(device_types):
-    """Pure logic: given `[(path, device_type_int), ...]` — one entry
-    per device path from `NetworkManager.GetAllDevices()`, each paired
-    with its own `Device.DeviceType` property (a separate
-    `Properties.Get` call per device — see this module's own docstring
-    for why there's no bulk tree to walk the way iwd.py's
-    `find_station_path_in_objects()` gets) — the first path whose type
-    is `NM_DEVICE_TYPE_WIFI`, or None. Testable without any D-Bus
-    connection.
+    """The path of the first WiFi device, or None.
+
+    The input is [(path, device_type), ...] for all devices of
+    NetworkManager.
     """
     for path, device_type in device_types:
         if device_type == NM_DEVICE_TYPE_WIFI:
@@ -218,16 +164,12 @@ def find_wifi_device_path(device_types):
 
 
 def classify_security(flags, wpa_flags, rsn_flags):
-    """Pure logic: NM80211ApFlags/NM80211ApSecurityFlags bitmasks ->
-    the same security-token vocabulary iwd.py's own `Network.Type`
-    already uses where the concept is identical ("open"/"psk"/"8021x"),
-    extended with tokens iwd has no equivalent of ("wep"/"sae"/"owe").
+    """Change the security flags of an access point into the words that iwd
+    uses: "open", "psk", "8021x". iwd has no words for "wep", "sae" and
+    "owe".
 
-    WPA2/WPA3 "transition mode" APs advertise BOTH `KEY_MGMT_PSK` and
-    `KEY_MGMT_SAE` in `RsnFlags` simultaneously — `"psk"` wins
-    deliberately: a transition-mode AP is PSK-compatible without
-    needing any extra client-side SAE assumption, so treating it as
-    "sae" would be the more restrictive (and less useful) read.
+    Some access points support WPA2 and WPA3 at the same time. Then the
+    result is "psk", because each client can use that.
     """
     combined = wpa_flags | rsn_flags
     if combined & NM_AP_SEC_KEY_MGMT_SAE:
@@ -246,13 +188,11 @@ def classify_security(flags, wpa_flags, rsn_flags):
 
 
 def merge_access_points_by_ssid(entries):
-    """Pure logic: the per-BSSID-vs-per-SSID model mismatch this
-    module's docstring describes. `entries` is a flat list of decoded
-    `{"ssid", "strength", "security", "path", "connected"}` dicts, one
-    per real `AccessPoint`. Groups by `ssid`; strongest `strength` wins
-    as the group's representative, but `connected` is ORed across the
-    whole group. Entries with an empty decoded ssid (fully hidden AP)
-    are excluded, same as iwd.py. Testable without a D-Bus connection.
+    """Make one entry for each network name from the list of access points.
+
+    A network can have more than one access point. The strongest one
+    represents the network. "connected" is True if one of them is connected.
+    Access points without a name are left out.
     """
     groups = {}
     for entry in entries:
@@ -275,15 +215,10 @@ def merge_access_points_by_ssid(entries):
 
 
 def find_known_profile_for_ssid(connections, ssid):
-    """Pure logic: given `[(path, settings_dict), ...]` from
-    `Settings.ListConnections()` + per-connection `GetSettings()`, the
-    first connection path whose `802-11-wireless.ssid` (a byte array,
-    decoded via `util.decode_ssid`) matches `ssid`, or None. Profiles
-    missing the `802-11-wireless` setting entirely (VPNs, ethernet,
-    ...) are skipped safely — there is no built-in link from a scanned
-    AccessPoint to a profile the way iwd's `Network.KnownNetwork`
-    property provides, so this correlation has to happen here.
-    Testable without any D-Bus connection.
+    """The path of the saved profile for this network name, or None.
+
+    NetworkManager has no link from an access point to a profile, so the
+    names are compared. Profiles that are not for WiFi are left out.
     """
     for path, settings in connections:
         wireless = settings.get("802-11-wireless")
@@ -298,14 +233,11 @@ def find_known_profile_for_ssid(connections, ssid):
 
 
 def known_profile_fields(settings_dict):
-    """Pure logic: given one connection's settings dict, returns
-    (auto_connect, hidden, last_connected_iso). Two confirmed gotchas:
-    `connection.autoconnect` defaults to `True` when absent (absent is
-    not the same as explicit `False`); `802-11-wireless.hidden`
-    defaults to `False`. `connection.timestamp` is converted via
-    `_epoch_to_iso()` to the same ISO8601 shape iwd.py's
-    `LastConnectedTime` produces, so nothing downstream needs to change
-    for this backend.
+    """Get (auto_connect, hidden, last_connected_iso) from the settings of a
+    profile.
+
+    If `autoconnect` is not in the settings, it is True. If `hidden` is not
+    there, it is False.
     """
     connection = settings_dict.get("connection", {})
     wireless = settings_dict.get("802-11-wireless", {})
@@ -328,11 +260,8 @@ def _epoch_to_iso(epoch_seconds):
 
 
 def _build_wifi_network(merged_ap, known_profile_settings):
-    """Pure logic: assembles one WifiNetwork from a merged AP entry
-    (see merge_access_points_by_ssid()) and its matching known
-    profile's settings dict (or None if unknown) — same assembly role
-    as iwd.py's own _build_wifi_network(). Testable without any D-Bus
-    connection.
+    """Make a WifiNetwork from an access point entry and the settings of its
+    profile, or None if there is no profile.
     """
     if known_profile_settings is not None:
         auto_connect, hidden, last_connected = known_profile_fields(known_profile_settings)
@@ -353,12 +282,11 @@ def _build_wifi_network(merged_ap, known_profile_settings):
 
 
 def _scan_completed(baseline, live):
-    """Pure logic: NetworkManager exposes no boolean "scanning in
-    progress" the way iwd's Station.Scanning is — Device.Wireless.
-    LastScan is only an epoch-ms timestamp of the last COMPLETED scan.
-    True once `live` has moved past what `LastScan` was right before
-    RequestScan() was called (`baseline`). Testable without any D-Bus
-    connection or real sleeps.
+    """True if a scan completed after `baseline`.
+
+    NetworkManager does not tell if a scan is in progress. It gives only the
+    time of the last completed scan. `baseline` is that time from before the
+    scan started.
     """
     if baseline is None:
         return True
@@ -384,21 +312,16 @@ def _activation_outcome(state):
 
 
 def _failure_reason_message(reason_code):
-    """Pure logic: NMDeviceStateReason -> a human-readable message,
-    table-driven over the documented wifi-auth-relevant codes, with an
-    honest fallback (the raw code) for anything not in that set —
-    never silently claims a specific cause it doesn't actually know.
+    """Change an NMDeviceStateReason into a message. For an unknown reason, the
+    message contains its number.
     """
     return _FAILURE_REASON_MESSAGES.get(reason_code, f"connection failed (reason {reason_code})")
 
 
 def _nm_wifi_mode_label(mode_code):
-    """Pure logic: NM80211Mode int -> iwd-vocabulary string, None for
-    "unknown"/unmapped (0, or a future mode this table doesn't know
-    about yet — same "degrade honestly" fallback as _security_label()'s
-    own unknown-value handling, just to None instead of a raw string
-    since AdapterInfo.mode has no established "raw NM code" reader the
-    way security's raw-string fallback does)."""
+    """Change an NM80211Mode into the word that iwd uses, or None if it is
+    unknown.
+    """
     return {
         NM_802_11_MODE_ADHOC: "ad-hoc",
         NM_802_11_MODE_INFRA: "station",
@@ -408,15 +331,11 @@ def _nm_wifi_mode_label(mode_code):
 
 
 def _nm_device_state_label(state_code):
-    """Pure logic: NMDeviceState int -> a plain lowercase label, in the
-    same vocabulary iwd.py's own (raw, un-normalized) Station.State
-    values already use where the concept matches ("connected"/
-    "disconnected"/"connecting"). Every code between DISCONNECTED and
-    ACTIVATED (the PREPARE/CONFIG/NEED_AUTH/IP_CONFIG/... in-between
-    states) collapses to "connecting" — a user watching AdapterInfo.state
-    doesn't need NM's own fine-grained transition detail, just whether
-    it's settled or still working. Honest raw-code fallback for
-    anything genuinely unrecognized, same as _failure_reason_message().
+    """Change an NMDeviceState into "connected", "disconnected" or
+    "connecting".
+
+    All states between "disconnected" and "activated" are "connecting". For
+    an unknown state, the result contains its number.
     """
     if state_code == NM_DEVICE_STATE_UNKNOWN:
         return "unknown"
@@ -438,23 +357,12 @@ def _nm_device_state_label(state_code):
 
 
 def _last_scan_to_iso(last_scan_ms, boottime_offset):
-    """Device.Wireless.LastScan is NOT Unix-epoch milliseconds despite
-    looking like one — confirmed live, empirically, not just from NM's
-    own (easy-to-misread-this-way) docs: it's milliseconds since
-    CLOCK_BOOTTIME (the same monotonic-since-boot clock AccessPoint.
-    LastSeen also uses), so a first version treating it as wall-clock
-    epoch ms/1000 produced a bogus "1970-01-05" reading on this
-    session's own real machine (4+ days of uptime) — caught by
-    comparing the raw value against `/proc/uptime` directly, ~409s
-    apart, matching a real recent scan, not ~56 years apart the way a
-    genuine 1970 timestamp would be. `boottime_offset` (wall-clock
-    epoch seconds MINUS CLOCK_BOOTTIME seconds, read live exactly once
-    by get_adapter_info() below) converts it to a real wall-clock
-    instant; passed in explicitly rather than read live inside here so
-    this stays a pure, fixture-testable function, same discipline
-    every other conversion in this file already follows. -1 (never
-    scanned since power-up) stays None, same honest-gap treatment as
-    everywhere else.
+    """Change Device.Wireless.LastScan into an ISO 8601 time.
+
+    LastScan is in milliseconds since the start of the computer
+    (CLOCK_BOOTTIME), not since 1970. boottime_offset is the difference
+    between the two clocks in seconds. If there was no scan (-1), the result
+    is None.
     """
     if last_scan_ms is None or last_scan_ms < 0:
         return None
@@ -462,12 +370,11 @@ def _last_scan_to_iso(last_scan_ms, boottime_offset):
 
 
 def _build_adapter_info(device_props, wireless_props, wireless_enabled, boottime_offset):
-    """Pure logic half of get_adapter_info() — testable without a real
-    D-Bus connection. model/vendor/supported_modes stay None: no
-    NetworkManager D-Bus property carries either concept (see
-    AdapterInfo's own docstring for why that's a real backend gap, not
-    an oversight here). boottime_offset: see _last_scan_to_iso()'s own
-    docstring."""
+    """Make an AdapterInfo from the D-Bus properties.
+
+    NetworkManager does not have model, vendor and supported_modes, so they
+    are None. For boottime_offset, see _last_scan_to_iso().
+    """
     return AdapterInfo(
         name=device_props.get("Interface", (None, None))[1],
         address=wireless_props.get("PermHwAddress", (None, None))[1],
@@ -480,10 +387,8 @@ def _build_adapter_info(device_props, wireless_props, wireless_enabled, boottime
 
 class NetworkManagerBackend(WifiBackend):
     def __init__(self):
-        # See is_scanning()'s own docstring — genuinely needs instance
-        # state, unlike IwdBackend (stateless) or BluezBackend's own
-        # _discovery_stop (which gates re-entrancy against a live,
-        # trustworthy daemon boolean — no such boolean exists here).
+        # The state of the last scan, because NetworkManager does not give
+        # it. See is_scanning().
         self._scan_baseline = None
         self._scan_started = None
 
@@ -532,10 +437,10 @@ class NetworkManagerBackend(WifiBackend):
         return result
 
     def get_networks(self) -> list[WifiNetwork]:
-        """Same no-internal-try/except discipline as IwdBackend.
-        get_networks() (VISION.md's R3) — a D-Bus failure propagates
-        naturally so StatusWorker's poll wrapper can record it as a
-        real last_error instead of it vanishing into a bare `[]`.
+        """Return all visible networks.
+
+        D-Bus errors are not caught here. The StatusWorker catches them and
+        shows them to the user.
         """
         connection = open_dbus_connection(bus="SYSTEM")
         try:
@@ -559,9 +464,10 @@ class NetworkManagerBackend(WifiBackend):
             connection.close()
 
     def connect(self, ssid: str) -> None:
-        """Raises on failure — see this module's own docstring (point
-        4) for why NetworkManager needs an actual bounded poll loop
-        after activating, not iwd.py's one-shot post-call check.
+        """Connect to a network. If this fails, raise an error.
+
+        NetworkManager answers before the connection is complete, so this
+        waits for the result.
         """
         connection = open_dbus_connection(bus="SYSTEM")
         try:
@@ -581,11 +487,9 @@ class NetworkManagerBackend(WifiBackend):
                     "ooo", (profile_path, device_path, target["path"]),
                 )[0]
             else:
-                # A brand-new profile — just enough settings to identify
-                # the network; NetworkManager itself asks our registered
-                # NetworkManagerAgent for the passphrase via GetSecrets,
-                # same one-keypress "Connect() just works, an agent
-                # handles the interactive part" shape iwd.py already has.
+                # A new profile with only the name of the network.
+                # NetworkManager asks our agent for the password
+                # (GetSecrets).
                 new_settings = {"802-11-wireless": {"ssid": ("ay", ssid.encode("utf-8"))}}
                 reply = _call(
                     connection, ROOT_PATH, IFACE_ROOT, "AddAndActivateConnection",
@@ -605,18 +509,10 @@ class NetworkManagerBackend(WifiBackend):
                     connection, active_connection_path, IFACE_PROPERTIES, "GetAll", "s", (IFACE_ACTIVE_CONNECTION,),
                 )[0]
             except DBusErrorResponse:
-                # A real race, not a hypothetical one — found live with
-                # a wrong passphrase: NetworkManager tears the
-                # ActiveConnection object down almost immediately once
-                # activation fails, so the NEXT poll iteration can land
-                # on an already-vanished object ("UnknownMethod: Object
-                # does not exist at path ...") before this loop ever
-                # gets to see State go to "failed" on it. The object
-                # being gone IS the failure signal here — fall through
-                # to the exact same StateReason lookup the real
-                # "failure" outcome below already uses (device_path is
-                # the physical device, not this per-attempt object, so
-                # it's still there to ask).
+                # After a failure, NetworkManager removes this object almost
+                # immediately, and then the call gives "UnknownMethod". This
+                # also means that the connection failed. The reason is on
+                # the device, which still exists.
                 outcome = "failure"
             else:
                 outcome = _activation_outcome(props["State"][1])
@@ -640,11 +536,7 @@ class NetworkManagerBackend(WifiBackend):
             connection.close()
 
     def scan(self) -> None:
-        """Fire-and-forget: RequestScan() schedules NetworkManager's
-        own scan and returns immediately, same shape as iwd's Station.
-        Scan(). See is_scanning() for how this backend tracks real
-        completion (LastScan has no boolean equivalent to poll).
-        """
+        """Start a scan. It does not wait for the result, see is_scanning()."""
         connection = open_dbus_connection(bus="SYSTEM")
         try:
             device_path = self._wifi_device_for_action(connection)
@@ -657,15 +549,10 @@ class NetworkManagerBackend(WifiBackend):
             connection.close()
 
     def is_scanning(self) -> bool:
-        """Real ground truth for whether a scan THIS backend instance
-        itself triggered is still in progress — genuinely narrower
-        than IwdBackend.is_scanning()/BluezBackend.is_discovering(),
-        which both poll a live daemon boolean and so correctly report
-        externally-triggered scans too. NetworkManager gives no way to
-        detect an externally-triggered scan's progress at all (no
-        boolean equivalent to iwd's Scanning exists) — this can only
-        ever know about a scan started via this backend's own scan()
-        call. Documented limitation, not silently accepted.
+        """True while a scan from this backend is in progress.
+
+        A scan that a different program started is not known here, because
+        NetworkManager does not tell.
         """
         if self._scan_baseline is None:
             return False
@@ -689,14 +576,8 @@ class NetworkManagerBackend(WifiBackend):
         return _call(connection, device_path, IFACE_PROPERTIES, "Get", "ss", (IFACE_WIRELESS, "LastScan"))[0][1]
 
     def forget(self, ssid: str) -> None:
-        """Settings.Connection.Delete() on the profile matching this
-        ssid — NetworkManager's "known network" is a whole separate
-        Connection object (see this module's own docstring, point 3),
-        not a sub-object of the scan result the way iwd's KnownNetwork
-        is, so deleting it means finding that profile first, same
-        find_known_profile_for_ssid() lookup connect() already uses.
-        No profile found (never was known) is silently a no-op, same
-        tolerance connect()/IwdBackend.forget() both have.
+        """Delete the saved profile of this network. If there is none, do
+        nothing.
         """
         connection = open_dbus_connection(bus="SYSTEM")
         try:
@@ -708,18 +589,11 @@ class NetworkManagerBackend(WifiBackend):
             connection.close()
 
     def connect_hidden(self, ssid: str) -> None:
-        """Same AddAndActivateConnection path connect()'s own "no saved
-        profile" branch already takes, with hidden=True added to the
-        wireless settings — NetworkManager has no separate "connect
-        hidden" method the way iwd's Station.ConnectHiddenNetwork() is;
-        it's the identical AddAndActivateConnection call, just told the
-        AP it's matching against won't itself broadcast the SSID.
-        Needs a target AccessPoint path same as connect() — a hidden
-        network still shows up as an AP entry with an empty decoded
-        SSID once actually in range (NetworkManager can detect a hidden
-        AP's presence via probe requests even without knowing its
-        name), so the closest current in-range AP with no visible SSID
-        is used as the association target.
+        """Connect to a hidden network.
+
+        This is the same as connect() for a new network, but with
+        hidden=True. The call needs an access point, so it uses the first
+        one that has no name.
         """
         connection = open_dbus_connection(bus="SYSTEM")
         try:
@@ -740,10 +614,7 @@ class NetworkManagerBackend(WifiBackend):
             connection.close()
 
     def get_adapter_info(self) -> AdapterInfo | None:
-        """None only when no wifi device could be found at all — see
-        WifiBackend's own contract. model/vendor/supported_modes always
-        stay None here (no NetworkManager equivalent — see
-        _build_adapter_info()'s own docstring)."""
+        """Return an AdapterInfo, or None if there is no WiFi device."""
         connection = open_dbus_connection(bus="SYSTEM")
         try:
             device_path = self._find_wifi_device(connection)
@@ -754,18 +625,16 @@ class NetworkManagerBackend(WifiBackend):
             wireless_enabled = _call(
                 connection, ROOT_PATH, IFACE_PROPERTIES, "Get", "ss", (IFACE_ROOT, "WirelessEnabled"),
             )[0][1]
-            # See _last_scan_to_iso()'s own docstring for why LastScan
-            # needs this — it's CLOCK_BOOTTIME-relative, not wall-clock.
+            # LastScan uses a different clock, see _last_scan_to_iso().
             boottime_offset = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
             return _build_adapter_info(device_props, wireless_props, wireless_enabled, boottime_offset)
         finally:
             connection.close()
 
     def set_powered(self, powered: bool) -> None:
-        """NetworkManager's own wifi radio switch is a single top-level
-        property on the root manager object (WirelessEnabled) — unlike
-        iwd's per-Adapter Powered, there's exactly one of these
-        regardless of how many wifi devices exist."""
+        """Turn WiFi on or off. NetworkManager has one switch for all WiFi
+        devices.
+        """
         connection = open_dbus_connection(bus="SYSTEM")
         try:
             _call(
@@ -776,34 +645,14 @@ class NetworkManagerBackend(WifiBackend):
             connection.close()
 
     def get_connection_diagnostics(self) -> ConnectionDiagnostics | None:
-        """Best-effort — narrower than iwd's own StationDiagnostic-
-        backed version (see ConnectionDiagnostics' own docstring for
-        the full field-by-field reasoning). NetworkManager's own
-        AccessPoint object exposes Frequency directly, and the same
-        Flags/WpaFlags/RsnFlags this backend's own classify_security()
-        already reads for every OTHER access point — the active AP's
-        real, currently-negotiated security, not a separately-cached
-        "network type" the way iwd's own Network.Type is; unlike iwd,
-        this backend genuinely has no second, potentially-different
-        answer to reconcile for a transition-mode AP, classify_security()
-        already makes the identical "psk wins" simplification either
-        way. cipher stays None — no directly equivalent NetworkManager
-        property without deeper 802.1X introspection this pass didn't
-        build; an honest gap, not a silently wrong guess. channel IS
-        derived — see frequency_to_channel()'s own docstring for why NM
-        needs that where iwd doesn't.
+        """Return data about the current connection, or None if there is none.
 
-        tx_bitrate: Device.Wireless's own "Bitrate" property, already
-        Kb/s (divided by 1000 here for ConnectionDiagnostics' Mb/s
-        unit). rssi/rx_bitrate: NOT from D-Bus at all (NetworkManager's
-        own API has neither — see _read_iw_link()'s own docstring) —
-        `iw dev <iface> link`, the kernel's own nl80211 view, best-
-        effort and optional (None, None on anything from a missing `iw`
-        binary to just not being connected, never breaking the rest of
-        this otherwise-D-Bus-sourced result). ip_address: resolved the
-        exact same way iwd.py's own get_connection_diagnostics() does,
-        via netinfo.get_ipv4_address() keyed off this device's own
-        "Interface" property.
+        - frequency, security: from the active access point.
+        - channel: calculated from the frequency.
+        - tx_bitrate: from Device.Wireless, changed from Kb/s to Mb/s.
+        - rssi, rx_bitrate: from `iw`, see _read_iw_link().
+        - ip_address: from netinfo.get_ipv4_address().
+        - cipher: None, because NetworkManager does not give it.
         """
         connection = open_dbus_connection(bus="SYSTEM")
         try:

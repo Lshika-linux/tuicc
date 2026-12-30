@@ -1,17 +1,7 @@
-"""Shared window-title condensing logic.
+"""Makes window titles shorter, for the sidebar and the preview.
 
-Extracted out of modules/sidebar.py (which had the only copy) so
-modules/preview.py can show the same "what's actually running" text
-instead of just the raw app_id — without it, a kitty window running
-htop and another running cava both showed as plain "kitty" in the
-preview module, even though the sidebar was already condensing the
-exact same windows' titles down to "htop"/"cava" via this very logic.
-
-Kept top-level (src/tuicc/, not modules/) rather than having preview.py
-import across sidebar.py directly — no other pair of modules imports
-from each other today, and this keeps that true. Same "pull it out to
-a shared top-level file" precedent as windowed_list.py (extracted from
-media.py's scrollable-list mechanic once sysmon.py needed it too).
+A terminal with htop then shows "htop" and not only "kitty". This is a
+separate file, because no module imports a different one.
 """
 
 import re
@@ -21,15 +11,11 @@ _TITLE_SPLIT_RE = re.compile(r"\s+[-—–|]\s+")
 
 
 def condense_title(app, title, cfg):
-    """Condensed window title — only the part that adds information
-    beyond the app's own name. Empty string = nothing useful to show.
+    """The part of the title that tells more than the name of the app, or "".
 
-    Which app_ids count as "terminal" or "browser" comes from
-    [title_condense] in config.toml, not hardcoded here — the shape of
-    the heuristic (terminals show the full title, browsers show just
-    the site name, everything else shows its first segment) is generic
-    across WMs and users, but *which apps* fall into which bucket is
-    specific to whoever's config it is.
+    A terminal shows its full title, a browser the name of the site, and all
+    other apps the first part. [title_condense] in the config tells which
+    apps are terminals and browsers.
     """
     app_l = (app or "").lower()
     title = (title or "").strip()
@@ -37,15 +23,8 @@ def condense_title(app, title, cfg):
         return ""
 
     if app_l in cfg.terminal_apps:
-        # A bare "~" is the shell's own idle-prompt title (home
-        # directory, nothing running) — found live, GitHub issue #8
-        # follow-up (2026-08-31): several bare shells crammed into one
-        # stacked group's narrow corner labels all showed a
-        # meaningless "-~" suffix, read as if it were real info when
-        # it's really "nothing to add", the exact same case the
-        # generic bucket's own app_id-equals check below already
-        # covers — just reached through a different literal value
-        # since terminal titles are shown verbatim, not app_id itself.
+        # "~" is the title of a shell in the home directory. It tells
+        # nothing.
         if title == "~":
             return ""
         return title

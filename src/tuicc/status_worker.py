@@ -1,24 +1,14 @@
-"""Generic background-polling worker: one thread that polls every
-domain in turn, a short-lived one per domain that has actions to run, a
-pending set, a cached snapshot per domain and a poll interval — the pattern
-connectivity/worker.py's own ConnectivityWorker used to hardcode for
-wifi+bluetooth specifically, generalized so control/media/system
-monitor domains can register against the same worker instead of each
-writing their own thread/lock/queue plumbing. See CLAUDE/VISION.md's R3
-section for why there's no thin ConnectivityWorker wrapper class kept
-around this, and for the poll_interval-per-domain story.
+"""StatusWorker: reads values in the background and runs actions.
 
-No-silent-failure lands here: a domain's poll() exception is captured
-into that domain's own last_error, and the cached snapshot becomes None
-(not []) for that round, so a module can tell "genuinely nothing there"
-apart from "couldn't check" — see modules/connectivity.py's _build_rows.
+Each domain ("wifi", "audio") has a poll function and actions. One thread
+polls all domains. The actions of a domain run in their own thread.
 
-Action failures (e.g. a connect() call raising) get the same treatment
-in a separate `_action_errors` dict, not reused from poll's `_errors` —
-a domain is always polled right after an action on it, so sharing a slot
-would let a successful poll silently clobber an unread action error.
-Cleared at the start of every
-new action attempt for the domain, not by a subsequent poll.
+If a poll fails, the error is stored and the value is None. Thus a module
+can show the difference between "nothing there" ([]) and "not known" (None).
+
+Errors of actions are stored separately. After an action, the domain is
+always polled, and a successful poll would delete the error. An action error
+is cleared when the next action starts.
 """
 
 import threading
@@ -34,25 +24,17 @@ PAUSED_POLL_SECONDS = 30
 
 @dataclass
 class Domain:
-    """One thing this worker polls and/or acts on — "wifi"/"bluetooth"
-    today, "control"/"media"/"system" once R5/R6 land. `poll` is a
-    zero-argument callable returning the domain's current state as a
-    list (WifiNetwork/BluetoothDevice objects today — whatever a
-    future domain's own model type is). `actions` maps an action name
-    (e.g. "connect") to a one-argument callable; a read-only domain
-    (system monitor's CPU/RAM, say) just leaves it empty —
-    request_action() against an unregistered action name is a no-op,
-    not a crash, same "degraded, not broken" tolerance the Provider
-    contract's optional methods get.
+    """One thing that the worker reads or changes.
+
+    `poll` has no argument and returns the current value. `actions` maps a
+    name ("connect") to a function with one argument. It can be empty. An
+    unknown action does nothing.
     """
     name: str
     poll: Callable[[], list]
     actions: dict = field(default_factory=dict)
-    # None (the default) means "use StatusWorker's own shared
-    # poll_interval". A domain can override with a shorter value when
-    # something outside tuicc's own control can change it between
-    # polls (audio's default sink, media's now-playing) — see
-    # CLAUDE/VISION.md's R3 section for the concrete story.
+    # None: use the interval of the worker. A shorter interval is for values
+    # that other programs change, such as the default audio output.
     poll_interval: float | None = None
     # {action name: what to call it when it fails}, for actions that
     # have no row of their own to show an error on: take_failures()
@@ -68,32 +50,21 @@ class Domain:
 class StatusWorker:
     def __init__(self, domains: list[Domain], poll_interval=5):
         self._domains = {domain.name: domain for domain in domains}
-        self._poll_interval = poll_interval  # shared default — see Domain.poll_interval's own docstring
-        # Per-domain, not one shared value — a domain with its own
-        # (shorter) poll_interval becomes due on its own schedule,
-        # independent of every other domain's. -inf, not 0.0: the due
-        # check is `now - last_poll > interval` against
-        # time.monotonic(), whose reference point is undefined (on a
-        # freshly-started container it can start near 0) — 0.0 would
-        # make the first poll wait out poll_interval on such a
-        # machine instead of firing immediately.
+        self._poll_interval = poll_interval  # the default, see Domain.poll_interval
+        # The time of the last poll for each domain. The start value is
+        # -inf, not 0, because time.monotonic() can start near 0, and the
+        # first poll must run immediately.
         self._last_poll = {name: float("-inf") for name in self._domains}
 
         self._lock = threading.Lock()
-        # None (not []) until the first poll actually completes, same
-        # "unknown, not yet empty" value a real error also produces —
-        # see get()'s docstring for why that's the right initial value,
-        # not a silent-seeming [].
+        # None until the first poll is complete, because the value is not
+        # known yet.
         self._snapshots = {name: None for name in self._domains}
         self._errors = {name: None for name in self._domains}
-        # A domain's last requested action's error, kept separate from
-        # _errors (poll errors) above — see the module docstring for why.
+        # Errors of actions, separate from errors of polls.
         self._action_errors = {name: None for name in self._domains}
-        # Which request_action() pending_key the current _action_errors
-        # entry actually belongs to — see get_action_error_for()'s own
-        # docstring for why a plain per-DOMAIN error isn't enough for a
-        # domain whose items share one domain name (wifi/bluetooth:
-        # many networks/devices, one "wifi"/"bluetooth" domain each).
+        # The pending_key of the action that failed, see
+        # get_action_error_for().
         self._action_error_keys = {name: None for name in self._domains}
 
         self._failures = []  # announced failures nobody has taken yet
@@ -131,54 +102,36 @@ class StatusWorker:
         return True
 
     def domain_names(self) -> set:
-        """The set of domain names this worker owns — combined_status.py's
-        CombinedStatus facade uses this (and push_worker.py's own
-        identical method) once at construction time to build its
-        domain-name -> worker routing table, so modules never need to
-        know which of the two workers a given domain actually lives in.
+        """The domains of this worker. CombinedStatus uses this to find the
+        worker for a domain.
         """
         return set(self._domains.keys())
 
     def get(self, domain_name):
-        """domain_name's cached snapshot — a list, or None if the last
-        poll for it errored (or hasn't completed yet, e.g. right after
-        start()). Never blocks on a live poll; always reads the cache.
+        """The last value of a domain, or None if it is not known (no poll yet,
+        or an error). This does not wait for a poll.
         """
         with self._lock:
             return self._snapshots[domain_name]
 
     def get_error(self, domain_name):
-        """The exception message from domain_name's last poll, or None
-        if it last succeeded (or hasn't been attempted yet — same
-        "unknown, not a claim of success" value as get()'s own None,
-        see modules/connectivity.py's _build_rows for how the two
-        together decide what to render).
-        """
+        """The error of the last poll, or None."""
         with self._lock:
             return self._errors[domain_name]
 
     def get_action_error(self, domain_name):
-        """The exception message from domain_name's last REQUESTED
-        ACTION, or None if it last succeeded (or no action has been
-        requested yet). Cleared at the start of every new action
-        attempt for that domain (see _run()) — not by a subsequent
-        successful poll, unlike get_error() above; a poll and an
-        action are different things that just happen to share a
-        _run() iteration.
+        """The error of the last action, or None. The next action clears it, a
+        poll does not.
         """
         with self._lock:
             return self._action_errors[domain_name]
 
     def get_action_error_for(self, domain_name, key):
-        """Same as get_action_error(domain_name) above, but returns None
-        unless the error actually belongs to THIS specific key.
-        get_action_error() alone is domain-wide, exactly right for
-        control.py (one "toggle:i" domain per item) but wrong for wifi/
-        bluetooth, where many networks/devices share one domain —
-        without this, selecting a different network after an earlier
-        one's connect attempt failed would still show that earlier
-        network's stale error. `key` is the same identity
-        request_action()'s `pending_key` param uses.
+        """The error of the last action, but only if it was for this key.
+
+        All networks share the domain "wifi". Without this, the error of one
+        network would show for a different one. `key` is the pending_key of
+        request_action().
         """
         with self._lock:
             if self._action_error_keys[domain_name] != key:
@@ -201,14 +154,10 @@ class StatusWorker:
             return len(self._pending) > 0
 
     def request_action(self, domain_name, action_name, arg=None, pending_key=None):
-        """arg is whatever the registered action callable needs — a
-        single id (ssid/device_id) for wifi/bluetooth, or a
-        tuple/whatever shape a domain's own action expects (e.g.
-        audio's set_volume(sink_id, percent)). pending_key is what
-        is_pending()/has_pending() track — defaults to arg, but should
-        be passed explicitly when arg isn't itself a sensible pending
-        identity (audio wants "is THIS SINK adjusted", not "is this
-        exact tuple pending").
+        """Ask the worker to run an action.
+
+        `arg` is the argument for the action. pending_key is the name for
+        is_pending(). If it is not given, it is `arg`.
         """
         if pending_key is None:
             pending_key = arg
@@ -218,10 +167,12 @@ class StatusWorker:
         self._wake.set()
 
     def _start_actions(self):
-        """Actions run beside the polling, not in between: connecting
-        headphones can take half a minute, and pairing or a passphrase
-        as long as the user does. Everything else would stand still for
-        that long. Those of one domain still run one after another."""
+        """Run the actions in separate threads.
+
+        A connection can take half a minute or wait for the user, and the
+        polls must continue. The actions of one domain run one after the
+        other.
+        """
         with self._lock:
             idle = {domain_name for domain_name, *_ in self._action_queue} - self._acting
             self._acting |= idle
@@ -267,12 +218,8 @@ class StatusWorker:
             with self._lock:
                 acted_domain_names, self._acted = self._acted, set()
 
-            # Per-domain due check, not one shared "poll everything or
-            # nothing" gate — a domain just acted on is always re-polled
-            # immediately (so an action's real effect gets confirmed
-            # promptly, same reasoning as before), everything else
-            # becomes due on its OWN poll_interval (Domain.poll_interval
-            # if set, else this worker's shared default).
+            # A domain is polled when its interval ends, and also
+            # immediately after an action, so that the result shows.
             now = time.monotonic()
             paused = self._paused.is_set()
             due = {

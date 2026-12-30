@@ -1,26 +1,23 @@
-"""Change subscription shared by the sway and i3 providers: both speak
-the same i3 IPC event protocol through i3ipc, so the listener is written
-once. Used by Provider.subscribe_changes(); see tree_refresh.py for why
-tuicc listens instead of re-reading the tree every frame.
+"""Tells tuicc when the WM tree changes. sway and i3 both use this file,
+because their events are the same. See tree_refresh.py.
 """
 
 import threading
 
 from i3ipc import Connection, Event
 
-# Everything that can change what WMState reports: windows opening,
-# closing, moving, being renamed or (re)focused (including tuicc's own
-# window coming back from the scratchpad), workspaces appearing or
-# switching, outputs being plugged in.
+# All events that can change WMState: windows, workspaces and outputs. The
+# window of tuicc is included.
 SUBSCRIBED_EVENTS = (Event.WINDOW, Event.WORKSPACE, Event.OUTPUT)
 
 
 def subscribe(socket_path, on_change, on_lost, connection_factory=Connection) -> bool:
-    """Opens a SECOND connection (an i3ipc connection that is running
-    its event loop can't also serve the main thread's requests) and
-    calls on_change() from a daemon thread for every subscribed event.
-    on_lost() runs once when that loop ends for any reason. False if
-    the connection can't be opened, so the caller keeps polling.
+    """Call on_change() for each event, from a separate thread.
+
+    This opens a second connection, because the first one cannot wait for
+    events and answer requests at the same time. on_lost() runs one time
+    when the connection ends. If it cannot be opened, return False. The
+    caller then reads the tree in each frame.
     """
     try:
         conn = connection_factory(socket_path=socket_path)

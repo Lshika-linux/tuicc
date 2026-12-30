@@ -1,4 +1,4 @@
-"""i3 provider — translates i3's IPC tree into tuicc's generic model."""
+"""Provider for i3: changes the i3 tree into the model of tuicc."""
 
 import os
 import subprocess
@@ -20,15 +20,11 @@ _NET_WM_PID = "_NET_WM_PID"
 
 
 def _x11_pid_for_window(xid: int) -> int | None:
-    """PID via the standard _NET_WM_PID EWMH property, read directly
-    from the X server. i3's own IPC tree has no pid field (see
-    _leaf_to_window's comment below) — this is the fallback Provider.
-    resolve_pid() uses instead, since i3 runs on X11 and well-behaved
-    X11 clients set this hint themselves. Best-effort: broad exception
-    handling is deliberate here, matching resolve_pid()'s contract
-    (None means "couldn't find out", never an error) — X11 failure
-    modes (no DISPLAY, window already closed, client didn't set the
-    hint) are numerous and not this function's job to distinguish.
+    """The pid of a window from the X11 property _NET_WM_PID, or None.
+
+    i3 does not give the pid. Many things can fail here (no DISPLAY, the
+    window closed, the app did not set the property). They all mean "not
+    known", so all errors are caught.
     """
     try:
         d = display.Display()
@@ -47,22 +43,12 @@ def _x11_pid_for_window(xid: int) -> int | None:
     return int(prop.value[0])
 
 
-# The mark mark_self() applies to tuicc's own window, so parse_tree() can
-# filter it back out — otherwise tuicc would list itself as a window in
-# its own sidebar/preview.
+# The start of the mark on the window of tuicc. parse_tree() leaves out
+# windows with this mark.
 #
-# This is a PREFIX, not a fixed mark, because sway/i3 marks must be
-# globally unique across the whole tree — "each identifier can only be
-# set on a single window at a time" (sway(5), shared by i3's IPC).  A
-# shared literal string breaks the moment a second tuicc instance runs:
-# its mark_self() call would silently STEAL the mark away from the first
-# instance (marks move, they don't duplicate), so the first instance
-# would immediately stop filtering itself out. Suffixing with the
-# process's own PID makes each instance's mark genuinely unique, so
-# multiple tuicc windows can coexist without stealing each other's mark
-# — and since filtering below checks the prefix, not an exact match,
-# every tuicc instance still correctly excludes every OTHER tuicc window
-# too, not just its own.
+# The pid comes after it, because a mark can be on only one window. If two
+# instances used the same mark, the second would take it from the first. All
+# instances look only for the start, so each one also leaves out the others.
 MARK_PREFIX = "_tuicc_self_"
 
 # The name of the workspace that holds what is in the scratchpad.
@@ -86,11 +72,9 @@ def _leaf_to_window(leaf, rect, ws_rect, floating, tab_info=None):
         focused=leaf.focused,
         rect=(x, y, w, h),
         floating=floating,
-        # i3's GET_TREE has no "pid" property (unlike sway's) — verified
-        # against i3's own IPC docs. Window.pid stays at its None default;
-        # code that needs a pid on i3 goes through I3Provider.resolve_pid()
-        # instead (X11 lookup, on demand — not cheap enough for every
-        # window on every frame, see that method's docstring).
+        # The i3 tree has no pid, so Window.pid stays None. resolve_pid()
+        # asks X11 for it, but this is too slow for all windows in each
+        # frame.
         tab_group_id=group_id,
         tab_group_layout=group_layout,
         tab_active=active,
@@ -103,11 +87,10 @@ def _is_tuicc_self(leaf) -> bool:
 
 
 def _stale_self_marks(tree, is_descendant=is_descendant_of) -> list:
-    """Same check as sway.py's version (see its docstring), but i3's
-    GET_TREE has no pid field, so the window's owning pid comes from
-    _x11_pid_for_window(). A failed lookup (no DISPLAY, window gone, no
-    EWMH hint) is inconclusive, not stale: wrongly stripping a legit
-    mark is worse than keeping a stale one a while longer.
+    """The marks of tuicc on windows that are not tuicc, see sway.py.
+
+    The pid of the window comes from X11. If it is not known, the mark
+    stays, because to remove a correct mark is worse.
     """
     stale = []
 
@@ -117,7 +100,7 @@ def _stale_self_marks(tree, is_descendant=is_descendant_of) -> list:
                 try:
                     mark_pid = int(mark[len(MARK_PREFIX):])
                 except ValueError:
-                    continue  # not this format at all — not ours to touch
+                    continue  # a different format, so not a mark of tuicc
                 real_pid = _x11_pid_for_window(node.window) if node.window else None
                 if real_pid is not None and not is_descendant(mark_pid, real_pid):
                     stale.append((str(node.id), mark))
@@ -141,25 +124,23 @@ def _window_to_mark(tree, app_id: str, is_descendant=is_descendant_of):
 
 
 def _own_window(tree):
-    """The window with THIS process's own exact mark, None if there is
-    none (mark_self() hasn't run or found anything yet). Not
-    _is_tuicc_self()'s broader prefix check: this must never find
-    another tuicc's window."""
+    """The window of this instance, or None if it has no mark. This compares
+    the full mark, so it does not find other instances.
+    """
     mark = f"{MARK_PREFIX}{os.getpid()}"
     return next((node for node in tree if mark in node.marks), None)
 
 
 def _self_focused(tree) -> bool | None:
-    """Whether tuicc's own window has the focus, None if it isn't in the
-    tree. Provider.self_focused() is the thin IPC-issuing wrapper around
-    it, same shape as sway.py's own."""
+    """True if the window of tuicc has the focus, None if it is not in the
+    tree. See Provider.self_focused().
+    """
     own = _own_window(tree)
     return own.focused if own is not None else None
 
 
 def _self_region_id(tree) -> str | None:
-    """The workspace tuicc's own window is on, None while it's in the
-    scratchpad."""
+    """The workspace of the window of tuicc, or None in the scratchpad."""
     own = _own_window(tree)
     workspace = own.workspace() if own is not None else None
     return str(workspace.num) if workspace is not None and workspace.name != SCRATCHPAD else None
@@ -199,9 +180,10 @@ def parse_tree(tree) -> WMState:
         for leaf, container in windows_in_order(workspace):
             if _is_tuicc_self(leaf):
                 continue
-            # i3 puts every floating window into a container of its own,
-            # and brings the window's own rect up to date only once its
-            # workspace is on a screen. The container's is always right.
+            # In i3, each floating window is in its own container. The
+            # position of the window itself is correct only after its
+            # workspace was visible. The position of the container is always
+            # correct.
             alone = container is not None and container.nodes[:1] == [leaf]
             windows.append(_leaf_to_window(
                 leaf, container.rect if alone else leaf.rect, ws_rect,
@@ -224,8 +206,8 @@ def parse_tree(tree) -> WMState:
 class I3Provider(Provider):
     def __init__(self, conn=None):
         self.conn = conn or Connection()
-        # Set by mark_self(): only a criteria-based mark is known to sit
-        # on tuicc's own window, see can_hide_self().
+        # mark_self() sets this. Only a mark by app_id is always on the
+        # window of tuicc, see can_hide_self().
         self._marked_by_app_id = False
 
     def focus_region(self, region_id: str) -> None:
@@ -236,10 +218,11 @@ class I3Provider(Provider):
 
     @contextmanager
     def _fullscreen_lifted(self, region_id: str | None):
-        """Takes tuicc's window out of fullscreen while windows are being
-        moved on its own workspace. As long as a fullscreen window there
-        has the focus, i3 moves nothing onto that workspace and no tiled
-        window out of its container, and still reports success. See
+        """Turn off the fullscreen of tuicc while windows move on its
+        workspace.
+
+        While a fullscreen window there has the focus, i3 does not move
+        windows to this workspace, but it reports success. See
         CLAUDE/NOTES/wm-quirks.md#i3-no-moves-under-fullscreen.
         """
         own = _own_window(self.conn.get_tree())
@@ -268,21 +251,15 @@ class I3Provider(Provider):
         mark = f"{MARK_PREFIX}{os.getpid()}"
         self._marked_by_app_id = bool(app_id)
         if app_id:
-            # No focus-timing assumption at all, so this is immune to the
-            # race the fallback below has. i3 is X11-only, no "app_id"
-            # concept — its criteria keyword is "class" (see
-            # _leaf_to_window mapping window_class into the generic
-            # model's app_id field for the same reason).
+            # This does not depend on the focus. i3 has no app_id, so the
+            # class of the window is used.
             own = _window_to_mark(self.conn.get_tree(), app_id)
             criteria = f"con_id={own.id}" if own is not None else f'class="{app_id}"'
             self.conn.command(f"[{criteria}] mark --add {mark}")
             return
-        # KNOWN LIMITATION (fallback only, when no self_app_id is
-        # configured): assumes tuicc's own window is whichever one is
-        # currently focused at call time — see
-        # CLAUDE/NOTES/known-limitations.md#mark-self-focus-race for the
-        # concrete failure mode and why setting self_app_id sidesteps it
-        # entirely (see defaults/config.toml's own comment on it).
+        # No self_app_id in the config: mark the focused window. It can be a
+        # different window, see
+        # CLAUDE/NOTES/known-limitations.md#mark-self-focus-race.
         self.conn.command(f"mark --add {mark}")
 
     def cleanup_stale_self_marks(self) -> None:
@@ -360,16 +337,11 @@ class I3Provider(Provider):
             return tiled_tree.move_window_to_group(self.conn, window_id, container_id)
 
     def copy_to_clipboard(self, text: str) -> bool:
-        """xclip — the standard X11 clipboard CLI, matching this
-        provider's own X11-ness the way sway.py's wl-copy matches
-        Wayland. xclip daemonizes itself on a successful set (X11's own
-        clipboard semantics require the owning process to stay alive
-        to keep serving the selection, unlike Wayland's compositor-
-        mediated wl-copy) — subprocess.run() returning just means the
-        SET succeeded, not that the daemonized child has exited too.
-        Missing binary/any subprocess failure both just return False —
-        see Provider's own docstring for why this degrades rather than
-        raising.
+        """Copy text with xclip and return True if this worked.
+
+        xclip continues in the background, because in X11 the owner of the
+        text must stay alive. If xclip is not installed or fails, the result
+        is False.
         """
         try:
             subprocess.run(["xclip", "-selection", "clipboard"], input=text.encode(), check=True)

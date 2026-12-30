@@ -1,43 +1,31 @@
 #!/usr/bin/env python3
-"""Single-keybind summon/dismiss/focus toggle for tuicc on i3.
+"""One key for tuicc on i3: start it, show it or hide it.
 
-Same idea as contrib/sway/tuicc_toggle.py — see that file's docstring
-for the full explanation of why the "not focused" case needs to check
-which workspace currently holds the window, not just call
-`scratchpad show` blindly, and for the full reasoning behind the
-config-driven fullscreen behavior below. The only real differences
-here: i3-msg instead of swaymsg, and i3's criteria match on `class`,
-not `app_id` (i3 is X11-only — kitty's `--app-id` flag sets the X11
-WM_CLASS class from the same invocation, which is what
-`window_properties.class` below reads back).
+  - tuicc does not run            -> start it
+  - tuicc has the focus           -> hide it (move it to the scratchpad)
+  - tuicc runs, without the focus -> show it, or go to it
+
+`scratchpad show` hides a window that is already visible. Thus the script
+first finds out which workspace the window is on.
 
 Setup:
-  1. Edit APP_ID/TUICC_MAIN below to match your own setup (or leave
-     them as-is if you're following README's documented launch
-     command verbatim).
+  1. Set APP_ID and TUICC_MAIN below. If you use the start command from
+     the README, only TUICC_MAIN is necessary.
   2. Make this file executable: chmod +x tuicc_toggle.py
-  3. Bind a key to it, e.g. (i3 config):
+  3. Add this to the i3 config, in place of the line that starts tuicc:
        for_window [class="tuicc_scratch"] floating enable
        bindsym $mod+Tab exec --no-startup-id ~/scripts_i3/tuicc_toggle.py
-     replacing whatever direct `exec --no-startup-id kitty --app-id ...`
-     line README's "Summoning tuicc" section has you start with. Don't
-     also keep a static `for_window [class="tuicc_scratch"] move
-     scratchpad` rule alongside this script — see the for_window note
-     in README's toggle-script paragraph for why that combination
-     hides tuicc again immediately after this script's first launch,
-     before you ever see it. `floating enable` alone is enough; this
-     script does the scratchpad move/show itself.
 
-Fullscreen is config-driven, not hardcoded here: this script reads
-`[wm] fullscreen_only` from tuicc's own ~/.config/tuicc/config.toml
-(install.sh sets this for you, matching whatever you answer its own
-fullscreen prompt) and, if true, chains `, fullscreen enable` onto the
-"scratchpad show"/"focus" actions below (never onto "move scratchpad"
-— you're hiding it there, not showing it). Why re-assert it at all:
-see CLAUDE/NOTES/wm-quirks.md#fullscreen-drop-on-map (i3 shares this
-sway behavior). If `fullscreen_only` is false (the default) or
-config.toml can't be read, this script just does plain floating
-show/focus.
+Do not keep a `for_window ... move scratchpad` rule. It hides tuicc
+immediately after the start.
+
+i3 identifies a window by its class. The option `--app-id` of kitty also
+sets the class.
+
+If `fullscreen_only` in ~/.config/tuicc/config.toml is true, the script
+turns fullscreen on each time it shows tuicc. This is necessary, because i3
+turns it off when a different window opens. See
+CLAUDE/NOTES/wm-quirks.md#fullscreen-drop-on-map.
 """
 import json
 import subprocess
@@ -51,9 +39,8 @@ CONFIG_PATH = Path.home() / ".config" / "tuicc" / "config.toml"
 
 
 def _fullscreen_only() -> bool:
-    """Same default (False) and same "no config file yet = defaults"
-    behavior as tuicc's own config.py — this script deliberately
-    doesn't create or require config.toml to exist.
+    """The value of `fullscreen_only` in config.toml. If there is no file, it
+    is False, the same as in config.py.
     """
     try:
         with open(CONFIG_PATH, "rb") as f:

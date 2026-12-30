@@ -9,17 +9,18 @@ import shutil
 
 from tuicc.procmon import PROC_PATH, read_stat_fields
 
-# Sit between tuicc and the real terminal without being one.
+# These run between tuicc and the real terminal, but are not terminals.
 _MULTIPLEXERS = {"tmux", "screen", "zellij"}
 
 
 def terminal_argv(configured: str) -> list[str] | None:
-    """What goes in front of a terminal app's own command: [launcher]
-    terminal_command if set, else $TERMINAL, else the terminal tuicc
-    itself is running in. None if none of them is there.
+    """The start of the command for an app that needs a terminal, or None if no
+    terminal is found.
 
-    A single word gets "-e" added, which nearly every terminal takes. One
-    that needs something else is written out in full ("gnome-terminal --").
+    The first of these is used: [launcher] terminal_command, $TERMINAL, the
+    terminal of tuicc. If it is one word, "-e" is added, which almost all
+    terminals accept. For others, the user writes the full command
+    ("gnome-terminal --").
     """
     for command in (configured, os.environ.get("TERMINAL", "")):
         argv = shlex.split(command)
@@ -30,10 +31,11 @@ def terminal_argv(configured: str) -> list[str] | None:
 
 
 def own_terminal(pid: int, proc_path: str = PROC_PATH) -> str | None:
-    """The terminal pid runs in: its first ancestor that isn't attached
-    to the same tty, since that one holds the tty's other end. By name
-    and through $PATH, because the running binary may be one a package
-    wraps in a script (NixOS).
+    """The terminal that contains a process: its first ancestor that is not on
+    the same tty.
+
+    The result is a name from $PATH and not the path of the running file. On
+    NixOS, a script starts that file, and the script is necessary.
     """
     fields = read_stat_fields(pid, proc_path)
     tty = fields[4] if fields is not None else "0"
@@ -51,10 +53,11 @@ def own_terminal(pid: int, proc_path: str = PROC_PATH) -> str | None:
 
 
 def shell_directory(pid: int, proc_path: str = PROC_PATH) -> str | None:
-    """The folder the shell in terminal pid is in, None if pid isn't a
-    terminal or that folder is gone. A terminal is what has a child
-    leading a session on a tty of its own. With tabs or splits there are
-    several, then the first one it opened counts.
+    """The folder of the shell in a terminal, or None if pid is not a terminal
+    or the folder does not exist.
+
+    A process is a terminal if one of its children has its own session on a
+    tty. If there is more than one (tabs), the first one is used.
     """
     shells = []
     for name in os.listdir(proc_path):

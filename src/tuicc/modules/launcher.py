@@ -1,18 +1,12 @@
-"""Launcher module: find .desktop apps by typing from anywhere, launch
-the selected one on the workspace the sidebar marks for it
-(ctx.focus_id). Meanwhile the preview lists all of those found, see
-draw_preview(), or the launcher's own box a row of them if the layout
-has no preview.
+"""Launcher module: finds .desktop apps while the user types and opens the
+selected one on the workspace that the sidebar shows (ctx.focus_id).
 
-LauncherState and the functions below it are the typing-mode session
-layer — what main.py's loop used to hold as five loose local variables
-(typing_mode/search_query/search_selected_index/saved_selected_id/
-saved_active_module) plus inline key-handling. Same "pure function over
-an explicit value" style as resize_mode.py/help_mode.py: a dataclass is
-just the state, every function here takes one and mutates it, main.py
-still owns *when* to call them (and still owns active_module itself —
-see enter_typing_mode's docstring for why that one field stays outside
-this dataclass).
+The preview shows all apps that were found, see draw_preview(). If the
+layout has no preview, the launcher box shows them in one row.
+
+LauncherState contains the state while the user types. The functions here
+change it, and main.py decides when to call them. active_module stays in
+main.py.
 """
 
 import curses
@@ -31,8 +25,8 @@ from tuicc.keybinds import key_label
 from tuicc.wm_config_parser import bare_workspace_id
 
 
-# The user's own first: the first file of a given name wins, and people
-# override a system entry by putting a changed copy in their own dir.
+# The directory of the user comes first, because the first file with a name
+# is used. Thus the user can replace a file of the system.
 DESKTOP_DIRS = [
     os.path.expanduser("~/.local/share/applications"),
     os.path.expanduser("~/.local/share/flatpak/exports/share/applications"),
@@ -47,10 +41,8 @@ DESKTOP_DIRS = [
 ]
 
 _apps_cache = None
-# Extra search terms per app (Exec= program, GenericName=, Keywords=),
-# keyed by the same (name, exec_command, app_id_hint) tuple _apps_cache
-# holds. Kept beside the list rather than inside it so every consumer
-# of get_apps()'s 3-tuple shape stays untouched.
+# More words for the search: the program, GenericName= and Keywords=. The
+# key is the app tuple from _apps_cache.
 _apps_terms = {}
 # app -> AppDetails, for the same reason.
 _apps_details = {}
@@ -62,17 +54,17 @@ _apps_stamp = None
 
 class AppDetails(NamedTuple):
     """What else a .desktop file says about starting its app."""
-    desktop_id: str               # the file's own name
+    desktop_id: str  # the name of the file
     in_terminal: bool = False     # Terminal=true: no window of its own, see terminal.py
     directory: str | None = None  # Path=: where it wants to be started
     description: str = ""         # GenericName=, else Comment=
 
 
 def desktop_dirs_stamp():
-    """Cheap change detector for DESKTOP_DIRS: one stat per directory.
-    Resolved path + inode + mtime, not mtime alone: on NixOS these dirs
-    are symlinks into /nix/store, where every mtime is the epoch, so a
-    new generation only shows up as a different resolved path.
+    """A value that changes when DESKTOP_DIRS change.
+
+    It contains the resolved path, the inode and the mtime. The mtime alone
+    is not sufficient: on NixOS it never changes, only the path does.
     """
     stamp = []
     for d in DESKTOP_DIRS:
@@ -108,9 +100,8 @@ def _clean_exec(exec_line):
 
 
 def _exec_program(exec_cmd):
-    """Basename of the program an Exec= line actually runs, skipping an
-    `env VAR=value ...` prefix — "nautilus" for "nautilus --new-window",
-    which is what people type even though Name= says "Files".
+    """The name of the program in an Exec= line, without `env VAR=value`. Users
+    also type this name: "nautilus", when Name= is "Files".
     """
     for token in exec_cmd.split():
         if token == "env" or "=" in token:
@@ -120,10 +111,10 @@ def _exec_program(exec_cmd):
 
 
 def _scan_desktop_entries():
-    """scan_desktop_apps()'s list plus what doesn't fit in it, as (apps,
-    terms, details) — terms maps an app tuple to its Exec= program,
-    GenericName= and Keywords= entries, details to what _apps_details
-    holds.
+    """Read all .desktop files and return (apps, terms, details).
+
+    terms contains the additional search words of each app, details contains
+    what _apps_details needs.
     """
     apps = []
     terms = {}
@@ -192,15 +183,12 @@ def _scan_desktop_entries():
 
 
 def scan_desktop_apps():
-    """Scan DESKTOP_DIRS for .desktop files, return a sorted list of
-    (name, exec_command, app_id_hint) tuples. Skipped are entries that
-    say so themselves (NoDisplay=, Hidden=, a TryExec= program that isn't
-    installed) and ones without a usable Name=/Exec=. app_id_hint is
-    StartupWMClass= when set, else the file's
-    basename — used by pending_moves.py's app_id tier as a fallback
-    match signal for apps whose spawned pid never matches any window's
-    (a single-instance app asking an already-running instance to open
-    a window, then exiting itself).
+    """Find all apps: a sorted list of (name, exec_command, app_id_hint).
+
+    Apps with NoDisplay= or Hidden=, or with a TryExec= program that is not
+    installed, are left out. app_id_hint is StartupWMClass=, or else the
+    name of the file. pending_moves.py uses it to find the window of the app
+    if the process does not show it.
     """
     return _scan_desktop_entries()[0]
 
@@ -224,19 +212,24 @@ def app_details(app) -> AppDetails:
 
 
 def window_names(app) -> set[str]:
-    """What app's windows may be called. StartupWMClass= is meant for
-    X11. A Wayland app_id is supposed to be the .desktop file's own name,
-    and the two needn't be alike (VSCodium: "VSCodium", "codium")."""
+    """The possible app_ids of the windows of an app.
+
+    StartupWMClass= is for X11. On Wayland, the app_id is usually the name
+    of the .desktop file. The two can be different ("VSCodium", "codium").
+    """
     return {app[2], app_details(app).desktop_id}
 
 
 def app_of_window(app_id: str):
-    """The app whose windows are called app_id, None if there is none.
-    One that runs in a terminal isn't: that window is the terminal's.
+    """Find the app that owns windows with this app_id, or None.
 
-    A saved layout may be older than the app. Obsidian's windows have
-    been md.Obsidian and md.obsidian.Obsidian, so the last word will do
-    if only one app has it."""
+    An app that runs in a terminal is not found, because the window belongs
+    to the terminal.
+
+    A saved layout can contain an old app_id. Obsidian changed from
+    md.Obsidian to md.obsidian.Obsidian. Thus the last part of the name is
+    sufficient if only one app has it.
+    """
     apps = [app for app in _get_apps() if not app_details(app).in_terminal]
     wanted = app_id.lower()
     by_name = [app for app in apps if app[2].lower() == wanted]
@@ -249,15 +242,8 @@ def app_of_window(app_id: str):
 
 
 def get_apps():
-    """Public accessor for the same cached (name, exec_command,
-    app_id_hint) list _get_apps() already maintains for this module's
-    own fuzzy search — sysmon.py's own _friendly_app_name() reuses this
-    (a real window's app_id -> its .desktop entry's own display name)
-    rather than re-scanning DESKTOP_DIRS itself or keeping a second,
-    separate cache. Every other cross-module call in this codebase goes
-    through a public function (sessions_mode.is_expanded(), etc.), not
-    another module's own underscore-prefixed internals — this exists so
-    that convention holds here too.
+    """The list of apps for other modules, from the same cache as the search.
+    sysmon.py uses it to show the name of an app.
     """
     return _get_apps()
 
@@ -286,10 +272,9 @@ _WORD_START = r"(?:\b|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))"
 WORD, INSIDE = range(2)  # how a search fits a text, see _match()
 NAME, TERM = range(2)  # and what text: the app's name or one of its extra terms
 
-# The ways a search finds an app, as (group, place in it). What the best
-# group finds is shown, the other groups are for when it finds nothing.
-# One or two letters are inside of nearly every name, so for them it's
-# mostly the starts of words that count.
+# The ways in which a search finds an app: (group, position). Only apps from
+# the best group are shown. One or two letters are in almost all names, so
+# for them the start of a word is the most important.
 _WAYS = {(NAME, WORD): (0, 0), (NAME, INSIDE): (0, 1), (TERM, WORD): (0, 2), (TERM, INSIDE): (1, 0)}
 _WAYS_OF_ONE_OR_TWO_LETTERS = {(NAME, WORD): (0, 0), (TERM, WORD): (1, 0), (NAME, INSIDE): (2, 0), (TERM, INSIDE): (3, 0)}
 # If there's nothing else: the letters are in the name in that order, "vsc"
@@ -329,14 +314,15 @@ def _reason(query, app, terms) -> Reason | None:
 
 
 def filter_apps(query, apps, terms=None, launches=None):
-    """The apps query finds, best ones first. launches says how often each
-    was started, by AppDetails.desktop_id.
+    """Find the apps for a query, with the best ones first.
 
-    How they are found comes first (by a name typed in full, else see
-    _WAYS), or a much used app would be in the way of every other one.
-    Among equal ones the app that's started more often wins, then the one
-    with the search further in front in its name. Where nothing makes a
-    difference, they stay as they are in apps: in alphabetical order.
+    `launches` is the number of starts for each AppDetails.desktop_id.
+
+    The sequence depends on:
+    - How the app was found, see _WAYS. A full name is the best.
+    - How often it was started.
+    - The position of the query in the name.
+    - The alphabet.
     """
     terms = terms or {}
     launches = launches or {}
@@ -357,13 +343,11 @@ def filter_apps(query, apps, terms=None, launches=None):
 
 @dataclass
 class LauncherState:
-    """typing_mode/search_query/search_selected_index are the live
-    editing fields, reset on every entry/exit. saved_selected_id/
-    saved_active_module sit at their None default whenever typing_mode
-    is False — enter_typing_mode populates them, exit_typing_mode never
-    touches them, so the caller (main.py) can read them right after to
-    restore selected_id/active_module, same as it does after a
-    successful confirm.
+    """The state while the user types.
+
+    saved_selected_id and saved_active_module contain the selection from
+    before. exit_typing_mode() does not clear them, because main.py restores
+    the selection from them.
     """
     typing_mode: bool = False
     search_query: str = ""
@@ -376,20 +360,14 @@ class LauncherState:
     # The workspace picked with PgUp/PgDn, whatever is typed after it:
     # whoever reaches for those keys means that workspace.
     manual_target: str | None = None
-    # Where a rule in the WM's config sends the selected app (GitHub issue
-    # #9). Kept apart from focus_id, which is what the user chose and what
-    # stays: written there, one app's rule would send every app launched
-    # later to the same workspace.
+    # The workspace from a rule in the config of the WM. It is separate from
+    # focus_id, which is the choice of the user. If the rule changed
+    # focus_id, all apps after this one would also open there.
     rule_target: str | None = None
-    # The launcher's own placement-mode picker (CLAUDE/NOTES/
-    # design-decisions.md#launcher-placement-mode) — "tiled" (default,
-    # today's exact behavior), "stack_new"/"tab_new" (group with
-    # whatever's already on the target workspace), an existing group's
-    # own label ("S1"/"T1"/... — Provider.list_container_groups()'s own
-    # shape), or "floating". Cycled by Tab/Shift+Tab in main.py's
-    # handle_launcher() (inert during typing otherwise), and set to
-    # chosen_mode()'s answer when typing starts and every time the target
-    # changes.
+    # The placement mode: "tiled", "stack_new", "tab_new", "floating", or
+    # the label of a group ("S1", "T1"). Tab and Shift+Tab change it. It is
+    # set by chosen_mode() when typing starts and when the target changes.
+    # See CLAUDE/NOTES/design-decisions.md#launcher-placement-mode.
     placement_mode: str = "tiled"
     # The mode picked with Tab/Shift+Tab in this search, and the target it
     # was picked for, see chosen_mode().
@@ -413,13 +391,8 @@ def _results(state: LauncherState) -> list:
 
 
 def selected_app(state: LauncherState):
-    """The (name, exec_command, app_id_hint) of the currently selected
-    search result, or None if there are no results. Spawning it and
-    getting it onto the right workspace is main.py's job — it needs to
-    snapshot window ids before launching, which is loop-level state this
-    module deliberately doesn't have. app_id_hint (see scan_desktop_apps)
-    is what pending_moves.py recognizes the app's window by when its
-    process doesn't say where it comes from.
+    """The selected app as (name, exec_command, app_id_hint), or None. main.py
+    starts it.
     """
     results = _results(state)
     if not results:
@@ -465,21 +438,17 @@ FIXED_PLACEMENT_MODES = ("tiled", "stack_new", "tab_new", "floating")
 
 
 def placement_mode_options(groups: list[dict]) -> list[str]:
-    """The full, ordered placement-mode cycle for a target region whose
-    current existing groups are `groups` (Provider.list_container_groups()'s
-    own shape) — tiled, then "start a new stack/tab here", then one
-    entry per EXISTING group by its own label (S1/S2/T1/...), then
-    floating. Rafi's own example ordering, verbatim: "tiled, stacked,
-    tabbed, into S1, into S2, into T1, into T2, floating".
+    """All placement modes for a workspace, in sequence.
+
+    `groups` are the stacks and tab groups that are on it. Example: tiled,
+    stacked, tabbed, into S1, into S2, into T1, floating.
     """
     return ["tiled", "stack_new", "tab_new"] + [g["label"] for g in groups] + ["floating"]
 
 
 def default_placement_mode(groups: list[dict]) -> str:
-    """The natural starting choice for a target region: its own FIRST
-    existing group if it has one (you just made a stack — you probably
-    want to keep adding to it), else plain "tiled" (today's exact
-    behavior, unchanged when nothing's grouped yet).
+    """The mode at the start: the first group of the workspace, or "tiled" if
+    there is none.
     """
     return groups[0]["label"] if groups else "tiled"
 
@@ -517,29 +486,11 @@ def _row_label(mode: str) -> str:
 
 
 def _draw_placement_row(stdscr, row, x, w, mode, options, tab_key_label, theme, prefix=None):
-    """Draws "[Tab] [● Tiled] [○ Stacked] [○ into S1] [○ Tabbed]
-    [○ Floating]" on row — one entry per item in options
-    (placement_mode_options()'s own live-computed order, including any
-    real existing group for the current target region, not just the 4
-    fixed modes) — one addstr call per differently-colored piece
-    (curses can't mix colors within a single addstr string): the
-    active entry's own bracket group lit in accent/bold with a filled
-    ● dot, every other stays dim with a hollow ○, same ●/○ "is this
-    the current state" convention modules/connectivity.py's own header
-    legend already established. Stops drawing once a piece would cross
-    the box's own inner right edge, same "truncate the row, don't
-    overflow into whatever's next door" discipline the rest of this
-    codebase applies — never raises past that; a curses.error on any
-    individual write (a genuinely too-narrow terminal) is swallowed
-    the same way every other draw call in this module already does.
+    """Draw the placement modes in one row: "[Tab] [● Tiled] [○ Stacked] ...".
 
-    prefix (default None): the routing-rule hint, drawn first — asked
-    for live, once it became clear a real box has plenty of spare
-    WIDTH on this exact row even when it's genuinely short on HEIGHT
-    ("druhý řádek je uplně prázdný" — the row this already draws on
-    sat mostly empty) — sharing the row horizontally needs no extra
-    row at all, unlike the earlier (rejected) attempt to literally
-    replace this row's own content with the rule's.
+    The active mode has a full dot and the accent color, the others are dim.
+    Modes that do not fit in the box are left out. If there is a rule for
+    the app, `prefix` tells this at the start of the row.
     """
     right_edge = x + w - 1
     cx = x + 2
@@ -584,13 +535,10 @@ def cycle_placement_mode(current: str, options: list[str], step: int) -> str:
 
 
 def _placement_hint_position(box_x: int, box_w: int, query_width: int, mode_width: int) -> int | None:
-    """Where draw() should put the placement-mode hint text (e.g.
-    "[stacked]") on the launcher's own query row, right-aligned
-    against the box's own inner right edge — or None if there isn't
-    room without it overlapping the search query text itself. The
-    query always wins that fight (a search in progress is the more
-    important thing on that row) — this returns None rather than some
-    truncated, half-legible mode label crammed in wherever it fits.
+    """The column for the placement mode in the row of the search, or None.
+
+    It is at the right edge. If it would cover the search text, it is not
+    shown.
     """
     right_edge = box_x + box_w - 2
     mode_x = right_edge - mode_width
@@ -601,13 +549,8 @@ def _placement_hint_position(box_x: int, box_w: int, query_width: int, mode_widt
 
 
 def enter_typing_mode(state: LauncherState, selected_id, active_module, initial_query="") -> None:
-    """Saves the pre-typing selection so handle_typing_key's Escape/
-    Backspace-to-empty exit (or a successful confirm) can restore it
-    later. Deliberately does NOT set active_module itself — main.py
-    still does `active_module = "launcher"` right next to this call,
-    same asymmetry resize_mode.enter_box_editing has for active_module
-    (this dataclass owns everything about the typing session except
-    the one field that's genuinely main.py's own loop variable).
+    """Start typing and store the current selection. main.py sets
+    active_module.
     """
     state.saved_selected_id = selected_id
     state.saved_active_module = active_module
@@ -617,9 +560,8 @@ def enter_typing_mode(state: LauncherState, selected_id, active_module, initial_
 
 
 def exit_typing_mode(state: LauncherState) -> None:
-    """Leaves typing mode, resetting the editable fields. saved_* are
-    left untouched — the caller reads them right after this call to
-    restore selected_id/active_module, then moves on.
+    """Stop typing and clear the search. saved_* do not change, see
+    LauncherState.
     """
     state.typing_mode = False
     state.search_query = ""
@@ -643,10 +585,13 @@ def _search_for(state: LauncherState, query: str) -> None:
 
 
 def _arrow_target(index: int, found: int, rows: int, key, keybinds) -> int | None:
-    """Which of the found apps an arrow leads to from index, None if key
-    isn't an arrow. The list fills one column of rows apps after the
-    other. Up/Down follow it, Left/Right go to the same row of the column
-    next to it, and at the ends all of them go round."""
+    """The index of the app that an arrow key goes to, or None if the key is
+    not an arrow.
+
+    The list has columns of `rows` apps. Up/Down move in sequence,
+    Left/Right move to the same row in the next column. After the last one
+    comes the first.
+    """
     if key in (keybinds["up"], keybinds["down"]):
         same_line = range(found)
     elif key in (keybinds["left"], keybinds["right"]):
@@ -658,14 +603,9 @@ def _arrow_target(index: int, found: int, rows: int, key, keybinds) -> int | Non
 
 
 def handle_typing_key(state: LauncherState, key, cfg) -> bool:
-    """Mutates state for the launcher's typing-mode editing keys
-    (Escape, Backspace, arrows, printable characters). Does NOT
-    handle the confirm key — resolving and launching a command needs
-    main.py's loop state this module deliberately doesn't have, same
-    reasoning as resolve_selected(). Returns still_claiming (True
-    unless this call just exited typing mode) — CLAUDE/VISION.md's R2
-    input_claim shape; main.py's dispatch reads this directly rather
-    than re-checking state.typing_mode afterward.
+    """Process one key. Return False when typing stops.
+
+    Enter does not come here, because only main.py can start an app.
     """
     if key == 27:  # Escape
         exit_typing_mode(state)
@@ -694,16 +634,14 @@ def handle_typing_key(state: LauncherState, key, cfg) -> bool:
 
 
 def _build_window(results, sel, avail_w):
-    """Which result indices fit in avail_w, starting from 0 — unless
-    the selected index doesn't fit in that window, in which case the
-    window is recomputed to start right on it (snap scrolling, no
-    offset to track between frames).
+    """The indexes of the results that fit in avail_w.
+
+    The first result is at the start. If the selected one does not fit then,
+    the row starts with it.
     """
     def item_width(name):
-        # Matches draw()'s own label/cx computation below exactly — a
-        # wide/CJK app name has to be measured the same way in both
-        # places, or this window-fit decision and what actually gets
-        # drawn could disagree.
+        # Measure the name the same way as draw(). If not, the two do not
+        # agree on what fits.
         return 4 + display_width(wc_truncate(name, 14)) + 2
 
     def build(start):
@@ -812,10 +750,13 @@ def _beside_the_name(query, app, width) -> list:
 
 
 def draw_preview(stdscr, box, found: FoundApps, theme) -> int:
-    """Every app the search finds, with the letters lit that it's found
-    by. If they fit into one column, it says next to them what each of
-    them is. The fewer there are, the more space between them. If they
-    don't all fit, this is the page with the selected one."""
+    """Draw all apps that the search found, with the letters of the search in
+    accent color.
+
+    If all of them fit in one column, each has a description. If there are
+    few, there is more space between them. If there are too many, this shows
+    the page with the selected one.
+    """
     x, y, w, h = box
     if min(w, h) < 3:
         return h
@@ -909,10 +850,7 @@ def draw(stdscr, box, ctx, module_name):
 
     query_text = f"> {ctx.search_query}"
     try:
-        # search_query is real, user-typed text — unlike most other
-        # payloads in this codebase, it can genuinely contain wide/CJK
-        # characters (a non-Latin-script app search), so this one isn't
-        # just defensive hygiene the way the static-label sites are.
+        # The user can type wide characters.
         stdscr.addstr(query_row, x + 2, wc_truncate(query_text, avail_w), theme.get("accent", 0) | curses.A_BOLD)
     except curses.error:
         pass
@@ -921,32 +859,27 @@ def draw(stdscr, box, ctx, module_name):
     sel = min(ctx.search_selected_index, len(results) - 1) if results else None
     sel_app_id = results[sel][2] if sel is not None else None
 
-    # GitHub issue #9's routing-rule follow-on: says why the launch goes
-    # there. ctx.focus_id, by the time draw() runs this frame, already
-    # reflects whatever main.py's handle_launcher() just decided. If that
-    # is another workspace than the rule's, the user picked it with
-    # PgUp/PgDn and the rule has no say in it.
+    # This tells why the app opens there. If ctx.focus_id is not the
+    # workspace of the rule, the user selected it with PgUp/PgDn, and the
+    # rule does not apply.
     rule = ctx.wm_config.routing_rules.get(sel_app_id) if ctx.wm_config else None
     routing_hint = None
     if rule is not None and ctx.focus_id is not None and bare_workspace_id(rule) == bare_workspace_id(ctx.focus_id):
         routing_hint = f'Routing rule — ws "{ctx.focus_id}"'
 
     dim = theme.get("text", 0) | curses.A_DIM
-    # At the right end of the search's own row, from right to left, each
-    # if the search leaves room for it: where the launch goes, and which
-    # keys change that.
+    # At the right end of the search row, if there is space: the target, and
+    # the keys that change it.
     hints = []
     if ctx.launcher_target_name is not None:
         keys = ctx.config.keybinds
         previous, following = key_label(keys["launcher_previous_workspace"]), key_label(keys["launcher_next_workspace"])
         hints = [(ctx.launcher_target_name, theme.get("accent", 0) | curses.A_BOLD), (f"[{previous}/{following}]", dim)]
 
-    # Placement-mode row (CLAUDE/NOTES/design-decisions.md
-    # #launcher-placement-mode) — its own dedicated row, right under
-    # the query, whenever the box is tall enough to spare one. The
-    # routing-rule hint shares this SAME row, prefixed on the left: it
-    # has plenty of spare WIDTH even on a box that's short on HEIGHT. In
-    # a box too low for the row, both go next to the hints above.
+    # The placement mode has its own row if the box is high enough. The text
+    # about the rule is at the start of the same row. In a low box, both are
+    # in the row of the search. See
+    # CLAUDE/NOTES/design-decisions.md#launcher-placement-mode.
     if h > 4:
         items_row = y + 3
         options = ctx.launcher_placement_options or [ctx.launcher_placement_mode]
@@ -1000,10 +933,8 @@ def draw(stdscr, box, ctx, module_name):
     cx = x + 2
     for i in shown:
         name, _cmd, _app_id = results[i]
-        # .desktop app names can genuinely contain wide/CJK characters
-        # or emoji — a 14-CODEPOINT slice could measure well past 14
-        # real columns, throwing off every following item's position on
-        # this row (see cx's own advance below).
+        # A name can contain wide characters, so it is cut by columns, not
+        # by characters.
         label = wc_truncate(name, 14)
         letter = (label.strip()[:1] or "?").upper()
         is_sel = (i == sel)

@@ -1,33 +1,21 @@
-"""Shared "fixed N-visible-slots + scrollable via peek nav items" list
-mechanic — extracted out of modules/media.py (Now Playing/Output were
-the first two sections to get this treatment; see that module's own
-docstring for the full live-design-discussion reasoning behind it)
-once modules/sysmon.py (VISION.md's R6) needed the exact same
-mechanic for its own scrollable window list, not a second copy of it.
+"""Lists that show a fixed number of rows and scroll. The media module and the
+system monitor use them.
 
-The core tension this solves: a box's own height is a static, user-
-configured layout ratio, but the number of real items a section has to
-show (players, sinks, windows, ...) is a live, uncontrolled runtime
-quantity. Fixed N-slot windowing keeps the box's own row budget
-predictable regardless of content count — never more rows than N,
-never fewer (unfilled slots render as an "[empty - ...]" placeholder).
+The height of a box is fixed, but the number of players or windows is not.
+Thus a list always has the same number of rows. If there are fewer items,
+the other rows show "[empty - ...]".
 
-Every function here is pure — no curses, no module-level state — and
-generic over what "count"/"selected_index"/"items"/"label" mean to the
-caller; media.py and sysmon.py each supply their own domain objects
-and kind/label strings.
+These functions do not use curses and do not store anything.
 """
 
 VISIBLE_SLOTS = 3
 
 
 def window_start(count: int, selected_index: int | None, visible_slots: int = VISIBLE_SLOTS) -> int:
-    """The 0-indexed start of the `visible_slots`-wide window into a
-    `count`-item list, keeping `selected_index` (if any) inside it.
-    Recomputed fresh every call, no persisted scroll-offset state (see
-    CLAUDE/GUIDE.md's "nothing is cached per-frame"). No selection ->
-    window starts at 0. Selection beyond the first `visible_slots` ->
-    window shifts by exactly enough to make it the last visible slot.
+    """The index of the first visible item.
+
+    The selected item must be visible. If it is after the first rows, it
+    becomes the last visible one.
     """
     if count <= visible_slots:
         return 0
@@ -38,15 +26,10 @@ def window_start(count: int, selected_index: int | None, visible_slots: int = VI
 
 def section_nav_indices(count: int, selected_index: int | None,
                          visible_slots: int = VISIBLE_SLOTS) -> tuple[int | None, int | None]:
-    """(before_index, after_index) — the two data indices, one on each
-    side of the current visible_slots window (see window_start), that
-    need a "peek" NavItem this frame so Tab/Shift+Tab can reach a
-    scrollable section's hidden items. Either is None when there's
-    nothing to peek in that direction. Safe, not "select something
-    invisible": landing on one updates ctx.selected_id, and since
-    nothing is cached (see CLAUDE/GUIDE.md), the next frame's
-    window_start immediately recomputes around it before the screen
-    ever redraws it as selected-but-undrawn.
+    """(index before, index after) the visible items, or None if there is none.
+
+    These two items need a NavItem, so that Tab and Shift+Tab can go to
+    them. In the next frame, the list scrolls to the selected item.
     """
     if count <= visible_slots:
         return None, None
@@ -59,13 +42,10 @@ def section_nav_indices(count: int, selected_index: int | None,
 
 def section_rows(items: list | None, error: str | None, selected_index: int | None,
                   kind: str, label: str, visible_slots: int = VISIBLE_SLOTS) -> list[tuple]:
-    """Exactly `visible_slots` rows for one list section, always: real
-    items (windowed via window_start), "[empty - <label> N]"
-    placeholders for unfilled slots (N is the slot's own 1-indexed
-    position, not a count of what's missing), or the poll error in the
-    first slot (rest still padded normally) on a genuine poll failure.
-    `items=None` with no error is treated as a genuinely empty list —
-    both just render as empty slots here.
+    """The rows of a list, always `visible_slots` of them.
+
+    They are the visible items, then "[empty - <label> N]", where N is the
+    number of the row. If the poll failed, the first row shows the error.
     """
     if items is None and error:
         rows = [("error", error)]
@@ -86,11 +66,8 @@ def section_rows(items: list | None, error: str | None, selected_index: int | No
 
 
 def header_with_count(title: str, items: list | None) -> str:
-    """Header text with the section's total real item count appended —
-    "Now Playing [6]" — so "there's more than what's visible" is
-    legible at a glance under fixed-slot windowing. Omitted (bare
-    title) when the count is unknown (items is None) — "[0]" would
-    claim something this function doesn't actually know.
+    """The header with the number of items: "Now Playing [6]". If the number is
+    not known, only the title.
     """
     if items is None:
         return title

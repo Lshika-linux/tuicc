@@ -1,7 +1,4 @@
-"""The contract audio backends must fulfil — routing & volume via
-PipeWire (or PulseAudio directly, for the pactl fallback), VISION.md's
-R5.
-"""
+"""The contract for the audio backends: outputs, volume and mute."""
 
 from abc import ABC, abstractmethod
 
@@ -15,12 +12,7 @@ class AudioBackend(ABC):
 
     @abstractmethod
     def set_default_sink(self, sink_id: str) -> None:
-        """Route audio to sink_id — this is what modules/media.py's
-        output switching ("music plays — route it to headphones", see
-        VISION.md's R5 media section) actually calls; volume itself
-        stays modules/control.py's concern, a system property, not a
-        player one.
-        """
+        """Send the sound to this output. The media module uses it."""
         raise NotImplementedError
 
     @abstractmethod

@@ -1,30 +1,12 @@
-"""Weather via Open-Meteo (current conditions + a short daily outlook)
-— VISION.md's Context-module test: bounded, read-only, "now + short
-outlook, not radar". A single flat module, not a registry-backed
-backend package like audio/connectivity — there's exactly one weather
-API here, same reasoning as brightness.py's own docstring ("a single
-reasonable tool", not several to choose between).
+"""Weather from Open-Meteo: the current conditions and a short forecast.
 
-Location resolution is entirely separate from the weather fetch itself
-(see resolve_location()'s own docstring for why it's cached, not
-re-run every poll) and is always one of three EXPLICIT, mutually
-exclusive, opt-in sources — never a silent auto-detect. This was a
-real, deliberate values decision, not just an implementation detail:
-an auto-detected location that's simply wrong looks exactly as
-confident as a correct one (a silent failure, arguably worse than a
-visible error), and background-querying your location the way phone
-OSes do contradicts tuicc's own "reveals and obeys, doesn't hide or
-restrict" identity (VISION.md section 1). See
-CLAUDE/NOTES/design-decisions.md#weather-location-sources for the full
-reasoning. config.py guarantees, at load time, that at most one source
-resolves before this module ever runs — resolve_location() below can
-assume exactly one of cfg.weather_lat/weather_geoclue/weather_ip_approx
-applies.
+The location comes from one source that the user selected in the config:
+coordinates, geoclue or ip_approx. tuicc never finds the location without
+permission. An incorrect location would also look the same as a correct one.
+config.py makes sure that there is a maximum of one source. See
+CLAUDE/NOTES/design-decisions.md#weather-location-sources.
 
-No new dependency for the one outbound HTTP call this module makes
-(this codebase's first — everything else talks D-Bus or a CLI tool):
-stdlib urllib.request/json, matching R4's jeepney-over-dbus-next "don't
-add a dependency the stdlib already covers" reasoning in VISION.md.
+The HTTP call uses urllib, so no other package is necessary.
 """
 
 import json
@@ -38,10 +20,8 @@ from jeepney import DBusAddress, MessageType, new_method_call
 from jeepney.io.blocking import open_dbus_connection
 
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
-# ip-api.com — free, no key. Named and called out explicitly here (and
-# in defaults/config.toml's own comment) so ip_approx's mechanism is
-# never an undocumented implementation detail the user has to read
-# source to discover — see the module docstring above.
+# ip-api.com is free and needs no key. The comment in defaults/config.toml
+# also names it, so that the user knows who gets the request.
 IP_API_URL = "http://ip-api.com/json/"
 
 GEOCLUE_BUS = "org.freedesktop.GeoClue2"
@@ -53,66 +33,19 @@ RETRY_SECONDS = 30
 # How often a WeatherSource looks at the clock.
 CHECK_SECONDS = 5
 
-# Bounded wait for GeoClue2's Location property to resolve after
-# Start() — the same "non-blocking poll with a deadline" idiom this
-# codebase already uses for "wait briefly for an async result without
-# blocking indefinitely" (actions.start_and_watch();
-# pending_moves.py's _track_exit). Real WiFi-based
-# positioning can take a few seconds; 8s is generous without hanging
-# tuicc's own poll cycle indefinitely if GeoClue2 never resolves.
+# The maximum time to wait for a location from GeoClue2. A location from
+# WiFi can take some seconds.
 GEOCLUE_WAIT_SECONDS = 8.0
 
-# WMO weather codes — Open-Meteo's own convention (shared with most
-# European met services), a small, stable, documented enumeration, not
-# something that needs a registry. Unknown code -> ("?", "Unknown"),
-# never a crash.
+# WMO weather codes, as Open-Meteo uses them, in 7 groups. An unknown code
+# gives ("?", "Unknown").
 #
-# Narrowed to 7 broad categories (not one glyph per WMO code).
+# These emoji are 2 columns wide and need special code to draw, see
+# CLAUDE/NOTES/design-decisions.md#rwb-wide-character-corruption. Before you
+# add one, measure it with wcwidth(). ⛅ is wide without a variation selector
+# (U+FE0F), the others need it.
 #
-# Wide/VS16 glyphs, on purpose — see
-# CLAUDE/NOTES/design-decisions.md#rwb-wide-character-corruption for
-# the full story. Six earlier attempts, including a single-width-only
-# icon set, tried to work around a real corruption bug (a stray
-# leftover glyph fragment surviving a box's vertical-centering shift
-# between frames of different line counts) from the *icon* side. The
-# actual root cause turned out to be one level lower: stdscr.instr()
-# readback proved curses' own internal screen buffer was already
-# correct after every redraw — the defect was the TERMINAL failing to
-# honor curses' own default differential-refresh byte stream for that
-# specific cell. Fixed for real in main.py, not here:
-# stdscr.clearok(True) re-armed every frame forces a full,
-# non-differential repaint instead, which a from-scratch isolated
-# curses repro script confirmed eliminates the corruption regardless
-# of glyph width — meaning single-width icons were never actually
-# required, they were only ever masking the symptom.
-#
-# ☀/☁/❄/⛈ + VS16 (U+FE0F) are the same classic, pre-emoji dingbat-era
-# symbols (U+2600 block) everyone already recognizes as sun/cloud/
-# snowflake/storm, with VS16 forcing the wide/color emoji presentation
-# over the block's default narrow text presentation. ⛅ is width 2 even
-# WITHOUT VS16 (an exception to the "U+2600 block = narrow by default"
-# pattern the rest of this set relies on — worth re-checking with
-# wcwidth() directly, not assumed from the block, before ever adding
-# another glyph here).
-#
-# FOG uses 🌫️, a pictograph like RAIN's below. It was ▥ (a square with
-# vertical stripes) until that turned out to look exactly like a
-# missing-glyph box. ▥ is still the fallback if a font lacks 🌫️.
-#
-# RAIN uses 🌧️ (a supplementary-plane pictograph), not a classic
-# dingbat — the very first round of this whole icon saga independently
-# flagged this exact glyph (alongside 🌫️/🌦️/🌨️) as rendering missing/
-# tofu on the font in use at the time, which is why every icon set
-# built afterward through the corruption investigation deliberately
-# avoided it (☂️ UMBRELLA stood in instead). Confirmed live, later,
-# once the corruption+flicker bug was fully resolved: the user asked
-# for "normal rain cloud" over the umbrella and it rendered cleanly —
-# meaning that original tofu report doesn't (or no longer does) apply
-# here. Font coverage is inherently per-machine/per-font, unlike the
-# width-corruption bug above (which was a genuine, universal terminal
-# defect) — if a future report ever finds this one showing tofu again
-# on a different font, ☂️ is the known-safe fallback that was already
-# live-verified working.
+# If a font does not have an emoji, use ▥ for fog and ☂️ for rain.
 _CLEAR = "☀️"
 _PARTLY_CLOUDY = "⛅"
 _OVERCAST = "☁️"
@@ -159,7 +92,7 @@ def wmo_code_to_icon(code: int) -> tuple[str, str]:
 
 @dataclass
 class DayForecast:
-    date: str  # "DD.MM", parsed straight from Open-Meteo's own ISO date
+    date: str  # "DD.MM"
     icon: str
     high_c: float
     low_c: float
@@ -174,25 +107,20 @@ class WeatherNow:
     wind_speed_kmh: float
     icon: str
     description: str
-    # Today first, then as many further days as fetch_forecast() asked
-    # for (3 total, matching the reference layout this was designed
-    # against) — never assume a fixed length past index 0.
+    # Today, then the other days that fetch_forecast() asked for.
     days: list[DayForecast]
 
 
 def _format_day(iso_date: str) -> str:
-    # "2026-08-15" -> "15.08" — a plain string split, not strptime:
-    # Open-Meteo's own date format is always this exact ISO shape.
+    # "2026-08-15" -> "15.08"
     year, month, day = iso_date.split("-")
     return f"{day}.{month}"
 
 
 def parse_forecast(data: dict, location_name: str) -> WeatherNow:
-    """Pure — turns Open-Meteo's raw JSON into WeatherNow. Raises
-    ValueError on the API's own real error shape (confirmed live:
-    {"error": true, "reason": "Latitude must be in range of -90 to
-    90°. Given: 999.0."}) rather than trying to parse a response body
-    that was never actually the forecast it looks like.
+    """Change the JSON from Open-Meteo into a WeatherNow.
+
+    If the API reports an error, raise a ValueError with its reason.
     """
     if data.get("error"):
         raise ValueError(data.get("reason", "Open-Meteo returned an error"))
@@ -221,9 +149,8 @@ def parse_forecast(data: dict, location_name: str) -> WeatherNow:
 
 
 def _get_json(url: str, timeout: float) -> dict:
-    """Raises OSError (ValueError if the answer isn't JSON) on failure —
-    let it propagate to the worker that called, same as
-    brightness.get_percent() lets subprocess failures propagate.
+    """Get JSON from a URL. Raise an OSError if this fails, or a ValueError if
+    the answer is not JSON.
     """
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
@@ -248,11 +175,8 @@ def fetch_forecast(lat: float, lon: float) -> dict:
 
 
 def resolve_from_ip() -> tuple[float, float, str | None]:
-    """ip_approx's entire mechanism — see the module docstring for why
-    this is its own named, documented function rather than leaning on
-    some weather API's own undocumented internal IP-sniffing. Raises
-    on ip-api.com's own real failure shape ({"status": "fail",
-    "message": "..."}).
+    """Get the approximate location from ip-api.com. If the service reports an
+    error, raise it.
     """
     data = _get_json(IP_API_URL, timeout=5)
     if data.get("status") != "success":
@@ -261,10 +185,8 @@ def resolve_from_ip() -> tuple[float, float, str | None]:
 
 
 def _dbus_call(connection, bus_name, path, interface, member, signature="", body=()):
-    """Mirrors connectivity/util.py's own dbus_call() (same shape, same
-    reasoning) — duplicated rather than imported so weather.py stays a
-    fully self-contained flat module, not reaching into a package named
-    and scoped for connectivity backends specifically.
+    """A D-Bus call, the same as in connectivity/util.py. It is a copy, so that
+    this file does not import from connectivity.
     """
     addr = DBusAddress(path, bus_name=bus_name, interface=interface)
     msg = new_method_call(addr, member, signature, body)
@@ -275,21 +197,14 @@ def _dbus_call(connection, bus_name, path, interface, member, signature="", body
 
 
 def resolve_from_geoclue() -> tuple[float, float, str | None]:
-    """GeoClue2 over D-Bus, SYSTEM bus (like iwd.py/bluez.py, not
-    SESSION like mpris.py). Genuinely stateful, unlike mpris's flat
-    GetAll: Manager.GetClient() -> set DesktopId (some GeoClue2 setups
-    enforce a polkit permission check keyed on this; harmless to always
-    set) -> Client.Start() -> bounded-wait poll of the Client's own
-    Location property (GEOCLUE_WAIT_SECONDS) -> read Latitude/Longitude
-    off the resolved Location object -> Client.Stop(). If geoclue2
-    isn't installed/running/configured, the initial D-Bus call raises —
-    let it propagate, same "no silent guess" precedent as the
-    gammastep/Night Light example already in defaults/config.toml (a
-    different GeoClue2-touching feature, same philosophy: fail loud,
-    don't guess). Not live-verified end-to-end this session (this
-    machine's own GeoClue2 setup status is unknown) — implemented
-    against the documented D-Bus API; treat as a known gap until
-    confirmed live on a machine with GeoClue2 actually configured.
+    """Get the location from GeoClue2 on the system bus.
+
+    The steps are: get a client, set its DesktopId (some systems need it for
+    the permission), start it, wait for the location, read it, stop the
+    client. D-Bus errors are not caught here.
+
+    This is not tested with a real GeoClue2, see
+    CLAUDE/NOTES/known-limitations.md#weather-geoclue-unverified.
     """
     client_iface = "org.freedesktop.GeoClue2.Client"
     connection = open_dbus_connection(bus="SYSTEM")
@@ -335,16 +250,10 @@ _location_cache: tuple[float, float, str | None] | None = None
 
 
 def resolve_location(cfg) -> tuple[float, float, str | None]:
-    """Resolves once per process and caches — deliberately NOT re-run
-    every time the weather is refreshed (get_conditions() below only
-    re-fetches the forecast then, never the location).
-    Location doesn't change mid-session for a stationary machine, and
-    re-querying GeoClue2/ip-api.com every 15 minutes would itself be
-    exactly the kind of background-sniffing tuicc's own identity
-    rejects (see the module docstring) — asking once per session is
-    categorically different from asking repeatedly in the background.
-    Precedence (config.py already guarantees exactly one branch below
-    applies by load time): explicit lat/lon > geoclue > ip_approx.
+    """Find the location and store it until tuicc stops.
+
+    The source is asked only one time, not at each weather update. The user
+    must not be located again and again in the background.
     """
     global _location_cache
     if _location_cache is not None:
@@ -389,10 +298,13 @@ class WeatherSource:
         return conditions
 
     def watch(self, stop_event):
-        """Yields when it's time to ask again. Soon after a failure:
-        tuicc often starts before the network is up. The clock used here
-        counts the time the computer slept, unlike time.monotonic(), so
-        the weather isn't yesterday's after a night's sleep."""
+        """Yield when it is time for an update.
+
+        After an error, this is soon, because tuicc often starts before the
+        network. The clock also counts the time in which the computer
+        sleeps. time.monotonic() does not, and the weather would be old
+        after a night.
+        """
         while True:
             wait = REFRESH_SECONDS
             if self._failures:

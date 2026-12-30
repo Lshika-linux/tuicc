@@ -1,20 +1,11 @@
-"""bluez backend — talks to bluez directly over D-Bus (org.bluez)
-rather than shelling out to bluetoothctl. Mirrors iwd.py's shape:
-short-lived io.blocking connections (one per call), a pure
-objects-dict-parsing function kept separate from the D-Bus I/O for
-testability, no internal try/except hiding a real failure behind an
-empty list (VISION.md's R3 — the bluetoothctl-based version this
-replaces already learned that lesson once).
+"""bluez backend: uses the D-Bus interface org.bluez.
 
-Migrated off bluetoothctl for R4: `bluetoothctl devices Paired` only
-ever lists already-paired devices, so a brand-new device could never
-be discovered or paired from inside tuicc. GetManagedObjects() walks
-every org.bluez.Device1 object bluez currently knows about — paired or
-not — and Device1.Pair() (which this backend's connect() now calls
-first for an unpaired device) is what actually drives the BluezAgent
-registered in bluez_agent.py, the same one-keypress "Connect() just
-works, an agent handles the interactive part" shape iwd.py already has
-for unknown wifi networks.
+It does not use bluetoothctl, because that lists only paired devices.
+GetManagedObjects() gives all devices that bluez knows. For a new device,
+connect() calls Pair() first, and bluez asks our agent (bluez_agent.py).
+
+Each call opens its own connection. Errors are not caught here, the
+StatusWorker shows them.
 """
 
 import threading
@@ -26,37 +17,22 @@ from tuicc.connectivity.util import dbus_call, open_dbus_connection
 
 BUS_NAME = "org.bluez"
 
-# Device1.Pair() blocks until the full BluezAgent round-trip resolves:
-# bluez calls our registered agent's RequestConfirmation/
-# RequestAuthorization (which publishes an AgentMailbox request and
-# returns immediately — see agent_mailbox.py's own module docstring),
-# and bluez's Pair() call itself only gets its reply once the user
-# actually answers, all the way over in main.py's mode_stack
-# "connectivity_pairing" tier — same reasoning as iwd.py's CONNECT_TIMEOUT_SECONDS.
-# If the user walks away, bluez's own agent request timeout eventually
-# cancels it from bluez's side, sending our agent Cancel — BluezAgent's
-# dispatch loop notices that immediately (it never blocks waiting on
-# us), so this Pair() call fails with a real bluez error long before
-# this deadline matters.
+# The maximum time for Pair(). bluez answers only after the user answered
+# the question, so the time must be long. If the user does not answer, bluez
+# cancels the request before this time.
 PAIR_TIMEOUT_SECONDS = 120
 
-# Device1.Connect() on an already-paired device is a plain (non-
-# interactive) operation, but real devices can be slow to accept a
-# connection — more headroom than a plain property read, not the full
-# interactive PAIR_TIMEOUT_SECONDS.
+# The maximum time for Connect() with a paired device. Some devices are
+# slow.
 CONNECT_TIMEOUT_SECONDS = 30
 
-# How long connect() waits for a powered-off adapter to report
-# Powered=true after asking it to power on. bluez normally replies to
-# the Set only once the controller is up, but that's not part of its
-# documented contract, so connect() confirms by reading the property
-# back rather than trusting the reply alone.
+# The maximum time to wait until the adapter is on. connect() reads the
+# property again, because bluez does not promise that the adapter is on
+# after the reply.
 POWER_ON_TIMEOUT_SECONDS = 5
 POWER_ON_POLL_SECONDS = 0.1
 
-# How long one StartDiscovery() window stays open — see
-# start_discovery()'s own docstring for why this needs a dedicated
-# background thread at all, not just a plain D-Bus call.
+# How long a search for devices runs, see start_discovery().
 DISCOVERY_WINDOW_SECONDS = 15
 
 
@@ -68,11 +44,8 @@ def _call(connection, path, interface, member, signature="", body=(), timeout=5)
 
 
 def find_devices_in_objects(objects):
-    """Pure logic half of get_devices(): given the dict returned by
-    ObjectManager.GetManagedObjects (path -> {interface: props}),
-    return one BluetoothDevice per object implementing
-    org.bluez.Device1 — paired or not, per this module's own docstring.
-    Testable without any D-Bus connection.
+    """Make one BluetoothDevice for each org.bluez.Device1 in the reply of
+    GetManagedObjects(), paired or not.
     """
     devices = []
     for interfaces in objects.values():
@@ -84,17 +57,10 @@ def find_devices_in_objects(objects):
 
 
 def _device_from_props(device_props, battery_props):
-    # Alias is always present (bluez defaults it to Name, or the
-    # address itself if neither the device nor the user ever set one)
-    # — Name is optional (only present once bluez has actually learned
-    # it from the device), so Alias is the reliable one to display.
+    # Alias always exists. Name exists only if the device gave one.
     name = device_props["Alias"][1]
     battery = battery_props["Percentage"][1] if battery_props is not None else None
-    # Icon/RSSI are genuinely optional in bluez's own reply (Icon: only
-    # once bluez has a class-based guess; RSSI: only while the device
-    # is actively visible in a scan) — .get() rather than [...], same
-    # "absent means unknown, not a KeyError" handling every other
-    # optional D-Bus property in this codebase gets.
+    # Icon and RSSI are optional. RSSI exists only during a search.
     icon_prop = device_props.get("Icon")
     address_type_prop = device_props.get("AddressType")
     rssi_prop = device_props.get("RSSI")
@@ -113,11 +79,8 @@ def _device_from_props(device_props, battery_props):
 
 
 def find_device_path_in_objects(objects, device_id):
-    """The object path of the Device1 object whose Address matches
-    device_id (a MAC address) — device paths are derived from the
-    owning adapter's own path (which isn't guaranteed to be `hci0`),
-    so this walks the tree rather than assuming a fixed prefix, same
-    reasoning as iwd.py's find_station_path_in_objects.
+    """The path of the device with this address, or None. The path contains the
+    adapter, which is not always hci0, so all objects are examined.
     """
     for path, interfaces in objects.items():
         device_props = interfaces.get("org.bluez.Device1")
@@ -134,16 +97,11 @@ def find_adapter_path_in_objects(objects):
 
 
 def adapter_to_power_on(objects, device_path):
-    """Pure logic half of connect()'s power-on step: the object path of
-    the adapter that owns device_path if that adapter is currently
-    powered off, else None (already on, or no adapter found — in the
-    latter case Connect() itself fails with bluez's own error, which is
-    more accurate than anything guessed here).
+    """The path of the adapter of this device if it is off, or None.
 
-    The owning adapter comes from Device1.Adapter, not
-    find_adapter_path_in_objects(): with more than one adapter, the
-    first one found isn't necessarily the one this device belongs to.
-    Falls back to it only when the property is absent.
+    The path comes from Device1.Adapter, because a computer can have more
+    than one adapter. If the device does not have it, the first adapter is
+    used.
     """
     adapter_prop = objects[device_path]["org.bluez.Device1"].get("Adapter")
     adapter_path = adapter_prop[1] if adapter_prop is not None else find_adapter_path_in_objects(objects)
@@ -157,20 +115,14 @@ def adapter_to_power_on(objects, device_path):
 
 
 def _adapter_interface_name(path):
-    """The adapter's own interface id (e.g. "hci0") — the last segment
-    of its D-Bus object path (e.g. "/org/bluez/hci0"). Deliberately NOT
-    Adapter1's own "Name" property, which is the machine's Bluetooth
-    broadcast name (its hostname, by default — confirmed live,
-    "node1" on this machine's own adapter), not an interface
-    identifier — see BluetoothAdapterInfo.name's own docstring.
+    """The name of the interface ("hci0"), which is the last part of the path.
+    The "Name" property of the adapter is the name of the computer.
     """
     return path.rsplit("/", 1)[-1]
 
 
 def _build_bluetooth_adapter_info(path, props):
-    """Pure logic half of get_adapter_info() — testable without a real
-    D-Bus connection. `props` is Adapter1's own GetAll reply.
-    """
+    """Make a BluetoothAdapterInfo from the properties of Adapter1."""
     address_prop = props.get("Address")
     powered_prop = props.get("Powered")
     pairable_prop = props.get("Pairable")
@@ -211,11 +163,8 @@ def _power_on_and_wait(connection, adapter_path):
 
 class BluezBackend(BluetoothBackend):
     def __init__(self):
-        # Set only while a discovery window (see start_discovery()) is
-        # currently running — lets stop_discovery() cut it short, and
-        # lets a redundant start_discovery() while one's already
-        # running be a no-op instead of opening a second, overlapping
-        # StartDiscovery() session.
+        # Set while a search runs. stop_discovery() uses it to stop the
+        # search, and start_discovery() to not start a second one.
         self._discovery_stop = None
 
     def get_devices(self) -> list[BluetoothDevice]:
@@ -232,18 +181,14 @@ class BluezBackend(BluetoothBackend):
             device_path = find_device_path_in_objects(objects, device_id)
             if device_path is None:
                 raise RuntimeError("the device is no longer in range")
-            # A remembered device stays listed while the radio is off,
-            # so Enter on it should just work instead of failing with
-            # bluez's NotReady: power the adapter on first, in this same
-            # action, so Connect() can't run before the radio is up.
+            # A paired device is also in the list when the radio is off.
+            # Turn the adapter on first, or Connect() fails.
             adapter_path = adapter_to_power_on(objects, device_path)
             if adapter_path is not None:
                 _power_on_and_wait(connection, adapter_path)
             device_props = objects[device_path]["org.bluez.Device1"]
             if not device_props["Paired"][1]:
-                # See PAIR_TIMEOUT_SECONDS' own comment — an unpaired
-                # device's Pair() blocks on the full BluezAgent
-                # round-trip, not just a plain D-Bus call.
+                # Pair() waits for the answer of the user.
                 _call(connection, device_path, "org.bluez.Device1", "Pair", timeout=PAIR_TIMEOUT_SECONDS)
             _call(connection, device_path, "org.bluez.Device1", "Connect", timeout=CONNECT_TIMEOUT_SECONDS)
         finally:
@@ -259,12 +204,12 @@ class BluezBackend(BluetoothBackend):
             connection.close()
 
     def start_discovery(self) -> None:
-        """Starts the discovery right here, so a refusal is this
-        action's own error; only the waiting and the StopDiscovery
-        happen on a thread. It keeps the connection open meanwhile, see
-        CLAUDE/NOTES/design-decisions.md#bluez-discovery-connection for
-        why that's required, not a style choice. No-op if a discovery
-        window is already running.
+        """Start a search for devices. If one already runs, do nothing.
+
+        The start is here, so that its error belongs to this action. A
+        thread then waits and stops the search. The connection must stay
+        open for all of this time, see
+        CLAUDE/NOTES/design-decisions.md#bluez-discovery-connection.
         """
         if self._discovery_stop is not None:
             return
@@ -301,13 +246,11 @@ class BluezBackend(BluetoothBackend):
             self._discovery_stop.set()
 
     def is_discovering(self) -> bool:
-        """Adapter1.Discovering — the real ground truth, not this
-        backend's own _discovery_stop tracking (which wouldn't know
-        about discovery started by bluetoothctl or another app).
-        Polled as its own StatusWorker Domain, same reason
-        IwdBackend.is_scanning() is: is_pending("bluetooth", ...) alone
-        clears almost immediately since start_discovery() itself
-        returns fast, which would make the "Discovering…" label flicker.
+        """True while bluez searches, also if a different program started the
+        search.
+
+        This is a separate domain. start_discovery() ends immediately, so
+        its pending state is much too short.
         """
         connection = open_dbus_connection(bus="SYSTEM")
         try:
