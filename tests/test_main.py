@@ -107,6 +107,22 @@ def test_do_enter_help_opens_the_panel_and_claims_the_stack():
     assert loop_state.mode_stack[-1] == "help"
 
 
+def test_handle_help_the_arrows_scroll_a_page_or_pick_a_color(tmp_path, monkeypatch):
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    up, down = cfg.keybinds["up"], cfg.keybinds["down"]
+    help_state = HelpState(active=True, page="resize")
+
+    def press(*keys):
+        for key in keys:
+            assert main.handle_help(key, LoopState(), cfg, help_state, None, None) is True
+        return help_state.page, help_state.scroll, help_state.color_index
+
+    assert press(down, down, down, up) == ("resize", 2, 0)
+    assert press(27) == (None, 0, 0)
+    assert press(ord("3"), down) == ("colors", 0, 1)
+    assert press(27) == (None, 0, 1)
+
+
 def test_do_enter_box_editing_claims_the_stack(tmp_path, monkeypatch):
     cfg = load_packaged_default_config(tmp_path, monkeypatch)
     loop_state = LoopState()

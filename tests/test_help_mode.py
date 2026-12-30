@@ -3,6 +3,8 @@ field's key handling/validation, and HelpState (the session-level
 layer main.py's loop drives). No curses, no I/O.
 """
 
+import pytest
+
 from tuicc.help_mode import (
     COLOR_ROLES,
     PAGE_NAMES,
@@ -17,13 +19,18 @@ from tuicc.help_mode import (
     parse_color_input,
     handle_color_input_key,
     HelpState,
+    draw,
     enter,
+    leave_page,
+    scroll_page,
     select_page,
     move_color_index,
     start_color_edit,
     type_color_key,
     apply_color_edit,
 )
+
+from _curses_stub import FakeStdscr
 
 
 # ---------- page_for_digit ----------
@@ -249,12 +256,13 @@ def test_format_color_value_none_is_empty_string():
 # ---------- HelpState: enter / select_page ----------
 
 def test_enter_activates_with_a_clean_slate():
-    state = HelpState(page="colors", color_index=3, color_editing=True, color_input="x", color_message="Applied Nord")
+    state = HelpState(page="colors", scroll=7, color_index=3, color_editing=True, color_input="x", color_message="Applied Nord")
 
     enter(state)
 
     assert state.active is True
     assert state.page is None
+    assert state.scroll == 0
     assert state.color_index == 0
     assert state.color_editing is False
     assert state.color_input == ""
@@ -294,6 +302,84 @@ def test_select_page_resets_color_message():
     select_page(state, ord(str(PAGE_NAMES.index("colors") + 1)))
 
     assert state.color_message is None
+
+
+def test_every_page_starts_at_its_top():
+    state = HelpState(page="help", scroll=7)
+    leave_page(state)
+    assert (state.page, state.scroll) == (None, 0)
+
+    state.scroll = 7
+    select_page(state, ord("2"))
+    assert (state.page, state.scroll) == ("resize", 0)
+
+
+# ---------- a page longer than the screen ----------
+
+KEYS = {f"action_{i}": f"F{i}" for i in range(30)}
+PAGES = {"help": help_lines(KEYS, []), "resize": resize_help_lines()}
+
+
+def _shown(state, height, width=100):
+    """The panel's top border, the lines of the page, its bottom border."""
+    screen = FakeStdscr()
+    draw(screen, width, height, {}, state, KEYS, [], {})
+    cells = {(y, x + i): char for y, x, text, _color in screen.calls for i, char in enumerate(text)}
+    rows = ["".join(cells.get((y, x), " ") for x in range(width)) for y in range(height)]
+    top, bottom = 4, height - 5
+    return rows[top].strip(), [row[6:-6].rstrip() for row in rows[top + 1:bottom]], rows[bottom].strip()
+
+
+@pytest.mark.parametrize("page", PAGES)
+@pytest.mark.parametrize("height", [24, 40, 51])
+def test_a_page_too_long_for_the_screen_scrolls_to_its_end(page, height):
+    content, fit = PAGES[page], height - 10
+    state = HelpState(active=True, page=page)
+    last = len(content) - fit
+    assert last > 0
+
+    for above in range(last + 1):
+        top, lines, bottom = _shown(state, height)
+        assert lines == content[above:above + fit]
+        assert (f" ─ ↑ {above} more ─" in top) == (above > 0)
+        assert (f"└─ ↓ {last - above} more ─" in bottom) == (above < last)
+        assert ("↑" in top, "↓" in bottom) == (above > 0, above < last)
+        scroll_page(state, 1)
+
+
+def test_keys_pressed_past_either_end_of_a_page_dont_count():
+    content, state = PAGES["resize"], HelpState(active=True, page="resize")
+    for _ in range(100):
+        scroll_page(state, 1)
+        _shown(state, 24)
+    scroll_page(state, -1)
+    assert _shown(state, 24)[1] == content[-15:-1]
+
+    for _ in range(100):
+        scroll_page(state, -1)
+    scroll_page(state, 1)
+    assert _shown(state, 24)[1] == content[1:15]
+
+
+def test_a_page_that_fits_doesnt_scroll():
+    state = HelpState(active=True, page="resize")
+    before = _shown(state, 80)
+    scroll_page(state, 1)
+    assert _shown(state, 80) == before
+    assert not {"↑", "↓"} & set(before[0] + before[2])
+
+
+def test_a_bigger_screen_shows_the_end_of_the_page_without_a_gap():
+    state = HelpState(active=True, page="resize", scroll=29)
+    assert _shown(state, 24)[1][-1] == "Esc  back to menu"
+    assert _shown(state, 40)[1] == PAGES["resize"][-30:]
+
+
+@pytest.mark.parametrize("height", range(1, 14))
+def test_a_screen_with_no_room_for_the_page_doesnt_crash(height):
+    state = HelpState(active=True, page="help", scroll=1000)
+    screen = FakeStdscr()
+    draw(screen, 12, height, {}, state, KEYS, [], {})
 
 
 # ---------- HelpState: colors browsing ----------

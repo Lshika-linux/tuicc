@@ -35,7 +35,7 @@ import curses
 from dataclasses import dataclass
 
 from tuicc.theme import resolve_color, THEME_ROLES
-from tuicc.render_utils import draw_box_outline, draw_filled_box, draw_text_panel
+from tuicc.render_utils import draw_box_outline, draw_filled_box, draw_text_panel, draw_width_safe, wc_truncate
 
 TOP_MENU = ["Help", "Resize mode", "Colors"]
 PAGE_NAMES = ["help", "resize", "colors"]
@@ -328,6 +328,7 @@ def draw_color_mockup(stdscr, box, theme_pairs):
 class HelpState:
     active: bool = False
     page: str | None = None
+    scroll: int = 0  # how many of the page's lines are above the panel
     color_index: int = 0
     color_editing: bool = False
     color_input: str = ""
@@ -338,6 +339,7 @@ class HelpState:
 def enter(state: HelpState) -> None:
     state.active = True
     state.page = None
+    state.scroll = 0
     state.color_index = 0
     state.color_editing = False
     state.color_input = ""
@@ -349,8 +351,20 @@ def select_page(state: HelpState, key: int) -> None:
     page = page_for_digit(key)
     if page is not None:
         state.page = page
+        state.scroll = 0
         state.color_index = 0
         state.color_message = None
+
+
+def leave_page(state: HelpState) -> None:
+    state.page = None
+    state.scroll = 0
+
+
+def scroll_page(state: HelpState, delta: int) -> None:
+    """Where the page ends depends on the size of the screen, so it's
+    draw() that stops it there."""
+    state.scroll = max(state.scroll + delta, 0)
 
 
 def move_color_index(state: HelpState, delta: int) -> None:
@@ -435,5 +449,15 @@ def draw(stdscr, term_width, term_height, theme_pairs, state: HelpState,
     else:  # "resize"
         content = resize_help_lines()
         title = "Resize mode"
-    lines = [(line, theme_pairs.get("text", 0)) for line in content]
-    draw_text_panel(stdscr, panel_box, lines, theme_pairs.get("border_selected", 0), title=title)
+
+    x, y, w, h = panel_box
+    border_color = theme_pairs.get("border_selected", 0)
+    too_many = max(len(content) - max(h - 2, 0), 0)
+    state.scroll = min(state.scroll, too_many)
+    below = too_many - state.scroll
+    if state.scroll:
+        title += f" ─ ↑ {state.scroll} more"
+    lines = [(line, theme_pairs.get("text", 0)) for line in content[state.scroll:]]
+    draw_text_panel(stdscr, panel_box, lines, border_color, title=title)
+    if below:
+        draw_width_safe(stdscr, y + h - 1, x + 2, wc_truncate(f" ↓ {below} more ", max(w - 4, 0)), border_color)

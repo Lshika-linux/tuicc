@@ -495,6 +495,9 @@ def do_save_theme_preset(loop_state, cfg, help_state):
 # ("panel showing at all") — draw()'s call site and connectivity_wants_input
 # both read it directly; don't touch it here.
 def handle_help(key, loop_state, cfg, help_state, stdscr, app):
+    if help_state.page != "colors" and key in (cfg.keybinds["up"], cfg.keybinds["down"]):
+        help_mode.scroll_page(help_state, -1 if key == cfg.keybinds["up"] else 1)
+        return True
     if help_state.page is None:
         help_mode.select_page(help_state, key)
         if help_state.page is None and key == 27:  # Escape
@@ -514,10 +517,10 @@ def handle_help(key, loop_state, cfg, help_state, stdscr, app):
         elif key == cfg.keybinds["new_preset"]:
             do_save_theme_preset(loop_state, cfg, help_state)
         elif key == 27:  # Escape
-            help_state.page = None
+            help_mode.leave_page(help_state)
         return True
     if key == 27:  # Escape
-        help_state.page = None
+        help_mode.leave_page(help_state)
     return True
 
 
