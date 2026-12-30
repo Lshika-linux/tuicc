@@ -89,6 +89,11 @@ def _broken_to_fit(footer, width):
     return lines
 
 
+def has_room_for_question(box) -> bool:
+    """box: None if the preview isn't in the layout."""
+    return box is not None and box[2] >= 30 and box[3] >= 8
+
+
 def draw(stdscr, box, ctx, module_name):
     x, y, w, h = box
     theme = ctx.theme or {}
@@ -122,7 +127,7 @@ def draw(stdscr, box, ctx, module_name):
     # everywhere else in this codebase.
     if showing_preview and ctx.selected_item.preview_urgent:
         outer_color = theme.get("urgent", 0)
-    elif is_active:
+    elif is_active or ctx.question_box == module_name:
         outer_color = theme.get("border_selected", 0)
     else:
         outer_color = theme.get("border", 0)

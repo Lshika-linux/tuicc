@@ -25,6 +25,10 @@ required_fh() for what it actually counts.
 SEARCH_MODULES are the ones that have a part in a launcher search. While
 one is on, draw_all() turns down the colors of all the others, so that
 what the user is typing about stands out.
+
+QUESTION_PROVIDERS: module_name -> function(ctx) that returns a NavItem
+with the question the module waits to have answered, or None. While there
+is one, only the box it is shown in keeps its colors.
 """
 
 import dataclasses
@@ -93,6 +97,10 @@ AUTO_FH_PROVIDERS = {
     "rwb": rwb.required_fh,
 }
 
+QUESTION_PROVIDERS = {
+    "connectivity": connectivity.question_item,
+}
+
 SEARCH_MODULES = {"launcher", "preview", "sidebar", "sidebar_compact"}
 
 ACTION_HANDLERS = dict(BASE_HANDLERS)
@@ -106,8 +114,9 @@ ACTION_HANDLERS.update(sysmon.HANDLERS)
 
 
 def draw_all(stdscr, layout, boxes, ctx):
-    others_ctx = ctx
-    if ctx.search_has_keys:
+    others_ctx, lit = ctx, ()
+    if ctx.question_has_keys or ctx.search_has_keys:
+        lit = {ctx.question_box} if ctx.question_has_keys else SEARCH_MODULES
         others_ctx = dataclasses.replace(ctx, theme=turned_down(ctx.theme or {}), control_colors={})
     for module_box in layout.boxes:
         draw_fn = MODULES.get(module_box.name)
@@ -121,8 +130,14 @@ def draw_all(stdscr, layout, boxes, ctx):
             # handing it a degenerate box every draw()/draw_preview()
             # would otherwise need to defend against individually.
             continue
-        module_ctx = ctx if module_box.name in SEARCH_MODULES else others_ctx
+        module_ctx = ctx if module_box.name in lit else others_ctx
         draw_fn(stdscr, boxes[module_box.name], module_ctx, module_box.name)
+
+
+def asked(ctx):
+    """The question that waits for an answer as a NavItem, or None."""
+    questions = (provider(ctx) for provider in QUESTION_PROVIDERS.values())
+    return next((question for question in questions if question is not None), None)
 
 
 def apply_auto_fh(layout, cfg):

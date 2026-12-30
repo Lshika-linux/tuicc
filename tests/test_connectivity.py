@@ -7,12 +7,15 @@ separate from the D-Bus I/O itself.
 import copy
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
+from jeepney import HeaderFields
 
 import tuicc.connectivity.bluez as bluez_module
 import tuicc.connectivity.iwd as iwd_module
 import tuicc.connectivity.networkmanager as nm_module
+from tuicc.connectivity.util import DBusCallError
 from tuicc.connectivity.iwd import (
     IwdBackend, find_station_path_in_objects, find_adapter_path_in_objects as iwd_find_adapter_path_in_objects,
     find_device_path_in_objects as iwd_find_device_path_in_objects,
@@ -715,6 +718,29 @@ def test_iwd_connect_to_a_network_that_left_says_so(monkeypatch):
 
     with pytest.raises(RuntimeError, match="Home is no longer in range"):
         backend.connect("Home")
+
+
+@pytest.mark.parametrize("name, iwds_words, shown", [
+    ("InvalidFormat", "Argument format is invalid", "A WiFi password has 8 to 63 characters"),
+    ("Failed", "Operation failed", "Couldn't connect, the password may be wrong"),
+    ("NoAgent", "No Agent registered", "No Agent registered"),
+])
+def test_iwd_says_in_words_why_it_did_not_connect(monkeypatch, name, iwds_words, shown):
+    header = SimpleNamespace(fields={HeaderFields.error_name: f"net.connman.iwd.{name}"})
+
+    def fake_call(connection, path, interface, member, signature="", body=(), timeout=5):
+        if member in ("Connect", "ConnectHiddenNetwork"):
+            assert timeout == iwd_module.CONNECT_TIMEOUT_SECONDS  # the user is typing the password
+            raise DBusCallError(SimpleNamespace(header=header, body=(iwds_words,)), "net.connman.iwd")
+        return {"GetManagedObjects": ({"/4": {"net.connman.iwd.Station": {}}},), "GetOrderedNetworks": ([("/4/home", -5000)],)}[member]
+
+    monkeypatch.setattr(iwd_module, "open_dbus_connection", lambda **kwargs: _FakeBluezConnection())
+    monkeypatch.setattr(iwd_module, "_call", fake_call)
+    monkeypatch.setattr(iwd_module, "_network_name_connected_known", lambda connection, path: ("Home", False, False))
+    for connect in (IwdBackend().connect, IwdBackend().connect_hidden):
+        with pytest.raises(Exception) as raised:
+            connect("Home")
+        assert str(raised.value) == shown
 
 
 # ---------- bluez: _adapter_interface_name / _build_bluetooth_adapter_info ----------

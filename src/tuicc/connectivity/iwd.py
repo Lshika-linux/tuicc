@@ -8,7 +8,7 @@ available this way, via Station.GetOrderedNetworks().
 from tuicc import netinfo
 from tuicc.connectivity.base import WifiBackend
 from tuicc.connectivity.model import WifiNetwork, AdapterInfo, ConnectionDiagnostics
-from tuicc.connectivity.util import dbus_call, open_dbus_connection
+from tuicc.connectivity.util import DBusCallError, dbus_call, open_dbus_connection
 
 BUS_NAME = "net.connman.iwd"
 
@@ -34,6 +34,25 @@ NO_ADAPTER = "no WiFi adapter found"
 
 def _call(connection, path, interface, member, signature="", body=(), timeout=5):
     return dbus_call(connection, BUS_NAME, path, interface, member, signature, body, timeout)
+
+
+CANNOT_CONNECT = "Couldn't connect, the password may be wrong"
+# iwd's own words for these are "Argument format is invalid" and
+# "Operation failed".
+CONNECT_ERRORS = {
+    "net.connman.iwd.InvalidFormat": "A WiFi password has 8 to 63 characters",
+    "net.connman.iwd.Failed": CANNOT_CONNECT,
+}
+
+
+def _call_to_connect(connection, path, interface, member, signature="", body=()):
+    """Waits for the user to type the password, see CONNECT_TIMEOUT_SECONDS."""
+    try:
+        return _call(connection, path, interface, member, signature, body, timeout=CONNECT_TIMEOUT_SECONDS)
+    except DBusCallError as e:
+        if e.name not in CONNECT_ERRORS:
+            raise
+        raise RuntimeError(CONNECT_ERRORS[e.name]) from e
 
 
 def find_station_path_in_objects(objects):
@@ -321,13 +340,7 @@ class IwdBackend(WifiBackend):
             for network_path, _signal in ordered:
                 name, _connected, _known = _network_name_connected_known(connection, network_path)
                 if name == ssid:
-                    # See CONNECT_TIMEOUT_SECONDS' own comment — an
-                    # unknown network's Connect() blocks on the full
-                    # IwdAgent round-trip, not just a plain D-Bus call.
-                    _call(
-                        connection, network_path, "net.connman.iwd.Network", "Connect",
-                        timeout=CONNECT_TIMEOUT_SECONDS,
-                    )
+                    _call_to_connect(connection, network_path, "net.connman.iwd.Network", "Connect")
                     # See this method's own docstring — Connect()
                     # returning cleanly is NOT proof the connection
                     # actually succeeded.
@@ -336,7 +349,7 @@ class IwdBackend(WifiBackend):
                         "s", ("net.connman.iwd.Station",),
                     )[0]
                     if not _connect_succeeded(station_props, network_path):
-                        raise RuntimeError(f"Failed to connect to {ssid} — check the passphrase and try again")
+                        raise RuntimeError(CANNOT_CONNECT)
                     break
             else:
                 raise RuntimeError(f"{ssid} is no longer in range")
@@ -438,9 +451,8 @@ class IwdBackend(WifiBackend):
         """
         connection = open_dbus_connection(bus="SYSTEM")
         try:
-            _call(
-                connection, _station_path_for_action(connection), "net.connman.iwd.Station", "ConnectHiddenNetwork",
-                "s", (ssid,), timeout=CONNECT_TIMEOUT_SECONDS,
+            _call_to_connect(
+                connection, _station_path_for_action(connection), "net.connman.iwd.Station", "ConnectHiddenNetwork", "s", (ssid,),
             )
         finally:
             connection.close()

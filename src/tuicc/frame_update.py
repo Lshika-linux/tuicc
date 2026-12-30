@@ -20,7 +20,7 @@ from tuicc.context import RenderContext
 from tuicc.loop_state import push_mode, pop_mode, show_toast
 from tuicc.layout_engine import compute_boxes
 from tuicc.navigation import tab_order, resolve_selection, module_of_item
-from tuicc.render import collect_nav_items, PREVIEW_RENDERERS
+from tuicc.render import asked, collect_nav_items, PREVIEW_RENDERERS
 from tuicc.wm_config_parser import resolve_workspace_target, workspace_display_label
 from tuicc import procmon, pending_moves, resize_mode, winrestore
 from tuicc.modules import winrestore as winrestore_mode
@@ -28,6 +28,7 @@ from tuicc.modules import media as media_mode
 from tuicc.modules import sysmon as sysmon_mode
 from tuicc.modules import connectivity as connectivity_mode
 from tuicc.modules import launcher as launcher_mode
+from tuicc.modules.preview import has_room_for_question
 
 
 # How long frames follow each other quickly after a summon: each value
@@ -558,6 +559,12 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     # What the preview is about. During a search that is the launch, not
     # whatever was selected before it.
     ctx.selected_item = launcher_mode.preview_item(launcher) if launcher.typing_mode else selected_item
+    question = asked(ctx)
+    if question is not None:
+        if has_room_for_question(boxes.get("preview")):
+            ctx.question_box, ctx.selected_item = "preview", question
+        else:
+            ctx.question_box = module_of_item(question)
 
     return FrameResult(
         ctx=ctx, boxes=boxes, term_width=term_width, term_height=term_height,

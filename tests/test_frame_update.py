@@ -923,6 +923,25 @@ def test_wifi_mailbox_pending_pushes_the_passphrase_claim(tmp_path, monkeypatch)
         connectivity_mode.cancel_passphrase_entry()
 
 
+@pytest.mark.parametrize("without_preview, question_box", [(False, "preview"), (True, "connectivity")])
+def test_a_question_is_shown_in_the_preview_if_there_is_one(tmp_path, monkeypatch, without_preview, question_box):
+    mailbox = _FakeMailbox(pending=True, request=SimpleNamespace(ssid="MyWifi"))
+    app = _app(tmp_path, monkeypatch, wifi_agent=_FakeAgent(mailbox=mailbox))
+    if without_preview:
+        app.cfg.layout.boxes = [box for box in app.cfg.layout.boxes if box.name != "preview"]
+    loop_state = LoopState()
+
+    try:
+        ctx = _frame(app, loop_state).ctx
+        assert ctx.question_box == question_box
+        assert (getattr(ctx.selected_item, "id", None) == "connectivity:question") == (question_box == "preview")
+    finally:
+        connectivity_mode.cancel_passphrase_entry()
+    mailbox._pending = False
+    loop_state.mode_stack = ["normal"]
+    assert _frame(app, loop_state).ctx.question_box is None
+
+
 def test_connectivity_browsing_selection_follows_the_list_emptying_and_refilling(tmp_path, monkeypatch):
     status = _FakeStatusWorker(snapshots={"wifi": []})
     app = _app(tmp_path, monkeypatch, status=status)

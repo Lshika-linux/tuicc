@@ -112,6 +112,14 @@ class RenderContext:
     # — see Provider.wm_config()'s own docstring). modules/sidebar.py's
     # _build_slots() is the main reader — see GitHub issue #9.
     wm_config: object = None
+    # The module whose box shows a question that has all the keys (the
+    # password of a network), None without one. See render.asked().
+    question_box: str | None = None
+
+    @property
+    def question_has_keys(self) -> bool:
+        """Not while a shortcut asks something on top of it."""
+        return self.question_box is not None and self.pending_confirm is None
 
     @property
     def search_has_keys(self) -> bool:

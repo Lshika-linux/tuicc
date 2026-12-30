@@ -38,7 +38,7 @@ from datetime import datetime, timezone
 
 from tuicc.navigation import NavItem
 from tuicc.render_utils import (
-    draw_box_outline, draw_centered_lines, draw_width_safe, display_width, wc_ljust, wc_truncate,
+    centered_x, draw_box_outline, draw_width_safe, display_width, wc_ljust, wc_truncate,
     wrap_text,
 )
 from tuicc.keybinds import key_label
@@ -186,6 +186,7 @@ _passphrase_input = ""
 _passphrase_waiting = False
 _passphrase_error = None  # str | None — the most recent failed attempt's real error message
 _passphrase_visible = False  # show-hide toggle (Tab, see toggle_passphrase_visibility())
+_passphrase_asked_again = False  # the daemon wasn't content with the last answer
 
 
 def is_entering_passphrase() -> bool:
@@ -209,6 +210,8 @@ def start_passphrase_entry(ssid: str) -> None:
     was typed/shown before.
     """
     global _entering_passphrase_ssid, _passphrase_input, _passphrase_waiting, _passphrase_error, _passphrase_visible
+    global _passphrase_asked_again
+    _passphrase_asked_again = _passphrase_waiting and ssid == _entering_passphrase_ssid
     _entering_passphrase_ssid = ssid
     _passphrase_input = ""
     _passphrase_waiting = False
@@ -665,6 +668,148 @@ def _pending_blink_style(theme):
     return theme.get("text", 0), curses.A_DIM
 
 
+@dataclass
+class Question:
+    """Something only the user can answer, and all the keys go to it."""
+    title: str
+    message: tuple  # (text, color): what is wanted, or what became of the answer
+    keys: list  # of texts, "[Enter] connect"
+    typed: str | None = None  # None: nothing is to be typed
+    typing: bool = False  # False: it was sent off already
+    code: str | None = None  # to compare with the one on the other device
+
+
+def _key_hint(ctx, keybind, does) -> str:
+    return f"[{key_label(ctx.config.keybinds[keybind])}] {does}"
+
+
+def current_question(ctx) -> Question | None:
+    theme = ctx.theme or {}
+    text, urgent = theme.get("text", 0), theme.get("urgent", 0)
+
+    def under_way(what):
+        color, attr = _pending_blink_style(theme)
+        return what, color | attr
+
+    if is_entering_passphrase():
+        question = Question(_entering_passphrase_ssid, ("wants a password", text), [], typed="•" * len(_passphrase_input))
+        if _passphrase_waiting:
+            question.message = under_way("Connecting…")
+            question.keys = ["[Esc] close"]
+        elif _passphrase_error:
+            question.message = (f"⚠ {_passphrase_error}", urgent)
+            question.keys = [_key_hint(ctx, "confirm", "try again"), "[Esc] cancel"]
+        else:
+            if _passphrase_asked_again:
+                question.message = ("⚠ That password didn't work", urgent)
+            if _passphrase_visible:
+                question.typed = _passphrase_input
+            question.typing = True
+            question.keys = [
+                _key_hint(ctx, "confirm", "connect"),
+                _key_hint(ctx, "wifi_passphrase_visibility_toggle", "hide" if _passphrase_visible else "show"),
+                "[Esc] cancel",
+            ]
+        return question
+
+    if is_confirming_pairing():
+        request = _pairing_request
+        code = f"{request.passkey:06d}" if request.kind == "confirm" else None
+        question = Question(f"Pair with {request.device_name}?", ("", text), [], code=code)
+        if _pairing_waiting:
+            question.message = under_way("Pairing…")
+            question.keys = ["[Esc] close"]
+        elif _pairing_error:
+            # No retry: this request is over for bluez. Enter on the
+            # device makes a new one.
+            question.message = (f"⚠ {_pairing_error}", urgent)
+            question.keys = ["Press any key to dismiss"]
+        else:
+            if code is not None:
+                question.message = ("It has to show the same code", text)
+            question.keys = [_key_hint(ctx, "confirm_yes", "pair"), _key_hint(ctx, "confirm_no", "cancel")]
+        return question
+
+    if is_confirming_forget():
+        return Question(
+            f"Forget {_confirming_forget_ssid}?", ("", text),
+            [_key_hint(ctx, "confirm_yes", "forget"), _key_hint(ctx, "confirm_no", "cancel")],
+        )
+
+    if is_entering_hidden_ssid():
+        return Question(
+            "Hidden network", ("Type its name", text),
+            [_key_hint(ctx, "confirm", "connect"), "[Esc] cancel"], typed=_hidden_ssid_input, typing=True,
+        )
+    return None
+
+
+def question_item(ctx) -> NavItem | None:
+    """The question as something the preview can show, None without one."""
+    question = current_question(ctx)
+    return NavItem(id="connectivity:question", rect=(0, 0, 0, 0), preview_data=question) if question is not None else None
+
+
+MAX_QUESTION_WIDTH = 60
+MAX_FIELD_WIDTH = 44
+# Three rows high, so that a code can be compared at a glance.
+_BIG_DIGITS = {
+    "0": ("█▀█", "█ █", "▀▀▀"), "1": ("▀█ ", " █ ", "▀▀▀"), "2": ("▀▀█", "█▀▀", "▀▀▀"), "3": ("▀▀█", " ▀█", "▀▀▀"),
+    "4": ("█ █", "▀▀█", "  ▀"), "5": ("█▀▀", "▀▀█", "▀▀▀"), "6": ("█▀▀", "█▀█", "▀▀▀"), "7": ("▀▀█", "  █", "  ▀"),
+    "8": ("█▀█", "█▀█", "▀▀▀"), "9": ("█▀█", "▀▀█", "▀▀▀"),
+}
+
+
+def _side_by_side(texts, width) -> list:
+    """texts in as few rows as they fit into."""
+    rows = []
+    for text in texts:
+        if rows and display_width(rows[-1]) + 3 + display_width(text) <= width:
+            rows[-1] += "   " + text
+        else:
+            rows.append(text)
+    return rows
+
+
+def _question_rows(question, width, theme, roomy) -> list:
+    """[(text, color)], each of them to be centered."""
+    text, accent = theme.get("text", 0), theme.get("accent", 0) | curses.A_BOLD
+    gap = [("", text)] if roomy else []
+    rows = [(question.title, accent)]
+    message, color = question.message
+    rows += [(line, color) for line in wrap_text(message, width)] if message else []
+    if question.code is not None:
+        spaced = " ".join(question.code)
+        if roomy and len(spaced) * 3 <= width:
+            rows += gap + [("  ".join(_BIG_DIGITS[digit][row] for digit in question.code), accent) for row in range(3)]
+        else:
+            rows.append((spaced, accent))
+    if question.typed is not None:
+        field_w = max(min(width, MAX_FIELD_WIDTH) - 4, 1)
+        typed = question.typed + ("▌" if question.typing else "")
+        shown = typed[-field_w:].ljust(field_w)  # the end of it, that's where the next letter goes
+        color = text if question.typing else text | curses.A_DIM
+        if roomy:
+            rows += gap + [("┌" + "─" * (field_w + 2) + "┐", color), (f"│ {shown} │", color), ("└" + "─" * (field_w + 2) + "┘", color)]
+        else:
+            rows.append((shown.strip(), color))
+    return rows + gap + [(line, text) for line in _side_by_side(question.keys, width)]
+
+
+def draw_question(stdscr, box, question, theme) -> None:
+    x, y, w, h = box
+    width, height = min(w - 4, MAX_QUESTION_WIDTH), h - 2
+    if width < 1 or height < 1:
+        return
+    rows = _question_rows(question, width, theme, roomy=True)
+    if len(rows) > height:
+        rows = _question_rows(question, width, theme, roomy=False)
+    top = y + 1 + max((height - len(rows)) // 2, 0)
+    for i, (text, color) in enumerate(rows[:height]):
+        shown = _shorten(text, w - 4)
+        draw_width_safe(stdscr, top + i, centered_x(x, w, shown), shown, color)
+
+
 def _connection_dot(theme, connected):
     """A dedicated connected/disconnected indicator, separate from
     selection highlighting — '>' was overloaded (also used to mean
@@ -910,71 +1055,11 @@ def draw(stdscr, box, ctx, module_name):
     outer_color = theme.get("border_selected", 0) if is_active else theme.get("border", 0)
     draw_box_outline(stdscr, y, x, h, w, outer_color, title="Connectivity")
 
-    # R4's two overlays take over the whole box while active, same
-    # "full-box takeover, draw_centered_lines, then return" shape
-    # winrestore.py's own pending_confirm branch uses — checked via this
-    # module's own state (is_entering_passphrase()/is_confirming_pairing()),
-    # not ctx.pending_confirm, since these are driven by IwdAgent/
-    # BluezAgent mailboxes, not the generic pending_confirm dict (see
-    # this module's own docstring for why).
-    if is_entering_passphrase():
-        lines = [(f"Passphrase for {_entering_passphrase_ssid}", theme.get("accent", 0))]
-        if _passphrase_waiting:
-            text_color, attr = _pending_blink_style(theme)
-            lines.append(("Connecting…", text_color | attr))
-        elif _passphrase_error:
-            lines.append((f"⚠ {_passphrase_error}", theme.get("urgent", 0)))
-            lines.append((f"{key_label(ctx.config.keybinds['confirm'])} to retry, Esc to cancel", theme.get("text", 0) | curses.A_DIM))
-        else:
-            shown = _passphrase_input if _passphrase_visible else "•" * len(_passphrase_input)
-            lines.append((f"{shown}_", theme.get("text", 0)))
-            toggle_label = key_label(ctx.config.keybinds["wifi_passphrase_visibility_toggle"])
-            toggle_verb = "hide" if _passphrase_visible else "show"
-            dim = theme.get("text", 0) | curses.A_DIM
-            lines.append((f"{key_label(ctx.config.keybinds['confirm'])} to connect, Esc to cancel", dim))
-            lines.append((f"{toggle_label} to {toggle_verb}", dim))
-        draw_centered_lines(stdscr, box, lines)
-        return
-
-    if is_confirming_pairing():
-        request = _pairing_request
-        lines = [(f"Pair with {request.device_name}?", theme.get("accent", 0))]
-        if _pairing_waiting:
-            text_color, attr = _pending_blink_style(theme)
-            lines.append(("Pairing…", text_color | attr))
-        elif _pairing_error:
-            # No retry offered here (unlike the wifi passphrase flow
-            # above) — the RequestConfirmation/RequestAuthorization
-            # this was answering is already resolved as far as bluez
-            # is concerned; a genuine retry means Enter on the device
-            # row again, which drives a brand new Pair() attempt (and
-            # a brand new RequestConfirmation, if bluez asks again).
-            lines.append((f"⚠ {_pairing_error}", theme.get("urgent", 0)))
-            lines.append(("Press any key to dismiss", theme.get("text", 0) | curses.A_DIM))
-        else:
-            if request.kind == "confirm":
-                lines.append((f"Confirm code: {request.passkey:06d}", theme.get("text", 0)))
-            hint = f"{key_label(ctx.config.keybinds['confirm_yes'])}/{key_label(ctx.config.keybinds['confirm_no'])}"
-            lines.append((hint, theme.get("text", 0)))
-        draw_centered_lines(stdscr, box, lines)
-        return
-
-    # Forget-confirm (a browsing sub-state, not its own mode_stack tier
-    # — see request_forget()'s own docstring) and hidden-network entry
-    # (a real tier) each take over the whole box too, same shape as the
-    # two R4 overlays above.
-    if is_confirming_forget():
-        lines = [(f"Forget {_confirming_forget_ssid}?", theme.get("accent", 0))]
-        hint = f"{key_label(ctx.config.keybinds['confirm_yes'])}/{key_label(ctx.config.keybinds['confirm_no'])}"
-        lines.append((hint, theme.get("text", 0)))
-        draw_centered_lines(stdscr, box, lines)
-        return
-
-    if is_entering_hidden_ssid():
-        lines = [("Hidden network name", theme.get("accent", 0))]
-        lines.append((f"{_hidden_ssid_input}_", theme.get("text", 0)))
-        lines.append((f"{key_label(ctx.config.keybinds['confirm'])} to connect, Esc to cancel", theme.get("text", 0) | curses.A_DIM))
-        draw_centered_lines(stdscr, box, lines)
+    # In the preview there is room for it, see frame_update.py. This box
+    # then shows what it always does.
+    question = current_question(ctx)
+    if question is not None and ctx.question_box != "preview":
+        draw_question(stdscr, box, question, theme)
         return
 
     # Fallback discoverability for wifi_forget/wifi_connect_hidden and
@@ -1501,10 +1586,13 @@ def _detail_lines(preview, width, theme) -> list:
     return lines or notes
 
 
-def draw_preview(stdscr, box, preview: SectionPreview, theme) -> int:
+def draw_preview(stdscr, box, preview: SectionPreview | Question, theme) -> int:
     """List left, details right. In a box too narrow for both, the list
     comes first and the start of the details below it."""
     x, y, w, h = box
+    if isinstance(preview, Question):
+        draw_question(stdscr, box, preview, theme)
+        return h
     inner_x, inner_y, inner_w, inner_h = x + 3, y + 1, w - 6, h - 1
     if inner_w < 8 or inner_h < 3:
         return h

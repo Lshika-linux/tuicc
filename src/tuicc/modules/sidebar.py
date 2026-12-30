@@ -347,6 +347,8 @@ def _themes(ctx):
     workspace the launch goes to, the rest steps back like the modules
     around it, see render.draw_all()."""
     lit_theme = ctx.theme or {}
+    if ctx.question_has_keys:
+        return turned_down(lit_theme), turned_down(lit_theme)
     return turned_down(lit_theme) if ctx.search_has_keys else lit_theme, lit_theme
 
 
