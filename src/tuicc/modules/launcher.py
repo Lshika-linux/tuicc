@@ -691,20 +691,24 @@ def preview_item(state: LauncherState) -> NavItem | None:
 
 MAX_NAME_WIDTH = 24
 ROOMY_COLUMN_WIDTH = 60  # enough for a name and what the app is
-MAX_GAP = 2  # empty rows between two apps, with more it doesn't look like a list
+SIDE_MARGIN = 2  # columns, on the screen that's about as much as one row
 
 
 def _list_shape(w, h):
-    """(columns, apps per column, width of the names) of the list in a
-    preview of this size. It goes by all the apps there are and not by
-    how many a search finds, so the columns stay where they are while
-    the user types."""
+    """(columns, apps per column, width of the names, margin at the
+    sides) of the list in a preview of this size. It goes by all the
+    apps there are and not by how many a search finds, so the columns
+    stay where they are while the user types."""
     apps = _get_apps()
     room = max(h - 2, 1)
     name_w = min(max((display_width(app[0]) for app in apps), default=1), MAX_NAME_WIDTH)
-    needed, fitting = -(-len(apps) // room), (w - 2) // (name_w + 6)
-    columns = max(min(needed, fitting), (w - 2) // ROOMY_COLUMN_WIDTH, 1)
-    return columns, max(min(-(-len(apps) // columns), room), 1), name_w
+    for margin in (SIDE_MARGIN, 0):  # none if some of the apps wouldn't fit because of it
+        inside = w - 2 - 2 * margin
+        needed, fitting = -(-len(apps) // room), inside // (name_w + 6)
+        if needed <= fitting:
+            break
+    columns = max(min(needed, fitting), inside // ROOMY_COLUMN_WIDTH, 1)
+    return columns, max(min(-(-len(apps) // columns), room), 1), name_w, margin
 
 
 def list_rows(preview_box) -> int:
@@ -721,17 +725,21 @@ def _shorten(text, width):
 
 def draw_preview(stdscr, box, found: FoundApps, theme) -> int:
     """Every app the search finds, each with what it is if there's room.
-    The fewer there are, the more space between them. If they don't all
+    The fewer there are, the more space around them. If they don't all
     fit, this is the page with the selected one."""
     x, y, w, h = box
     if not list_rows(box):
         return h
-    columns, rows, name_w = _list_shape(w, h)
-    column_w = (w - 2) // columns
+    columns, rows, name_w, margin = _list_shape(w, h)
+    column_w = (w - 2 - 2 * margin) // columns
     name_w = max(min(name_w, column_w - 5), 1)
-    described_w = column_w - name_w - 8
+    described_w = column_w - name_w - 9  # three empty columns after it
     tallest = max(min(len(found.apps), rows), 1)
-    gap = min((h - 2 - tallest) // max(tallest - 1, 1), MAX_GAP)
+    # Empty rows between two apps, and above and below them all: the first that fit.
+    between, above = next(
+        (between, above) for between, above in ((2, 1), (1, 1), (1, 0), (0, 1), (0, 0))
+        if tallest + (tallest - 1) * between + 2 * above <= h - 2
+    )
     text_color = theme.get("text", 0)
 
     def put(row, col, text, color):
@@ -741,7 +749,7 @@ def draw_preview(stdscr, box, found: FoundApps, theme) -> int:
     first = found.selected // page * page
     for i, app in enumerate(found.apps[first:first + page]):
         column, row = divmod(i, rows)
-        row, col = y + 1 + row * (1 + gap), x + 2 + column * column_w
+        row, col = y + 1 + above + row * (1 + between), x + 2 + margin + column * column_w
         is_selected = first + i == found.selected
         color = theme.get("selected", 0) if is_selected else text_color
         name = _shorten(app[0], name_w)

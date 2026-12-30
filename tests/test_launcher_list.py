@@ -86,7 +86,37 @@ def test_all_apps_are_there_at_once_if_they_fit(installed, count):
 def test_a_wide_preview_gets_columns_before_it_is_full(installed):
     drawn = _drawn(installed(12), 0, NORMAL_PREVIEW)
 
-    assert [row for row, _col, text, _color in drawn if text.endswith(" app")] == [1, 4, 7, 10, 13, 16] * 2
+    assert [row for row, _col, text, _color in drawn if text.endswith(" app")] == [2, 5, 8, 11, 14, 17] * 2
+
+
+@pytest.mark.parametrize("found, first, last", [(64, 1, 32), (62, 2, 32), (34, 1, 33), (17, 1, 33), (16, 2, 32), (12, 2, 24), (11, 2, 32), (2, 2, 5)])
+def test_there_is_an_empty_row_above_and_below_the_list_if_it_fits(installed, found, first, last):
+    rows = [row for row, *_ in _drawn(installed(max(found, 34))[:found], 0, NORMAL_PREVIEW)]
+
+    assert (min(rows), max(rows)) == (first, last)  # of the 33 there are inside
+
+
+def test_there_are_margins_at_the_sides(installed, monkeypatch):
+    apps = installed(34)
+    monkeypatch.setattr(launcher, "_apps_details", {app: AppDetails(app[2], description="long" * 30) for app in apps})
+    drawn = _drawn(apps, 0, NORMAL_PREVIEW)
+
+    w = NORMAL_PREVIEW[0]
+    assert min(col for _row, col, *_ in drawn) == 4  # the border, three empty columns
+    assert w - 6 <= max(col + display_width(text) for _row, col, text, _color in drawn) <= w - 4
+
+
+@pytest.mark.parametrize("count", [1, 9, 34, 45, 66, 200])
+def test_no_app_is_left_out_or_cut_to_make_room_for_the_margins(installed, monkeypatch, count):
+    apps = installed(count)
+
+    def names(margin, size):
+        monkeypatch.setattr(launcher, "SIDE_MARGIN", margin)
+        return [text for *_, text, _color in _drawn(apps, 0, size) if text[0] in "0123456789"]
+
+    normal = launcher.SIDE_MARGIN
+    for size in product(range(3, 160, 5), (3, 4, 9, 17, 35)):
+        assert names(normal, size) == names(0, size), size
 
 
 @pytest.mark.parametrize("selected, before, after", [
@@ -125,10 +155,10 @@ def test_a_long_name_or_description_is_cut_where_the_next_column_starts(installe
 
     first_row = [text for row, _col, text, _color in _drawn(apps, 0, NORMAL_PREVIEW) if row == 1]
 
-    assert first_row == ["[A]", "A name that goes on in…", "word word word word word word word w…"] * 2
+    assert first_row == ["[A]", "A name that goes on in…", "word word word word word word wor…"] * 2
 
 
-@pytest.mark.parametrize("w, described", [(76, False), (82, True)])
+@pytest.mark.parametrize("w, described", [(83, False), (84, True)])
 def test_there_are_no_scraps_of_descriptions(installed, w, described):
     texts = [text for *_, text, _color in _drawn(installed(34), 0, (w, 17))]
 
@@ -164,13 +194,14 @@ def _press(state, key):
 def test_left_and_right_lead_to_what_is_beside_it_on_the_screen(installed, size):
     apps = installed(100)
     rows = launcher.list_rows((0, 0, *size))
+    first_column = _position(apps, 0, size)[1]
     for index in [*range(0, 100, 3), 98]:
         here = _position(apps, index, size)
         state = LauncherState(typing_mode=True, search_selected_index=index, list_rows=rows)
         _press(state, "right")
         there = _position(apps, state.search_selected_index, size)
         assert there[0] == here[0]
-        assert there[1] > here[1] or there[1] == 2  # in the first column again, further on or from the start
+        assert there[1] > here[1] or there[1] == first_column  # in the first column again, further on or from the start
         _press(state, "left")
         assert state.search_selected_index == index
 

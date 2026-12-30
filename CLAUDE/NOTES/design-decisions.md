@@ -775,7 +775,9 @@ The launcher's box has one row for what a search finds, which is four or five ap
 
 **The arrows pick the app, PgUp/PgDn the workspace.** Before, Left/Right went through the results and Up/Down through the workspaces. Next to a list Up/Down look like they move in it, and with columns so do Left/Right, so an arrow that switches the workspace is a trap. The keys are in the config, because PgUp/PgDn are a chord on some keyboards.
 
-**The columns stay put while typing.** How many there are and how long goes by all the apps, not by those the search finds (`_list_shape()`). What changes is the space between the rows: the fewer apps, the more of it, up to two empty rows (`MAX_GAP`). With more it no longer reads as a list.
+**The columns stay put while typing.** How many there are and how long goes by all the apps, not by those the search finds (`_list_shape()`). What changes is the space between the rows: the fewer apps, the more of it, up to two empty rows. With more it no longer reads as a list.
+
+**Margins, unless the apps need the room.** Text right next to the preview's corner marks looks glued to them, so the list keeps two columns away from the sides and one row from the top and the bottom, which is about the same on the screen. The one at the top and the bottom gives way to an empty row between the apps, the one at the sides to an app that would end up on another page. 34 apps in the packaged preset on a 1920x1080 screen are such a case: in two columns they take the whole height. With three there'd be a margin all around, but a third of the descriptions would be cut, and the preview's lower part would be empty.
 
 **Pages, not scrolling**, when they don't all fit. Which page it is follows from the selected app, so there is nothing to remember between frames, and Left/Right stay in their row across pages.
 
