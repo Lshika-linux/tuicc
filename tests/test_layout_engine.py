@@ -3,6 +3,8 @@ math. No coordination between boxes: what a box specifies is exactly
 what it gets, regardless of what its neighbors do.
 """
 
+import pytest
+
 from tuicc.layout import Layout, ModuleBox
 from tuicc.layout_engine import compute_boxes
 
@@ -335,6 +337,21 @@ def test_fh_boxes_never_shrink_even_if_a_flexible_neighbor_would_intrude():
 
     assert boxes["fixed"][3] == 10  # unchanged fh, even though flex "wants" that space too
     assert boxes["flex"][3] == 0    # flex is the one that yields
+
+
+@pytest.mark.parametrize("height", [30, 40, 45, 51])
+def test_only_one_of_two_boxes_gives_way(height):
+    # bars ends where sysmon begins. On a lower screen sysmon needs a
+    # larger part of the height, and bars gets shorter. sysmon is below it
+    # then and has the whole width.
+    layout = Layout(boxes=[
+        ModuleBox(name="bars", x=0.92, y=0.1, fw=15, h=0.685),
+        ModuleBox(name="sysmon", x=0.7, y=0.785, w=0.3, fh=11),
+    ])
+    boxes = compute_boxes(layout, 167, height)
+
+    assert boxes["sysmon"] == (117, height - 11, 50, 11)
+    assert boxes["bars"][1] + boxes["bars"][3] <= height - 11
 
 
 def test_multiple_boxes_computed_independently():

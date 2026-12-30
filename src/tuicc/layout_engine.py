@@ -264,14 +264,19 @@ def compute_boxes(layout: Layout, term_width: int, term_height: int) -> dict[str
     _chain_fixed_boxes(layout, resolved, fixed_attr="fh", pos_i=1, size_i=3, cross_pos_i=0, cross_size_i=2)
     _chain_fixed_boxes(layout, resolved, fixed_attr="fw", pos_i=0, size_i=2, cross_pos_i=1, cross_size_i=3)
 
+    # All the heights before any width: a box that has given way in height
+    # may not be beside its neighbor any more. If that one gave way in
+    # width all the same, there would be a hole between them.
+    squeezed = dict(resolved)
+    for box in layout.boxes:
+        if box.h is not None:
+            fixed = [resolved[o.name] for o in layout.boxes if o is not box and o.fh is not None]
+            squeezed[box.name] = tuple(_squeeze_one_axis(list(resolved[box.name]), fixed, pos_i=1, size_i=3, cross_pos_i=0, cross_size_i=2))
     result = {}
     for box in layout.boxes:
-        rect = list(resolved[box.name])
-        if box.h is not None:
-            fixed_neighbors = [resolved[o.name] for o in layout.boxes if o is not box and o.fh is not None]
-            rect = _squeeze_one_axis(rect, fixed_neighbors, pos_i=1, size_i=3, cross_pos_i=0, cross_size_i=2)
+        rect = squeezed[box.name]
         if box.w is not None:
-            fixed_neighbors = [resolved[o.name] for o in layout.boxes if o is not box and o.fw is not None]
-            rect = _squeeze_one_axis(rect, fixed_neighbors, pos_i=0, size_i=2, cross_pos_i=1, cross_size_i=3)
-        result[box.name] = tuple(rect)
+            fixed = [squeezed[o.name] for o in layout.boxes if o is not box and o.fw is not None]
+            rect = tuple(_squeeze_one_axis(list(rect), fixed, pos_i=0, size_i=2, cross_pos_i=1, cross_size_i=3))
+        result[box.name] = rect
     return result
