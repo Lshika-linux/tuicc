@@ -422,43 +422,36 @@ shell_true = true
   name = "off"
   command = "rfkill unblock all"
 
-# An example with two states. It only makes and deletes a file in /tmp.
-# Delete it when you have your own toggles.
+# The dot is ● while the microphone is muted. This uses wpctl (PipeWire).
+# With PulseAudio, use `pactl get-source-mute @DEFAULT_SOURCE@ | grep -q
+# yes` and `pactl set-source-mute @DEFAULT_SOURCE@ 1` (or 0).
 [[control.toggle]]
-label = "Example Toggle (edit config.toml)"
+label = "Mic Mute"
+shell_true = true
+
+  [[control.toggle.state]]
+  name = "on"
+  status_command = "wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | grep -q MUTED"
+  command = "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 1"
+
+  [[control.toggle.state]]
+  name = "off"
+  command = "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0"
+
+# The computer does not go to sleep by itself. The screen can still turn
+# off, if a program such as swayidle does that. This needs systemd.
+[[control.toggle]]
+label = "Stay Awake"
 shell_true = false
 
   [[control.toggle.state]]
   name = "on"
-  status_command = "test -f /tmp/tuicc_example_toggle"
-  command = "touch /tmp/tuicc_example_toggle"
+  status_command = "pgrep -f tuicc-stay-awake"
+  command = "systemd-inhibit --what=idle:sleep --who=tuicc-stay-awake --why=user-toggle --mode=block sleep infinity"
 
   [[control.toggle.state]]
   name = "off"
-  command = "rm -f /tmp/tuicc_example_toggle"
-
-# An example with three states and colors. It only writes a file in
-# /tmp.
-[[control.toggle]]
-label = "Example Cycle (edit config.toml)"
-shell_true = true
-
-  [[control.toggle.state]]
-  name = "one"
-  status_command = "grep -qx one /tmp/tuicc_example_cycle"
-  command = "echo one > /tmp/tuicc_example_cycle"
-  color = "blue"
-
-  [[control.toggle.state]]
-  name = "two"
-  status_command = "grep -qx two /tmp/tuicc_example_cycle"
-  command = "echo two > /tmp/tuicc_example_cycle"
-  color = "white"
-
-  [[control.toggle.state]]
-  name = "three"
-  command = "echo three > /tmp/tuicc_example_cycle"
-  color = "red"
+  command = "pkill -f tuicc-stay-awake"
 
 # [[control.toggle]]
 # label = "Night Light"
@@ -476,32 +469,6 @@ shell_true = true
 #   [[control.toggle.state]]
 #   name = "off"
 #   command = "pkill -f gammastep"
-
-# [[control.toggle]]
-# label = "Mic Mute"
-# shell_true = true
-#
-#   [[control.toggle.state]]
-#   name = "on"
-#   status_command = "pactl get-source-mute @DEFAULT_SOURCE@ | grep -q yes"
-#   command = "pactl set-source-mute @DEFAULT_SOURCE@ 1"
-#
-#   [[control.toggle.state]]
-#   name = "off"
-#   command = "pactl set-source-mute @DEFAULT_SOURCE@ 0"
-
-# [[control.toggle]]
-# label = "Idle Inhibit"
-# shell_true = false
-#
-#   [[control.toggle.state]]
-#   name = "on"
-#   status_command = "pgrep -f tuicc-idle-inhibit"
-#   command = "systemd-inhibit --what=idle:sleep --who=tuicc-idle-inhibit --why=user-toggle --mode=block sleep infinity"
-#
-#   [[control.toggle.state]]
-#   name = "off"
-#   command = "pkill -f tuicc-idle-inhibit"
 
 # [[control.toggle]]
 # label = "Do Not Disturb"
