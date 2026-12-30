@@ -239,7 +239,7 @@ are picked by tuicc's own code rather than something you type into
   pick on basically every current sway/i3 setup; `pactl` is there for
   plain PulseAudio instead.
 - **`brightnessctl`** — backs the bars module's BRI gauge.
-- **`cava`** — genuinely optional, not required for anything else in
+- **`cava`** — optional, not required for anything else in
   the media module to work. Missing it just means no visualizer bars
   next to the output list — no warning, no degraded feature, tuicc
   doesn't even try to spawn it unless something's actually playing.
@@ -439,7 +439,7 @@ src/tuicc/media/
 ├── mpris.py                 # the only real backend — talks to org.mpris.MediaPlayer2.* over D-Bus
 ├── model.py                   # Player — the generic now-playing model
 └── cava.py                     # optional: CavaReader, a background thread streaming `cava`'s raw
-                                #   output for modules/media.py's audio visualizer — genuinely
+                                #   output for modules/media.py's audio visualizer —
                                 #   different shape from every other backend here (continuous
                                 #   stream, not a periodic poll), see its own module docstring
 ```
@@ -486,7 +486,7 @@ what changes between a wlroots WM and an X11 one, and how to handle a
 window layout that doesn't map cleanly onto sway's model (scrolling/
 infinite layouts like `scroll`/niri) — is on the wiki:
 [Writing a WM Provider](https://github.com/Lshika-linux/tuicc/wiki/Writing-a-WM-Provider).
-Open an issue or a draft PR if you get stuck; I'd genuinely like to
+Open an issue or a draft PR if you get stuck; I'd like to
 see this work on more than just sway and i3.
 
 
@@ -532,7 +532,6 @@ THIS README IS WRITTEN BY ME! (Claude helps me by adding new features, and with 
 
 Some things on the way:
 - v0.1.0 once I confirm sway+i3 variants are behaving predictably enough for daily use
-- docstring rework - they are annoyingly long, AI style. It's painful to look at, I need to make them bearable, move context to own document.
 - Wiki actually written by me - WIKI IS USEFUL AND UP TO DATE! but right now its written by AI with me just reading through it and editing the worst slop. This is the tradeoff I chose to still bring you up to date documentation for now :c
 
 - TUICC should work in most any terminal, but is developed using Kitty
