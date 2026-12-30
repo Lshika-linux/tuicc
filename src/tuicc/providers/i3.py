@@ -118,7 +118,7 @@ def _window_to_mark(tree, app_id: str, is_descendant=is_descendant_of):
     """Same as sway.py's version (see its docstring), with the window's
     process looked up like in _stale_self_marks() above."""
     for node in tree:
-        if node.window_class != app_id or not node.window or _is_tuicc_self(node):
+        if app_id not in (node.window_class, node.window_instance) or not node.window or _is_tuicc_self(node):
             continue
         pid = _x11_pid_for_window(node.window)
         if pid is not None and is_descendant(os.getpid(), pid):

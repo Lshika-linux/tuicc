@@ -197,6 +197,19 @@ def test_sway_mark_self_finds_an_x11_terminal():
     assert conn.commands == [f"[con_id=50] mark --add {OWN_MARK}"]
 
 
+@pytest.mark.parametrize("provider, module", [(SwayProvider, "sway"), (I3Provider, "i3")])
+def test_mark_self_finds_a_terminal_that_can_only_set_its_instance(monkeypatch, provider, module):
+    terminal = _window_node(50, window_class="URxvt") | {"pid": os.getpid(), "window": 7}
+    terminal["window_properties"] = {**terminal.get("window_properties", {}), "class": "URxvt", "instance": "tuicc_scratch"}
+    if module == "i3":
+        monkeypatch.setattr("tuicc.providers.i3._x11_pid_for_window", lambda window: os.getpid())
+    conn = FakeConnection(tree=_tree_with_workspace(1, [terminal]))
+
+    provider(conn=conn).mark_self("tuicc_scratch")
+
+    assert conn.commands == [f"[con_id=50] mark --add {OWN_MARK}"]
+
+
 def test_sway_dismiss_self():
     import os
     conn = FakeConnection(tree=_tree_with_workspace(1, []))

@@ -57,12 +57,32 @@ ask() {
     # listed FIRST so it's already active if the open fails, avoids
     # that — its redirects are scoped to just that command and don't
     # persist, unlike exec's.
+    CAN_ASK=false
     if : 2>/dev/null 9</dev/tty; then
+        CAN_ASK=true
         exec 9</dev/tty
         printf '%s' "$1"
         read -r REPLY <&9
         exec 9<&-
     fi
+}
+
+# Asks until the answer is one of the allowed ones.
+# $1 = question, $2 = answer for a bare Enter (can be empty), $3... = allowed.
+# Without a terminal the answer is $2.
+ask_one_of() {
+    local question="$1" default="$2" allowed
+    shift 2
+    while true; do
+        ask "$question"
+        REPLY="${REPLY:-$default}"
+        REPLY="${REPLY,,}"
+        for allowed in "$@"; do
+            [ "$REPLY" = "$allowed" ] && return 0
+        done
+        [ "$CAN_ASK" = "true" ] || return 0
+        echo "Please type one of these: $*"
+    done
 }
 
 for cmd in git python3; do
@@ -115,7 +135,7 @@ if [ -z "$WM" ]; then
     echo "Couldn't detect a running sway or i3 session (checked \$SWAYSOCK,"
     echo "\$I3SOCK, and running processes — this is normal if you're"
     echo "installing ahead of time, e.g. from a plain TTY)."
-    ask "Which one will you use — sway or i3? "
+    ask_one_of "Which one will you use — sway or i3? " "" sway i3
     WM="$REPLY"
     if [ -z "$WM" ]; then
         echo "Error: no interactive terminal to ask, and \$TUICC_WM isn't set." >&2
@@ -164,13 +184,13 @@ WIFI_BACKEND="${TUICC_WIFI_BACKEND:-}"
 if [ -z "$WIFI_BACKEND" ]; then
     DETECTED_WIFI_BACKEND="$(detect_wifi_backend || true)"
     if [ -n "$DETECTED_WIFI_BACKEND" ]; then
-        ask "Wifi backend [detected: $DETECTED_WIFI_BACKEND — iwd/networkmanager]: "
-        WIFI_BACKEND="${REPLY:-$DETECTED_WIFI_BACKEND}"
+        ask_one_of "Wifi backend [detected: $DETECTED_WIFI_BACKEND — iwd/networkmanager]: " "$DETECTED_WIFI_BACKEND" iwd networkmanager
+        WIFI_BACKEND="$REPLY"
     else
         note "Couldn't detect a running iwd or NetworkManager service (checked"
         note "systemctl is-active — normal if you're installing ahead of time)."
-        ask "Wifi backend [default: iwd — iwd/networkmanager]: "
-        WIFI_BACKEND="${REPLY:-iwd}"
+        ask_one_of "Wifi backend [default: iwd — iwd/networkmanager]: " iwd iwd networkmanager
+        WIFI_BACKEND="$REPLY"
     fi
 fi
 case "$WIFI_BACKEND" in
@@ -368,20 +388,24 @@ else
     FLOAT_ACTIONS=("floating enable")
 fi
 
+# urxvt can't set its class (it is always "URxvt"), only its instance.
+case "$TERMINAL" in
+    urxvt|rxvt-unicode) CRITERIA=(instance) ;;
+    *) if [ "$WM" = "sway" ]; then CRITERIA=(app_id class); else CRITERIA=(class); fi ;;
+esac
+
+BLOCK="# tuicc (added by install.sh)"$'\n'
+for action in "${FLOAT_ACTIONS[@]}"; do
+    for criterion in "${CRITERIA[@]}"; do
+        BLOCK="${BLOCK}for_window [$criterion=\"$APP_ID\"] $action"$'\n'
+    done
+done
+
 if [ "$WM" = "sway" ]; then
     WM_CONFIG_PATH="$HOME/.config/sway/config"
-    BLOCK="# tuicc (added by install.sh)"$'\n'
-    for action in "${FLOAT_ACTIONS[@]}"; do
-        BLOCK="${BLOCK}for_window [app_id=\"$APP_ID\"] $action"$'\n'
-        BLOCK="${BLOCK}for_window [class=\"$APP_ID\"] $action"$'\n'
-    done
     BLOCK="${BLOCK}bindsym $KEYBIND exec $TOGGLE_DST"
 else
     WM_CONFIG_PATH="$HOME/.config/i3/config"
-    BLOCK="# tuicc (added by install.sh)"$'\n'
-    for action in "${FLOAT_ACTIONS[@]}"; do
-        BLOCK="${BLOCK}for_window [class=\"$APP_ID\"] $action"$'\n'
-    done
     BLOCK="${BLOCK}bindsym $KEYBIND exec --no-startup-id $TOGGLE_DST"
 fi
 

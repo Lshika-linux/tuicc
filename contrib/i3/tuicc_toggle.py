@@ -20,7 +20,8 @@ Do not keep a `for_window ... move scratchpad` rule. It hides tuicc
 immediately after the start.
 
 i3 identifies a window by its class. The option `--app-id` of kitty also
-sets the class.
+sets the class. urxvt always has the class "URxvt", so use its instance:
+for_window [instance="tuicc_scratch"].
 
 If `fullscreen_only` in ~/.config/tuicc/config.toml is true, the script
 turns fullscreen on each time it shows tuicc. This is necessary, because i3
@@ -53,14 +54,18 @@ def _fullscreen_only() -> bool:
 def find_tuicc(node, workspace_name=None):
     if node.get("type") == "workspace":
         workspace_name = node.get("name")
-    window_class = (node.get("window_properties") or {}).get("class")
-    if window_class == APP_ID:
+    x11 = node.get("window_properties") or {}
+    if APP_ID in (x11.get("class"), x11.get("instance")):
         return node, workspace_name
     for child in node.get("nodes", []) + node.get("floating_nodes", []):
         found = find_tuicc(child, workspace_name)
         if found:
             return found
     return None
+
+
+def _run(node, action: str) -> None:
+    subprocess.run(["i3-msg", f'[con_id={node["id"]}] {action}'])
 
 
 def main():
@@ -74,11 +79,11 @@ def main():
     node, workspace_name = result
     suffix = ", fullscreen enable" if _fullscreen_only() else ""
     if node.get("focused"):
-        subprocess.run(["i3-msg", f'[class="{APP_ID}"] move scratchpad'])
+        _run(node, "move scratchpad")
     elif workspace_name == "__i3_scratch":
-        subprocess.run(["i3-msg", f'[class="{APP_ID}"] scratchpad show{suffix}'])
+        _run(node, f"scratchpad show{suffix}")
     else:
-        subprocess.run(["i3-msg", f'[class="{APP_ID}"] focus{suffix}'])
+        _run(node, f"focus{suffix}")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """Tests for contrib/{sway,i3}/tuicc_toggle.py's pure logic —
 find_tuicc()'s tree-walk and _fullscreen_only()'s config read. The
-rest of each script (main(), _run_for_both_criteria()) is real
+rest of each script (main(), _run()) is real
 subprocess/swaymsg/i3-msg calls, same "fake the I/O boundary, don't
 reach past it" line every other subprocess-touching function in this
 codebase draws — left untested here, same as spawn_detached()'s own
@@ -13,6 +13,8 @@ as contrib.sway.tuicc_toggle / contrib.i3.tuicc_toggle via Python's
 implicit namespace packages, now that pytest.ini's pythonpath includes
 "." (added for tests/test_main.py's `import main`).
 """
+
+import json
 
 import pytest
 
@@ -27,12 +29,14 @@ def _workspace(name, nodes=None, floating_nodes=None):
     return {"type": "workspace", "name": name, "nodes": nodes or [], "floating_nodes": floating_nodes or []}
 
 
-def _window(app_id=None, window_class=None, nodes=None, floating_nodes=None):
+def _window(app_id=None, window_class=None, nodes=None, floating_nodes=None, instance=None):
     node = {"nodes": nodes or [], "floating_nodes": floating_nodes or []}
     if app_id is not None:
         node["app_id"] = app_id
     if window_class is not None:
         node["window_properties"] = {"class": window_class}
+    if instance is not None:
+        node.setdefault("window_properties", {})["instance"] = instance
     return node
 
 
@@ -52,6 +56,30 @@ def test_find_tuicc_matches_by_window_class(toggle):
     result = toggle.find_tuicc(tree)
 
     assert result == (target, "1")
+
+
+@pytest.mark.parametrize("toggle", TOGGLES, ids=TOGGLE_IDS)
+def test_find_tuicc_matches_by_instance(toggle):
+    # urxvt can't change its class.
+    target = _window(window_class="URxvt", instance=toggle.APP_ID)
+
+    assert toggle.find_tuicc(_workspace("1", nodes=[target])) == (target, "1")
+
+
+@pytest.mark.parametrize("toggle", TOGGLES, ids=TOGGLE_IDS)
+@pytest.mark.parametrize("focused, workspace, action", [
+    (True, "1", "move scratchpad"), (False, "__i3_scratch", "scratchpad show"), (False, "2", "focus"),
+])
+def test_main_acts_on_the_window_it_found(toggle, focused, workspace, action, tmp_path, monkeypatch):
+    target = {**_window(window_class="URxvt", instance=toggle.APP_ID), "id": 42, "focused": focused}
+    ran = []
+    monkeypatch.setattr(toggle, "CONFIG_PATH", tmp_path / "none.toml")
+    monkeypatch.setattr(toggle.subprocess, "check_output", lambda command: json.dumps(_workspace(workspace, nodes=[target])))
+    monkeypatch.setattr(toggle.subprocess, "run", lambda command: ran.append(command[1]))
+
+    toggle.main()
+
+    assert ran == [f"[con_id=42] {action}"]
 
 
 @pytest.mark.parametrize("toggle", TOGGLES, ids=TOGGLE_IDS)

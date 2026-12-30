@@ -93,7 +93,7 @@ def _window_to_mark(tree, app_id: str, is_descendant=is_descendant_of):
     return next(
         (
             node for node in tree
-            if app_id in (node.app_id, node.window_class) and node.pid is not None
+            if app_id in (node.app_id, node.window_class, node.window_instance) and node.pid is not None
             and not _is_tuicc_self(node) and is_descendant(os.getpid(), node.pid)
         ),
         None,

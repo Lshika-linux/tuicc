@@ -11,8 +11,8 @@ workspace "__i3_scratch".
 
 You can use any terminal that can set an app_id or a class. Terminals for
 Wayland (kitty, alacritty, foot, wezterm) have an app_id. Terminals for X11
-(xterm, urxvt) have a class. The script and the rules below use both. One of
-the two matches, and the other does nothing.
+have a class (xterm) or an instance (urxvt). The script finds all of them.
+For the rules below, replace app_id with class or instance.
 
 Setup:
   1. Set APP_ID, TUICC_MAIN and LAUNCH_CMD below. install.sh does this
@@ -20,7 +20,6 @@ Setup:
   2. Make this file executable: chmod +x tuicc_toggle.py
   3. Add this to the sway config, in place of the line that starts tuicc:
        for_window [app_id="tuicc_scratch"] floating enable
-       for_window [class="tuicc_scratch"] floating enable
        bindsym $mod+Tab exec ~/scripts_sway/tuicc_toggle.py
 
 Do not keep a `for_window ... move scratchpad` rule. It hides tuicc
@@ -57,8 +56,8 @@ def _fullscreen_only() -> bool:
 def find_tuicc(node, workspace_name=None):
     if node.get("type") == "workspace":
         workspace_name = node.get("name")
-    window_class = (node.get("window_properties") or {}).get("class")
-    if node.get("app_id") == APP_ID or window_class == APP_ID:
+    x11 = node.get("window_properties") or {}
+    if APP_ID in (node.get("app_id"), x11.get("class"), x11.get("instance")):
         return node, workspace_name
     for child in node.get("nodes", []) + node.get("floating_nodes", []):
         found = find_tuicc(child, workspace_name)
@@ -67,11 +66,8 @@ def find_tuicc(node, workspace_name=None):
     return None
 
 
-def _run_for_both_criteria(action: str) -> None:
-    # Only one of the two matches the window. The other does nothing and is
-    # not an error.
-    subprocess.run(["swaymsg", f'[app_id="{APP_ID}"] {action}'])
-    subprocess.run(["swaymsg", f'[class="{APP_ID}"] {action}'])
+def _run(node, action: str) -> None:
+    subprocess.run(["swaymsg", f'[con_id={node["id"]}] {action}'])
 
 
 def main():
@@ -85,11 +81,11 @@ def main():
     node, workspace_name = result
     suffix = ", fullscreen enable" if _fullscreen_only() else ""
     if node.get("focused"):
-        _run_for_both_criteria("move scratchpad")
+        _run(node, "move scratchpad")
     elif workspace_name == "__i3_scratch":
-        _run_for_both_criteria(f"scratchpad show{suffix}")
+        _run(node, f"scratchpad show{suffix}")
     else:
-        _run_for_both_criteria(f"focus{suffix}")
+        _run(node, f"focus{suffix}")
 
 
 if __name__ == "__main__":
