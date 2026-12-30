@@ -691,6 +691,7 @@ def preview_item(state: LauncherState) -> NavItem | None:
 
 MAX_NAME_WIDTH = 24
 ROOMY_COLUMN_WIDTH = 60  # enough for a name and what the app is
+NARROW_COLUMN_WIDTH = 43  # enough for a name and the start of that
 SIDE_MARGIN = 2  # columns, on the screen that's about as much as one row
 
 
@@ -702,9 +703,13 @@ def _list_shape(w, h):
     apps = _get_apps()
     room = max(h - 2, 1)
     name_w = min(max((display_width(app[0]) for app in apps), default=1), MAX_NAME_WIDTH)
-    for margin in (SIDE_MARGIN, 0):  # none if some of the apps wouldn't fit because of it
+    for margin, narrowest, per_column in (  # the first of these all the apps fit into
+        (SIDE_MARGIN, NARROW_COLUMN_WIDTH, (room + 1) // 2),  # with an empty row between them
+        (SIDE_MARGIN, name_w + 6, room),
+        (0, name_w + 6, room),
+    ):
         inside = w - 2 - 2 * margin
-        needed, fitting = -(-len(apps) // room), inside // (name_w + 6)
+        needed, fitting = -(-len(apps) // per_column), inside // narrowest
         if needed <= fitting:
             break
     columns = max(min(needed, fitting), inside // ROOMY_COLUMN_WIDTH, 1)

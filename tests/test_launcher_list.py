@@ -137,6 +137,21 @@ def test_the_fewer_apps_the_more_space_between_them(installed, found, step):
     assert rows[-1] <= NORMAL_PREVIEW[1] - 2
 
 
+@pytest.mark.parametrize("count, columns, step", [(34, 2, 2), (35, 3, 2), (51, 3, 2), (52, 2, 1), (66, 2, 1), (67, 3, 1)])
+def test_a_column_more_comes_before_no_space_between_the_apps(installed, monkeypatch, count, columns, step):
+    apps = [(f"{i:03} app with the longest name"[:launcher.MAX_NAME_WIDTH], "app", f"app{i}") for i in range(count)]
+    installed(0)
+    monkeypatch.setattr(launcher, "_apps_cache", apps)
+    monkeypatch.setattr(launcher, "_apps_details", {app: AppDetails("app", description="what it is") for app in apps})
+    drawn = _drawn(apps, 0, NORMAL_PREVIEW)
+
+    tags = [(row, col) for row, col, text, _color in drawn if text == "[0]"]
+    assert len(tags) == count
+    assert len({col for _row, col in tags}) == columns
+    assert tags[1][0] - tags[0][0] == step
+    assert len([text for *_, text, _color in drawn if text == "what it is"]) == count
+
+
 def test_the_columns_stay_where_they_are_during_a_search(installed):
     apps = installed(34)
     columns = {col for _row, col, *_ in _drawn(apps, 0, NORMAL_PREVIEW)}

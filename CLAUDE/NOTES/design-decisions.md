@@ -779,6 +779,8 @@ The launcher's box has one row for what a search finds, which is four or five ap
 
 **Margins, unless the apps need the room.** Text right next to the preview's corner marks looks glued to them, so the list keeps two columns away from the sides and one row from the top and the bottom, which is about the same on the screen. The one at the top and the bottom gives way to an empty row between the apps, the one at the sides to an app that would end up on another page. 34 apps in the packaged preset on a 1920x1080 screen are such a case: in two columns they take the whole height. With three there'd be a margin all around, but a third of the descriptions would be cut, and the preview's lower part would be empty.
 
+**A column more before no space between the apps.** By the number of columns alone, a 35th app would have taken all the empty rows away and left half of the preview empty. So the apps get another column first, as long as it's wide enough to say what an app is (`NARROW_COLUMN_WIDTH`). Only when that isn't enough either do the rows follow each other directly.
+
 **Pages, not scrolling**, when they don't all fit. Which page it is follows from the selected app, so there is nothing to remember between frames, and Left/Right stay in their row across pages.
 
 **An empty search finds everything**, so Space, which no name starts with, opens the full list.
