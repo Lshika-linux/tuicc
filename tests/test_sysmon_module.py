@@ -13,7 +13,7 @@ from tuicc.modules.sysmon import (
     GRID_COL_WIDTH, _build_rows, _diagnostics_has_issues,
     _diagnostics_summary_text, _format_stats_grid, _format_window_label,
     _friendly_app_name, _selected_window_index, _severity_role,
-    _window_action_positions, apply_nice_edit, collapse, handle_action,
+    apply_nice_edit, collapse, handle_action,
     handle_diagnostics, handle_row, handle_nice_key, is_editing_nice,
     is_expanded, nav_items, sort_windows_by_drain, start_nice_edit,
     visible_window_ids,
@@ -204,16 +204,6 @@ def test_sort_windows_by_drain_with_known_stats_lookup():
     ]
     result = sort_windows_by_drain(window_infos, known_stats=known_stats)
     assert [w.window_id for w in result] == ["b", "a", "c"]
-
-
-# ---------- _window_action_positions ----------
-
-def test_window_action_positions_right_aligned_and_ordered():
-    positions = _window_action_positions(x=0, w=40)
-    assert [action for action, _cx in positions] == ["close", "kill", "nice"]
-    # Each position strictly increases left-to-right.
-    xs = [cx for _action, cx in positions]
-    assert xs == sorted(xs)
 
 
 # ---------- _friendly_app_name / _format_window_label ----------

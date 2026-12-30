@@ -28,6 +28,11 @@ from pathlib import Path
 import pytest
 
 from tuicc import config as config_module
+from tuicc.audio.model import AudioSink
+from tuicc.connectivity.model import AdapterInfo, BluetoothAdapterInfo, BluetoothDevice, WifiNetwork
+from tuicc.media.model import Player
+from tuicc.procmon import WindowStat
+from tuicc.weather import DayForecast, WeatherNow
 from tuicc import render
 from tuicc import render_utils
 from tuicc import resize_mode
@@ -351,6 +356,74 @@ def test_no_module_draws_outside_its_box_at_common_terminal_sizes(tmp_path, monk
     state = _sway_fixture_state()
     for size in [(200, 55), (160, 45), (120, 40), (100, 30), (80, 24)]:
         assert _stray_writes(cfg, state, *size) == [], size
+
+
+class _EverythingFails(FreshInstallStatus):
+    def domain_names(self):
+        return ["weather"]
+
+    def get(self, name):
+        return None
+
+    def get_error(self, name):
+        return "a long message about what went wrong " * 5
+
+    get_action_error = get_error
+
+
+LONG = "a name 名前 that is much longer than the box " * 4
+LONG_DATA = {
+    "wifi": [WifiNetwork(LONG, i == 0, 42, known=i < 2) for i in range(8)],
+    "wifi_adapter": AdapterInfo("wlan0", powered=True, state="connected"),
+    "wifi_scanning": True,
+    "bluetooth": [BluetoothDevice(str(i), LONG, i == 0, 100) for i in range(8)],
+    "bluetooth_adapter": BluetoothAdapterInfo(address="00:00", powered=True, pairable=True),
+    "bluetooth_discovering": True,
+    "audio": [AudioSink(str(i), LONG, 150, False, i == 0) for i in range(5)],
+    "media": [Player("org.mpris.MediaPlayer2.x", LONG, "", "Playing", LONG, LONG, LONG, "", True, True, True, True)] * 5,
+    "windows": [WindowStat(str(i), LONG, LONG, 10, 1234.5, 123456789) for i in range(6)],
+    "weather": WeatherNow(LONG, -26.0, -30.0, 100, 112.0, "☁️", LONG, [DayForecast("30.12", "☁️", -7, -20)] * 3),
+    "brightness": 100,
+}
+
+
+class _EveryNameIsLong(FreshInstallStatus):
+    def domain_names(self):
+        return list(LONG_DATA)
+
+    def get(self, name):
+        return LONG_DATA.get(name)
+
+    def get_error(self, name):
+        return None
+
+    get_action_error = get_error
+
+
+@pytest.mark.parametrize("status", [_EverythingFails(), _EveryNameIsLong()], ids=["errors", "long names"])
+def test_no_module_draws_outside_its_box_whatever_the_services_say(tmp_path, monkeypatch, status):
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    cfg.weather_city_code, cfg.winrestore_names = "PRAGUE", {1: "a name longer than its column"}
+    for size in [(200, 55), (160, 45), (120, 40), (100, 30), (80, 24)]:
+        assert _stray_writes(cfg, _sway_fixture_state(), *size, status=status) == [], size
+
+
+@pytest.mark.parametrize("w, row", [
+    (40, "│○ Slot 1            LOAD SAVE DEL NAME│"),
+    (26, "│○ Slo LOAD SAVE DEL NAME│"),
+    (21, "│○LOAD SAVE DEL NAME│"),
+])
+def test_name_of_a_session_ends_before_its_actions(tmp_path, monkeypatch, w, row):
+    monkeypatch.setattr(winrestore_mode, "WINRESTORE_DIR", tmp_path / "none")
+    stdscr = _FakeStdscr()
+
+    winrestore_mode.draw(stdscr, (0, 0, w, 5), _ctx(load_packaged_default_config(tmp_path, monkeypatch)), "winrestore")
+
+    line = [" "] * w
+    for y, x, text, _attr in stdscr.calls:
+        if y == 1:
+            line[x:x + len(text)] = text
+    assert "".join(line) == row
 
 
 @pytest.mark.parametrize("shows_workspace, list_rows", [(False, 9), (True, 9), (False, 0)])

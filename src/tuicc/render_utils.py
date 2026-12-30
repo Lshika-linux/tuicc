@@ -359,6 +359,23 @@ def centered_x(box_x, box_w, text):
     return box_x + padding // 2
 
 
+def action_positions(actions: list[str], x: int, w: int) -> list[tuple[str, int]]:
+    """[(action, column), ...] for the actions at the end of a row, in a
+    box that starts at x and is w wide: in capitals, with a space between
+    them, right-aligned. A module's draw() and nav_items() both go by it,
+    so what can be selected is what's drawn. If the box is too narrow for
+    all of them, the last ones are left out.
+    """
+    col = max(x + w - sum(len(action) + 1 for action in actions), x + 1)
+    positions = []
+    for action in actions:
+        if col + len(action) > x + w - 1:
+            break
+        positions.append((action, col))
+        col += len(action) + 1
+    return positions
+
+
 def draw_centered_lines(stdscr, box, lines):
     """A block of (text, color_pair) lines, centered both horizontally
     and vertically within box. Used for anything a module wants to

@@ -1054,7 +1054,7 @@ def draw(stdscr, box, ctx, module_name):
                 )
             # Right-aligned to the box's own right edge (same "block's
             # own last character sits one cell in from the border"
-            # convention winrestore.py's own _action_positions() uses),
+            # convention render_utils.action_positions() uses),
             # not left-anchored right after the label — Rafi's own ask:
             # a consistent right edge regardless of how long "WiFi
             # [19]"/"BT [3]" happens to be. The label's own available

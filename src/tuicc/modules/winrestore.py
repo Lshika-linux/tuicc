@@ -38,7 +38,7 @@ import curses
 import shlex
 
 from tuicc.navigation import NavItem
-from tuicc.render_utils import draw_box_outline, draw_centered_lines, wc_truncate
+from tuicc.render_utils import action_positions, draw_box_outline, draw_centered_lines, wc_truncate
 from tuicc.keybinds import key_label
 from tuicc.winrestore import capture_session, save_session, load_session, saved_apps, WINRESTORE_DIR
 
@@ -82,29 +82,6 @@ def _session_path(slot):
 
 def _slot_name(cfg, slot):
     return cfg.winrestore_names.get(slot, f"Slot {slot}")
-
-
-def _action_positions(x: int, w: int) -> list[tuple[str, int]]:
-    """[(action, absolute column), ...] for the 4 actions, right-
-    aligned so the block's last character sits one cell in from the
-    box's right border — shared by draw() and nav_items() so a row's
-    highlighted/selectable regions always match what's actually drawn,
-    on every row, not just the expanded one (see draw()'s docstring on
-    why every row shows all 4 actions now, not just the expanded row).
-    """
-    labels = [action.upper() for action in ACTIONS]
-    total_width = sum(len(label) for label in labels) + (len(labels) - 1)
-    # Never left of the box's own content area: a box narrower than the
-    # whole block keeps the leading actions and drops the ones that no
-    # longer fit, rather than drawing into the neighbor on its left.
-    cx = max(x + w - 1 - total_width, x + 1)
-    positions = []
-    for action, label in zip(ACTIONS, labels):
-        if cx + len(label) > x + w - 1:
-            break
-        positions.append((action, cx))
-        cx += len(label) + 1
-    return positions
 
 
 def is_expanded() -> bool:
@@ -249,8 +226,10 @@ def draw(stdscr, box, ctx, module_name):
         # once expanded the cursor has moved onto one of the actions,
         # so the name itself goes back to plain text color.
         name_color = selected_color if (is_row_selected and not is_this_expanded) else text_color
+        actions = action_positions(ACTIONS, x, w)
+        name_w = min(NAME_COL_WIDTH, actions[0][1] - (x + 3) if actions else inner_w - 2) - 1
         try:
-            stdscr.addstr(row, x + 3, wc_truncate(name, max(NAME_COL_WIDTH - 1, 0)), name_color)
+            stdscr.addstr(row, x + 3, wc_truncate(name, name_w), name_color)
         except curses.error:
             pass
 
@@ -258,11 +237,11 @@ def draw(stdscr, box, ctx, module_name):
         # one — dimmed everywhere except the currently-expanded row,
         # where they're plain (or selected-colored, cursor permitting)
         # and actually navigable. Right-aligned to the box's own right
-        # edge (see _action_positions), not tied to name column width.
+        # edge (see action_positions), not tied to name column width.
         # DEL always uses the urgent role (same as power_menu's own
         # confirm=true actions) — it's the one destructive action here,
         # worth standing out even dimmed, not just once selected.
-        for action, cx in _action_positions(x, w):
+        for action, cx in actions:
             label = action.upper()
             base_color = urgent_color if action == "del" else text_color
             if is_this_expanded:
@@ -282,7 +261,7 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
     if _expanded_slot is not None:
         row = y + 1 + (_expanded_slot - 1)
         items = []
-        for action, cx in _action_positions(x, w):
+        for action, cx in action_positions(ACTIONS, x, w):
             items.append(NavItem(
                 id=f"winrestore:action:{_expanded_slot}:{action}",
                 rect=(cx, row, len(action), 1),

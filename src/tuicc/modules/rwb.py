@@ -163,6 +163,7 @@ def draw(stdscr, box, ctx, module_name):
 
     weather_line, weather_color = _weather_line(ctx)
     if weather_line is not None:
+        weather_line = wc_truncate(weather_line, max(inner_w, 0))
         weather_x = x + 1 + centered_x(0, inner_w, weather_line)
         # draw_width_safe, not a plain addstr — weather_line can start
         # with a wide/emoji icon glyph, see its own docstring for why

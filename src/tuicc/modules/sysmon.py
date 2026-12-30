@@ -22,7 +22,7 @@ from tuicc.keybinds import key_label
 from tuicc.modules import launcher as launcher_mode
 from tuicc.navigation import NavItem
 from tuicc.procmon import renice
-from tuicc.render_utils import draw_box_outline, draw_centered_lines, display_width, wc_truncate
+from tuicc.render_utils import action_positions, draw_box_outline, draw_centered_lines, display_width, wc_truncate
 from tuicc.sensors import describe_sensor
 from tuicc.windowed_list import VISIBLE_SLOTS, header_with_count, section_nav_indices, section_rows, window_start
 
@@ -188,21 +188,6 @@ def sort_windows_by_drain(windows: list, known_stats: list | None = None) -> lis
         return _resource_drain_key(cpu, rss)
 
     return sorted(windows, key=key)
-
-
-def _window_action_positions(x: int, w: int) -> list[tuple[str, int]]:
-    """Sessions.py's own _action_positions, same right-aligned layout,
-    3 actions instead of 4 — shared by draw() and nav_items() so a
-    row's highlighted/selectable regions always match what's drawn.
-    """
-    labels = [action.upper() for action in WINDOW_ACTIONS]
-    total_width = sum(len(label) for label in labels) + (len(labels) - 1)
-    cx = x + w - 1 - total_width
-    positions = []
-    for action, label in zip(WINDOW_ACTIONS, labels):
-        positions.append((action, cx))
-        cx += len(label) + 1
-    return positions
 
 
 def _pid_for_window(ctx, window_id: str) -> int | None:
@@ -643,7 +628,7 @@ def draw(stdscr, box, ctx, module_name):
             else:
                 text_color, attr = theme.get("text", 0), 0
 
-            positions = _window_action_positions(x, w)
+            positions = action_positions(WINDOW_ACTIONS, x, w)
             actions_start_x = positions[0][1] if positions else (x + w - 1)
             available_w = max(actions_start_x - 1 - (x + 2), 0)
             label = _format_window_label(win_stat, available_w)
@@ -688,7 +673,7 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
         if kind == "window":
             win_stat = payload
             if win_stat.window_id == _expanded_window_id:
-                for action, cx in _window_action_positions(x, w):
+                for action, cx in action_positions(WINDOW_ACTIONS, x, w):
                     items.append(NavItem(
                         id=f"sysmon:{win_stat.window_id}:{action}",
                         rect=(cx, row, len(action), 1),

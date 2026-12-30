@@ -5,7 +5,10 @@ meaningfully, so they're left untested here.
 
 import curses
 
+import pytest
+
 from tuicc.render_utils import (
+    action_positions,
     format_shortcut,
     centered_x,
     eighth_block_level,
@@ -385,3 +388,15 @@ def test_wc_ljust_counts_cells_not_characters():
     assert wc_ljust("ab", 4) == "ab  "
     assert wc_ljust("和氣", 5) == "和氣 "
     assert wc_ljust("too long", 3) == "too long"
+
+
+# ---------- action_positions ----------
+
+@pytest.mark.parametrize("w, expected", [
+    (40, [("close", 124), ("kill", 130), ("nice", 135)]),
+    (17, [("close", 101), ("kill", 107), ("nice", 112)]),
+    (16, [("close", 101), ("kill", 107)]),
+    (6, []),
+])
+def test_actions_end_at_the_border_and_never_start_before_the_box(w, expected):
+    assert action_positions(["close", "kill", "nice"], x=100, w=w) == expected
