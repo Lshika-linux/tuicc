@@ -685,7 +685,6 @@ def _cycle_placement_mode(loop_state, launcher, state, provider, step):
     options = launcher_mode.placement_mode_options(_placement_groups(loop_state, launcher, state, provider))
     launcher.placement_mode = launcher.manual_mode = launcher_mode.cycle_placement_mode(launcher.placement_mode, options, step)
     launcher.manual_mode_target = _launch_target(loop_state, launcher, state)
-    launcher.shows_workspace = True
 
 
 def _shift_launch_target(loop_state, cfg, state, launcher, provider, app, step):

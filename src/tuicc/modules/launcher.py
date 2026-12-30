@@ -378,7 +378,8 @@ class LauncherState:
     manual_mode: str | None = None
     manual_mode_target: str | None = None
     # What the preview shows: the apps found, or the workspace the launch
-    # goes to. Whatever the last key was about.
+    # goes to while that is being picked. Tab, which picks how the window
+    # is placed, leaves it as it is.
     shows_workspace: bool = False
     # How many apps a column of the list holds, as drawn. 0 if there is no
     # preview to draw it in.

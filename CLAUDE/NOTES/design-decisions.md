@@ -775,7 +775,7 @@ Required moving `results`/`sel`/`sel_app_id`/the routing lookup earlier in `draw
 
 The launcher's box has one row for what a search finds, which is four or five apps. How many there are, or that an app you didn't think of is installed at all, was nowhere to be seen. Rafi's decision of 2026-12-30, after a series of mock-ups: during a search the apps get the whole preview.
 
-**The whole preview, not a part of it.** The first mock-ups had the list next to a smaller picture of the workspace, or above it, and neither got enough room. During a search the only other thing worth seeing is the workspace the app opens on, and that only while it's being picked. So the preview shows what the last key was about (`LauncherState.shows_workspace`): the apps after a letter or an arrow, the workspace after PgUp/PgDn or Tab.
+**The whole preview, not a part of it.** The first mock-ups had the list next to a smaller picture of the workspace, or above it, and neither got enough room. During a search the only other thing worth seeing is the workspace the app opens on, and that only while it's being picked. So the preview shows it after PgUp/PgDn, and the apps again after the next letter or arrow (`LauncherState.shows_workspace`). Tab picks how the window is placed and leaves the preview as it is. At first it showed the workspace as well, but then the app that was just picked is gone from the screen.
 
 **The arrows pick the app, PgUp/PgDn the workspace.** Before, Left/Right went through the results and Up/Down through the workspaces. Next to a list Up/Down look like they move in it, and with columns so do Left/Right, so an arrow that switches the workspace is a trap. The keys are in the config, because PgUp/PgDn are a chord on some keyboards.
 

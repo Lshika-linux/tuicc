@@ -1179,12 +1179,13 @@ def test_no_arrow_changes_where_the_launch_goes(searches):
 
 @pytest.mark.parametrize("keys, shows_workspace", [
     ([], False),
-    (["pgup"], True), (["pgdn"], True), (["tab"], True), (["previous"], True),
-    (["pgdn", "up"], False), (["pgdn", "down"], False), (["tab", "left"], False), (["tab", "right"], False),
+    (["pgup"], True), (["pgdn"], True), (["tab"], False), (["previous"], False),
+    (["pgdn", "up"], False), (["pgdn", "down"], False), (["pgdn", "left"], False), (["pgdn", "right"], False),
+    (["pgdn", "tab"], True), (["pgdn", "previous"], True), (["pgdn", "up", "tab"], False),
     (["pgdn", "backspace"], False), (["pgdn", "k"], False),
     (["pgdn", "no such key"], True), (["no such key"], False),
 ])
-def test_preview_shows_what_the_last_key_was_about(searches, keys, shows_workspace):
+def test_preview_shows_the_workspace_while_it_is_picked_and_else_the_apps(searches, keys, shows_workspace):
     searches.type("kitt")
     for key in keys:
         searches.key({"k": ord("k"), "no such key": 99999}[key]) if key in ("k", "no such key") else searches.press(key)

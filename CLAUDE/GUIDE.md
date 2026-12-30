@@ -108,8 +108,8 @@ judges the resulting window tree, see
   (a dialog, a `for_window` rule) keeps its size, and `tiled` leaves it
   floating.
 - **Nothing else moves**, on any workspace.
-- **The preview shows what the last key was about**: the apps found
-  (letters, arrows) or the workspace they open on (PgUp/PgDn, Tab).
+- **The preview shows the apps found**, and from PgUp/PgDn to the next
+  letter or arrow the workspace they open on. Tab changes neither.
 - **tuicc keeps the focus**, and with `fullscreen_only = true` stays
   fullscreen. What is being typed stays typed.
 - **The app just opened has the focus once tuicc is out of the way**, on

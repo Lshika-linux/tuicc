@@ -570,14 +570,17 @@ def pick_from_all(session: Session) -> list[str]:
 
 
 def list_and_workspace(session: Session) -> list[str]:
-    """The preview shows what the last key was about: the apps found, or
-    the workspace they open on."""
+    """The preview shows the apps found, and the workspace they open on
+    while that is being picked. Tab changes neither."""
     prepare(session, {3: "one"})
     for key, workspace in (
-        ("z", None), ("page_down", "II"), ("page_down", "III"), ("down", None), ("tab", "III"), ("s", None), ("page_up", "II"),
-        ("backspace", None), ("shift+tab", "II"), ("right", None),
+        ("z", None), ("tab", None), ("page_down", "II"), ("page_down", "III"), ("tab", "III"), ("down", None), ("shift+tab", None),
+        ("page_up", "II"), ("s", None), ("page_down", "III"), ("backspace", None), ("page_up", "II"), ("right", None),
     ):
+        mode = session.shown_modes()[0]
         session.press(key, pause=0)
+        if "tab" in key:  # Otherwise what is seen may be from before the key.
+            session.wait_for(lambda: session.shown_modes()[0] != mode, 3, f"{key} to pick another mode")
         try:
             session.wait_for(lambda: session.workspace_in_preview() == workspace and bool(session.shown_apps()) == (workspace is None), 3, "")
         except Problem:
