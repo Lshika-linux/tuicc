@@ -15,7 +15,7 @@ import pytest
 import tuicc.modules.winrestore as winrestore_module
 from tuicc.modules.winrestore import handle_row, handle_action, expanded_preview, required_fh, SLOT_COUNT
 from tuicc.model import WMState, Region, Window
-from tuicc.winrestore import save_session
+from tuicc.winrestore import RestoreState, load_session, save_session
 
 
 # ---------- required_fh ----------
@@ -38,12 +38,14 @@ class _FakeProvider:
         # a provider that never implements tree capture at all.
         return None
 
+    def resolve_pid(self, window_id):
+        return None
+
 
 class _FakeCtx:
     def __init__(self, provider=None):
         self.provider = provider or _FakeProvider()
-        self.restore_queue = []
-        self.pending_layout_regions = []
+        self.restore = RestoreState()
         self.reselect_region_id = None
         self.reselect_item_id = None
         self.toast_message = None
@@ -140,55 +142,26 @@ def test_handle_action_save_captures_by_app_id_not_cmdline(tmp_path, monkeypatch
 
     handle_action(_FakeCtx(provider=provider), item, cfg=_FakeConfig())
 
-    from tuicc.winrestore import load_session
     entries = load_session(tmp_path / "1.toml")
     assert entries == [{"target_region": "3", "tiled_flat": [{"app_id": "kitty"}]}]
 
 
 # ---------- handle_action: load ----------
 
-def test_handle_action_load_is_disabled_by_default(tmp_path, monkeypatch):
-    # See RESTORE_DISABLED's own module-level docstring — every other
-    # "load" test below explicitly flips this back off to exercise the
-    # underlying (still-present, just unreachable by default) restore
-    # logic; this is the one test confirming the actual shipped default.
+def test_handle_action_load_missing_file_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path)
-    save_session(
-        [{"target_region": "5", "tiled_flat": [{"app_id": "kitty"}]}],
-        tmp_path / "2.toml",
-    )
-    _reset_module_state()
-    ctx = _FakeCtx()
-    item = SimpleNamespace(focus_target="2:load")
-
-    should_dismiss, pending = handle_action(ctx, item, cfg=_FakeConfig())
-
-    assert should_dismiss is False
-    assert pending is None
-    assert ctx.restore_queue == []
-    assert ctx.pending_layout_regions == []
-    assert ctx.toast_message == "Session restore is temporarily disabled — see README"
-    assert ctx.toast_urgent is True
-
-
-def test_handle_action_load_missing_file_is_a_noop(tmp_path, monkeypatch):
-    monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path)
-    monkeypatch.setattr(winrestore_module, "RESTORE_DISABLED", False)
     _reset_module_state()
     ctx = _FakeCtx()
     item = SimpleNamespace(focus_target="1:load")
 
     handle_action(ctx, item, cfg=_FakeConfig())
 
-    assert ctx.restore_queue == []
+    assert ctx.toast_message == "Nothing is saved here"
+    assert not ctx.restore.loading
 
 
 def test_handle_action_load_queues_saved_entries(tmp_path, monkeypatch):
-    # Region-shaped, into pending_layout_regions — not spawn-ready yet,
-    # not restore_queue directly. See
-    # ActionContext.pending_layout_regions' own docstring.
     monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path)
-    monkeypatch.setattr(winrestore_module, "RESTORE_DISABLED", False)
     save_session(
         [{"target_region": "5", "tiled_flat": [{"app_id": "kitty"}]}],
         tmp_path / "2.toml",
@@ -199,15 +172,13 @@ def test_handle_action_load_queues_saved_entries(tmp_path, monkeypatch):
 
     handle_action(ctx, item, cfg=_FakeConfig())
 
-    assert ctx.restore_queue == []
-    assert len(ctx.pending_layout_regions) == 1
-    assert ctx.pending_layout_regions[0]["target_region"] == "5"
+    assert ctx.restore.loading
+    assert [(slot.app_id, slot.target_region) for slot in ctx.restore.slots] == [("kitty", "5")]
 
 
 def test_handle_action_load_target_empty_queues_without_asking(tmp_path, monkeypatch):
     # Target region "5" has nothing on it — no need to warn.
     monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path)
-    monkeypatch.setattr(winrestore_module, "RESTORE_DISABLED", False)
     save_session(
         [{"target_region": "5", "tiled_flat": [{"app_id": "kitty"}]}],
         tmp_path / "4.toml",
@@ -220,12 +191,11 @@ def test_handle_action_load_target_empty_queues_without_asking(tmp_path, monkeyp
     should_dismiss, pending = handle_action(ctx, item, cfg=_FakeConfig())
 
     assert pending is None
-    assert len(ctx.pending_layout_regions) == 1
+    assert ctx.restore.loading
 
 
 def test_handle_action_load_collapses_back_to_browsing(tmp_path, monkeypatch):
     monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path)
-    monkeypatch.setattr(winrestore_module, "RESTORE_DISABLED", False)
     save_session(
         [{"target_region": "5", "tiled_flat": [{"app_id": "kitty"}]}],
         tmp_path / "4.toml",
@@ -245,7 +215,6 @@ def test_handle_action_load_sets_reselect_region_id_to_tuiccs_own_region(tmp_pat
     # selection back to the sidebar's own-workspace item after a load,
     # instead of leaving the cursor sitting in the Sessions module.
     monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path)
-    monkeypatch.setattr(winrestore_module, "RESTORE_DISABLED", False)
     save_session(
         [{"target_region": "5", "tiled_flat": [{"app_id": "kitty"}]}],
         tmp_path / "2.toml",
@@ -264,7 +233,6 @@ def test_handle_action_load_target_occupied_asks_for_confirmation(tmp_path, monk
     # Target region "5" already has a window on it — must warn instead
     # of silently piling the restored window on top.
     monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path)
-    monkeypatch.setattr(winrestore_module, "RESTORE_DISABLED", False)
     save_session(
         [{"target_region": "5", "tiled_flat": [{"app_id": "kitty"}]}],
         tmp_path / "5.toml",
@@ -277,9 +245,9 @@ def test_handle_action_load_target_occupied_asks_for_confirmation(tmp_path, monk
 
     should_dismiss, pending = handle_action(ctx, item, cfg=_FakeConfig())
 
-    assert ctx.restore_queue == []
+    assert not ctx.restore.loading
     assert should_dismiss is False
-    assert pending["confirm_text"] == "Load? (overwrites your layout)"
+    assert pending["confirm_text"] == "Load? Closes 1 window"
     assert pending["dismiss_after_confirm"] is False
     assert pending["kill_regions"] == ["5"]
     assert len(pending["restore_entries"]) == 1
@@ -290,14 +258,16 @@ def test_handle_action_load_target_occupied_asks_for_confirmation(tmp_path, monk
 
 # ---------- handle_action: del ----------
 
-def test_handle_action_del_missing_file_is_a_noop(tmp_path, monkeypatch):
+def test_handle_action_del_of_an_empty_slot_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path)
     _reset_module_state()
     item = SimpleNamespace(focus_target="1:del")
+    ctx = _FakeCtx()
 
-    should_dismiss, pending = handle_action(_FakeCtx(), item, cfg=_FakeConfig())
+    should_dismiss, pending = handle_action(ctx, item, cfg=_FakeConfig())
 
     assert pending is None
+    assert ctx.toast_message == "Nothing is saved here"
 
 
 def test_handle_action_del_existing_file_returns_confirm_pending(tmp_path, monkeypatch):
@@ -475,6 +445,10 @@ def test_apply_naming_empty_input_returns_empty_string():
 
 # ---------- expanded_preview ----------
 
+def _apps(preview):
+    return {region: [window.app_id for window in windows] for region, windows in preview.items()}
+
+
 def test_expanded_preview_none_when_nothing_expanded(tmp_path, monkeypatch):
     monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path)
     _reset_module_state()
@@ -502,7 +476,7 @@ def test_expanded_preview_groups_app_ids_by_target_region(tmp_path, monkeypatch)
     _reset_module_state()
     winrestore_module._expanded_slot = 1
 
-    assert expanded_preview() == {"3": ["kitty", "firefox"], "5": ["obsidian"]}
+    assert _apps(expanded_preview()) == {"3": ["kitty", "firefox"], "5": ["obsidian"]}
 
 
 def test_expanded_preview_covers_tiled_tree_and_floating_too(tmp_path, monkeypatch):
@@ -523,7 +497,7 @@ def test_expanded_preview_covers_tiled_tree_and_floating_too(tmp_path, monkeypat
     _reset_module_state()
     winrestore_module._expanded_slot = 1
 
-    assert expanded_preview() == {"3": ["firefox", "kitty", "obsidian"]}
+    assert _apps(expanded_preview()) == {"3": ["firefox", "kitty", "obsidian"]}
 
 
 # ---------- a file that can't be used ----------
@@ -556,7 +530,6 @@ def test_expanding_any_other_slot_says_nothing(tmp_path, monkeypatch, content):
 
 
 def test_loading_a_broken_file_says_so_and_loads_nothing(tmp_path, monkeypatch):
-    monkeypatch.setattr(winrestore_module, "RESTORE_DISABLED", False)
     monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path)
     (tmp_path / "1.toml").write_text("region = 1\n")
     ctx = _FakeCtx()
@@ -565,7 +538,7 @@ def test_loading_a_broken_file_says_so_and_loads_nothing(tmp_path, monkeypatch):
 
     assert result == (False, None)
     assert ctx.toast_message == "Can't read 1.toml: not a saved layout"
-    assert ctx.pending_layout_regions == []
+    assert not ctx.restore.loading
 
 
 def test_layout_that_cannot_be_saved_says_so(tmp_path, monkeypatch):
@@ -577,5 +550,42 @@ def test_layout_that_cannot_be_saved_says_so(tmp_path, monkeypatch):
     result = handle_action(ctx, SimpleNamespace(focus_target="1:save"), _FakeConfig())
 
     assert result == (False, None)
-    assert ctx.toast_message.startswith("Layout not saved: ")
+    assert ctx.toast_message.startswith("Layout not saved, ")
     assert ctx.toast_urgent is True
+
+
+# ---------- saving over a slot, loading twice ----------
+
+def _slot_1(tmp_path, monkeypatch, text, *app_ids):
+    monkeypatch.setattr(winrestore_module, "WINRESTORE_DIR", tmp_path)
+    (tmp_path / "1.toml").write_text(text)
+    windows = [Window(id=app_id, app_id=app_id, title="", focused=False, rect=(0, 0, 1, 1)) for app_id in app_ids]
+    return _FakeCtx(_FakeProvider(regions=[Region(id="3", name="3", windows=windows)]))
+
+
+def test_saving_keeps_what_the_user_wrote_down(tmp_path, monkeypatch):
+    ctx = _slot_1(tmp_path, monkeypatch, '[[region]]\ntarget_region = "3"\n[[region.tiled_flat]]\napp_id = "code"\nopen = "~/tuicc"\n', "code", "kitty")
+
+    handle_action(ctx, SimpleNamespace(focus_target="1:save"), _FakeConfig())
+
+    assert load_session(tmp_path / "1.toml")[0]["tiled_flat"] == [{"app_id": "code", "open": "~/tuicc"}, {"app_id": "kitty"}]
+    assert (ctx.toast_message, ctx.toast_urgent) == ("Saved 2 windows", False)
+
+
+def test_a_file_that_cannot_be_read_is_not_saved_over(tmp_path, monkeypatch):
+    ctx = _slot_1(tmp_path, monkeypatch, "region = 1\n", "code")
+
+    handle_action(ctx, SimpleNamespace(focus_target="1:save"), _FakeConfig())
+
+    assert (tmp_path / "1.toml").read_text() == "region = 1\n"
+    assert ctx.toast_message == "Layout not saved, can't read 1.toml: not a saved layout"
+
+
+def test_a_layout_is_not_loaded_into_another_one(tmp_path, monkeypatch):
+    ctx = _slot_1(tmp_path, monkeypatch, '[[region]]\ntarget_region = "5"\n[[region.tiled_flat]]\napp_id = "code"\n')
+    ctx.restore.begin([{"target_region": "1", "tiled_flat": [{"app_id": "kitty"}]}])
+
+    handle_action(ctx, SimpleNamespace(focus_target="1:load"), _FakeConfig())
+
+    assert [slot.app_id for slot in ctx.restore.slots] == ["kitty"]
+    assert ctx.toast_message == "Another layout is still loading"

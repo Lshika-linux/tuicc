@@ -230,6 +230,24 @@ def window_names(app) -> set[str]:
     return {app[2], app_details(app).desktop_id}
 
 
+def app_of_window(app_id: str):
+    """The app whose windows are called app_id, None if there is none.
+    One that runs in a terminal isn't: that window is the terminal's.
+
+    A saved layout may be older than the app. Obsidian's windows have
+    been md.Obsidian and md.obsidian.Obsidian, so the last word will do
+    if only one app has it."""
+    apps = [app for app in _get_apps() if not app_details(app).in_terminal]
+    wanted = app_id.lower()
+    by_name = [app for app in apps if app[2].lower() == wanted]
+    by_name += [app for app in apps if wanted in {name.lower() for name in window_names(app)}]
+    if by_name:
+        return by_name[0]
+    last = wanted.rsplit(".", 1)[-1]
+    alike = [app for app in apps if last in {name.lower().rsplit(".", 1)[-1] for name in window_names(app)}]
+    return alike[0] if len(alike) == 1 else None
+
+
 def get_apps():
     """Public accessor for the same cached (name, exec_command,
     app_id_hint) list _get_apps() already maintains for this module's

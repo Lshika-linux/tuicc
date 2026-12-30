@@ -132,49 +132,22 @@ rules `install.sh` generates pin the window's size for that).
 
 ### Window placement — layout restore (winrestore)
 
-**"load" is currently disabled** — see `CLAUDE/NOTES/design-decisions.md
-#launcher-placement-mode` (`RESTORE_DISABLED = True`,
-`modules/winrestore.py`). The tree-reconstruction mechanism the
-checklist below originally described doesn't actually work on a real
-multi-region, repeated-app_id layout; don't spend time re-verifying it
-until that flag comes back off. "save" still works (still just writes
-a plain TOML file). The launcher's own placement-mode picker (Tab/
-Shift+Tab while typing — see that same design-decisions.md section) is
-the live, working replacement for "land this window tiled/stacked/
-tabbed/floating", and is what the checklist below should eventually be
-rewritten around once restore itself is rebuilt as a replay of it.
+Checked by the same script, `run.py --only restore` and `run.py --only
+random` (`--random N` for more of the random layouts). How it works:
+`CLAUDE/NOTES/design-decisions.md#session-restore-replay`. What it holds
+tuicc to:
 
-Note the mechanism this checklist still describes below changed once
-already before being disabled — see `CLAUDE/NOTES/design-decisions.md
-#winrestore-app-id-capture`. A saved layout no longer captures/replays a
-real `cmdline`; it relaunches each app by `app_id` through the same
-`.desktop` `Exec=` path `launcher.py` already uses, and matches the
-resulting window by `app_id`-tier only (`pending_moves.py`'s pid-tier
-is never used for a winrestore entry — `queue_restore_entry()` is
-always called with `pid=None` for these). This means a saved layout no
-longer reopens the exact file/vault/tab that was open — just the same
-app, in the same place, tiled/stacked/floating correctly.
+- **LOAD brings back what SAVE saw**: every app on its workspace, nested
+  as it was, with the same shares, floating windows where they were.
+  Saved again right after, the file is the same.
+- **It asks before it closes anything**, with the number of windows. N
+  loads nothing.
+- **It says how it goes**: how many windows have come, then `Layout
+  loaded`, or the first thing that went wrong and how many more.
+- **One window that doesn't come doesn't spoil the rest.**
 
-- Save a layout with **5+ windows across different real apps** (mix of
-  light apps like terminals and heavy/slow-starting ones — browsers,
-  Electron apps, office suites) spread across several target regions,
-  some floating, some tiled. Load it back.
-- Restores are staggered `RESTORE_STAGGER_SECONDS = 0.3s` apart, not
-  all fired in the same frame — verify via the tree poll that new
-  processes actually launch staggered, not bunched.
-- Every window ends up on its saved `target_region`; floating windows
-  additionally end up at their saved relative position/size (normalized
-  0..1 rect, see `set_floating_geometry()`), not just floating-enabled
-  at some default WM geometry.
-- Loading a layout offers a kill-existing-windows-on-target-regions
-  confirm first (see "Confirm dialogs" below, `"kill_regions" in
-  pending`) — verify both accepting and declining behave correctly:
-  accepting closes the named regions' existing windows before
-  restoring; declining restores anyway without closing anything.
-- An app with no matching `.desktop` entry at all fails immediately
-  (a toast naming it, no window ever spawned) rather than silently
-  timing out — verify this by saving a layout, then testing restore
-  after temporarily renaming/hiding that app's `.desktop` file.
+No script covers the real apps: save a layout with a browser, an
+Electron app and an office suite on several workspaces and load it.
 
 ### Confirm dialogs
 

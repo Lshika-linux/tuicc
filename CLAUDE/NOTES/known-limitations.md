@@ -124,7 +124,19 @@ Both lines are the same timestamp to the millisecond — NetworkManager sets the
 
 Deliberately left as a known, documented gap rather than "fixed" — discussed with Rafi, his own call. The connection always fails visibly and honestly either way (never silent, never wrong); only the specificity of *why* is sometimes lost. A real fix needs event-driven `PropertiesChanged` signal subscription on the device path for the duration of the connect attempt (matching the daemon's actual timing) instead of periodic polling, which can't reliably observe a state that exists for ~1ms regardless of poll interval — a genuine architecture change (a persistent `io.threading` connection + `MatchRule` filter, same shape the agents already use, layered into what's today a simple blocking poll loop in `connect()`), not a quick patch. Revisit only if the vaguer message turns out to matter in practice.
 
-## Session restore: multiple real bugs found live, not yet root-caused {#session-restore-i3-bugs}
+## What a loaded layout doesn't bring back {#session-restore-limits}
+
+- What was open in an app, except the folder of a terminal and what the user wrote down as `open`.
+- The folder of terminals that share one process (kitty with `--single-instance`, foot's server).
+- A second window of an app that only has one (Spotify, Proton Pass). tuicc says so.
+- Which tab or window of a stack was in front.
+- Sizes right away on the workspace tuicc covers, on i3 on any that hasn't been shown since: they are set when it is shown. Until then the windows there are equally large.
+
+Not tried: Discord with an account, Anki with a profile, Firefox set to reopen its last tabs.
+
+## Session restore: multiple real bugs found live, not yet root-caused — superseded {#session-restore-i3-bugs}
+
+*The code this is about is gone, see `CLAUDE/NOTES/design-decisions.md#session-restore-replay`. Kept for the record.*
 
 Live-tested on i3 (2026-08-24), first real exercise of Sessions save/restore this session (everything before this was Connectivity/NM work) — save worked cleanly (6 windows across 4 workspaces, correct `target_region`/`floating`/normalized rect for the one floating window, confirmed by reading the saved `sessions/1.toml` directly), but restore surfaced several distinct, real problems. Rafi's own report after watching it live: "tuicc umírá" (tuicc dies) during session restore AND during plain window spawning (launcher), and separately, on a dual-monitor setup, tuicc isn't prepared for losing focus (or for something else happening on the other output) while it's summoned. **No traceback was captured for the crash** — checked this session's own launch logs (all clean, no crash — but those were Claude's own manual relaunches, not the run that actually crashed) and `journalctl`/`dmesg` (nothing relevant). Next session hitting this needs to launch tuicc with stderr actually captured to a file (`... 2>&1 | tee ~/tuicc-crash.log` or similar) so a real traceback exists to work from — don't try to root-cause the crash itself from this entry alone.
 

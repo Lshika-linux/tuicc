@@ -1,6 +1,6 @@
 """Finds the terminal to run a Terminal=true app in (htop, vim): such a
 .desktop entry only names the program, whoever starts it has to supply
-the terminal around it.
+the terminal around it. And the folder an open terminal is in.
 """
 
 import os
@@ -48,3 +48,23 @@ def own_terminal(pid: int, proc_path: str = PROC_PATH) -> str | None:
     except OSError:
         return None
     return name if name not in _MULTIPLEXERS and shutil.which(name) else None
+
+
+def shell_directory(pid: int, proc_path: str = PROC_PATH) -> str | None:
+    """The folder the shell in terminal pid is in, None if pid isn't a
+    terminal or that folder is gone. A terminal is what has a child
+    leading a session on a tty of its own. With tabs or splits there are
+    several, then the first one it opened counts.
+    """
+    shells = []
+    for name in os.listdir(proc_path):
+        fields = read_stat_fields(int(name), proc_path) if name.isdigit() else None
+        if fields is not None and int(fields[1]) == pid and fields[3] == name and fields[4] != "0":
+            shells.append((int(fields[19]), name))
+    if not shells:
+        return None
+    try:
+        directory = os.readlink(f"{proc_path}/{min(shells)[1]}/cwd")
+    except OSError:
+        return None
+    return directory if os.path.isdir(directory) else None

@@ -9,6 +9,7 @@ from tuicc import old_logs, pending_moves
 from tuicc.loop_state import LoopState
 from tuicc.model import WMState
 from tuicc.modules.launcher import LauncherState
+from tuicc.winrestore import Slot
 
 DAY = 24 * 60 * 60
 NOW = 1_800_000_000
@@ -129,10 +130,7 @@ def test_every_log_tuicc_writes_is_one_it_deletes_later(tmp_path, monkeypatch):
         ("App", "true", "org.example.App"), LoopState(focus_id="2"),
         SimpleNamespace(launcher_terminal_command="", launcher_most_used_first=False), WMState(), LauncherState(), provider, moves,
     )
-    pending_moves.promote_restore_queue(
-        moves, provider, [{"target_region": "2", "app_id": "app", "floating": False}], known_ids=set(),
-        now=time.monotonic(), desktop_apps=[("App", "true", "app")],
-    )
+    pending_moves.launch_slot(moves, provider, Slot("app", "2"), ("App", "true", "app"), set(), None, set(), time.monotonic())
     assert [name.split("_")[0] for name in _names(tmp_path)] == ["crash", "launcher", "winrestore"]
 
     old_logs.delete(tmp_path, 30, time.time() + 29 * DAY)

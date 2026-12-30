@@ -16,6 +16,8 @@ every function here takes one and mutates it, main.py still owns *when*
 to call them.
 """
 
+import os
+import shlex
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,7 +25,6 @@ from pathlib import Path
 from tuicc import launch_trace
 from tuicc.actions import spawn_detached
 from tuicc.model import Window, WMState
-from tuicc.winrestore import resolve_launch_argv
 from tuicc.wm_config_parser import bare_workspace_id, resolve_workspace_target
 
 SPAWN_LOG_DIR = Path.home() / ".config" / "tuicc" / "logs"
@@ -34,8 +35,6 @@ SPAWN_LOG_DIR = Path.home() / ".config" / "tuicc" / "logs"
 # already running, or one started through another service, can open it.
 LAUNCH_TIMEOUT_SECONDS = 60.0
 AFTER_EXIT_SECONDS = 20.0
-# A restore entry has no process to look at, only an app_id to wait for.
-MOVE_TIMEOUT_SECONDS = 8.0
 # How long after its process exited a launch counts as "that app was
 # already open and has just been brought up", when a window of that name
 # exists and no new one came.
@@ -46,7 +45,6 @@ PID_GRACE_SECONDS = 6.0
 # How long to watch for one more window of the same launch after each
 # one: an updater's window comes first and looks just like the real one.
 SETTLE_SECONDS = 6.0
-RESTORE_STAGGER_SECONDS = 0.3
 # How long after a launch or a window the main loop should poll fast.
 FAST_POLL_SECONDS = 8.0
 
@@ -70,13 +68,8 @@ FLOATING_TOLERANCE = 0.03
 @dataclass
 class PendingMovesQueue:
     """entries are dicts, built by _new_entry() plus whatever
-    queue_launcher_spawn()/queue_restore_entry() add. claimed_ids are the
+    queue_launcher_spawn() and launch_slot() add. claimed_ids are the
     windows already given to an entry, cleared once the queue is empty.
-
-    resolved_tags maps a restore entry's tag to the window it got. It
-    lives here and not in process()'s result because its reader,
-    winrestore.advance_tree_build(), runs before process() each frame and
-    so sees a tag one frame later.
 
     focus_taken_by is the window that took the focus away from tuicc, as
     long as the focus stays on it, and seen_ids the windows of the last
@@ -84,8 +77,6 @@ class PendingMovesQueue:
     """
     entries: list = field(default_factory=list)
     claimed_ids: set = field(default_factory=set)
-    last_restore_launch: float = 0.0
-    resolved_tags: dict = field(default_factory=dict)
     resolved_pids: dict = field(default_factory=dict)
     floating_index: int = 0
     focus_taken_by: str | None = None
@@ -95,50 +86,22 @@ class PendingMovesQueue:
 def _new_entry(
     target_region: str, known_ids: set, process, app_id: str, window_names, now: float, log_path: Path | None,
 ) -> dict:
-    pid = process.pid if process is not None else None
     return {
         "target_region": target_region,
         "known_ids": known_ids,
         "process": process,  # held on to for its exit code, see spawn_detached()
-        "pid": pid,
+        "pid": process.pid,
         "app_id": app_id,
         "window_names": {name.lower() for name in window_names},
         "started_at": now,
         # Read while the process is still our own child, so it's there
         # even if it has exited already.
-        "start_ticks": launch_trace.start_ticks(pid) if pid is not None else None,
+        "start_ticks": launch_trace.start_ticks(process.pid),
         "log_path": log_path,
         "last_matched_at": None,   # when it was last given a window
         "windows": [],             # ids of those that are still open
         "matched_by_name": False,  # that window had no trace of this launch
     }
-
-
-def queue_restore_entry(
-    queue: PendingMovesQueue, session_entry: dict, known_ids: set, process, now: float,
-    log_path: Path | None = None,
-) -> None:
-    """Appends one entry for a winrestore spawn, with floating+rect when
-    the saved window was floating.
-
-    promote_restore_queue() passes process=None on purpose: a restore
-    entry is matched by app_id only, see CLAUDE/NOTES/design-decisions.md
-    #winrestore-app-id-capture. tag is winrestore's own label for the
-    step of its tree-builder this window belongs to. "placed_by_wm" in
-    an entry is what winrestore._batch_in_flight() tells restore entries
-    from launcher ones by.
-    """
-    app_id = session_entry["app_id"]
-    entry = _new_entry(session_entry["target_region"], known_ids, process, app_id, [app_id], now, log_path)
-    entry["floating"] = session_entry.get("floating", False)
-    entry["placed_by_wm"] = session_entry.get("placed_by_wm", False)
-    entry["tag"] = session_entry.get("tag")
-    if entry["floating"]:
-        entry["rect"] = (
-            session_entry["x"], session_entry["y"],
-            session_entry["w"], session_entry["h"],
-        )
-    queue.entries.append(entry)
 
 
 def queue_launcher_spawn(
@@ -162,52 +125,30 @@ def queue_launcher_spawn(
     queue.entries.append(entry)
 
 
-def promote_restore_queue(queue: PendingMovesQueue, provider, restore_queue: list, known_ids: set, now: float, desktop_apps=()) -> str | None:
-    """Pops one entry off restore_queue and spawns it, staggered by
-    RESTORE_STAGGER_SECONDS. No-ops if restore_queue is empty (checked
-    before the stagger-time comparison, so an empty queue never blocks
-    a later real restore on a stale timestamp).
-
-    Relaunches via resolve_launch_argv() (winrestore.py) — the app's
-    own .desktop Exec= command, the same reliable, $PATH-resolved path
-    launcher.py's own spawns already use — rather than ever replaying a
-    captured raw argv (see CLAUDE/NOTES/design-decisions.md
-    #winrestore-app-id-capture for why that approach kept breaking on
-    real machines). desktop_apps is launcher.get_apps()'s own cached
-    list; default () means "no match possible", same as an app with no
-    .desktop entry at all.
-
-    Returns a one-line failure message when nothing could be relaunched
-    at all — either no matching .desktop entry (see
-    resolve_launch_argv()) or spawn_detached() itself couldn't start
-    the process (see _spawn_failure_message) — None on an ordinary
-    successful spawn (the overwhelmingly common case) or when nothing
-    was due this frame. On failure, nothing gets queued — no window
-    will ever match this entry — so the caller doesn't need to do
-    anything with queue.entries itself.
+def launch_slot(
+    queue: PendingMovesQueue, provider, slot, app, window_names, directory: str | None, known_ids: set, now: float,
+) -> str | None:
+    """Starts app, an entry of launcher.get_apps(), for one window of a
+    saved layout (winrestore.Slot) and queues that window. directory is
+    where the app itself wants to be started. Returns what went wrong,
+    None if nothing did.
     """
-    if not restore_queue:
-        return None
-    if now - queue.last_restore_launch < RESTORE_STAGGER_SECONDS:
-        return None
-    session_entry = restore_queue.pop(0)
-    queue.last_restore_launch = now
-    argv = resolve_launch_argv(session_entry["app_id"], desktop_apps)
-    if argv is None:
-        return f"{session_entry['app_id']} could not be started: no launcher entry found"
-    log_path = SPAWN_LOG_DIR / f"winrestore_{session_entry['app_id']}_{int(time.time())}.log"
-    process = spawn_detached(argv, shell_true=False, log_path=log_path)
+    name, command, app_id_hint = app
+    argv = shlex.split(command)
+    if slot.open is not None:
+        argv.append(os.path.expanduser(slot.open))
+    log_path = SPAWN_LOG_DIR / f"winrestore_{app_id_hint}_{time.time_ns() // 1_000_000}.log"
+    process = spawn_detached(argv, log_path=log_path, env={launch_trace.LAUNCH_ENV: log_path.name}, cwd=slot.directory or directory)
     if process is None:
-        return _spawn_failure_message(session_entry, log_path)
-    # See Provider.no_focus_next_window()'s docstring — called right
-    # after the pid is known, well before the restored window has had a
-    # chance to map and steal focus/fullscreen from tuicc. Unrelated to
-    # matching (see queue_restore_entry()'s own docstring for why pid
-    # itself is NOT threaded through below) — this is a one-shot WM
-    # for_window rule keyed on the real spawned pid, still valid even
-    # though matching itself now ignores pid entirely.
+        return f"{name} could not be started — see {log_path.name}"
+    # Before the window can map and take the focus, see its docstring.
     provider.no_focus_next_window(process.pid)
-    queue_restore_entry(queue, session_entry, known_ids, None, now, log_path)
+    slot.names = {n.lower() for n in (app_id_hint, slot.app_id, *window_names)}
+    queue_launcher_spawn(
+        queue, slot.target_region, known_ids, process, app_id_hint, now, log_path,
+        name=name, window_names=slot.names, mode="tiled" if slot.rect is None else "floating",
+    )
+    queue.entries[-1].update(slot=slot, rect=slot.rect)
     return None
 
 
@@ -263,7 +204,7 @@ def _track_exit(entry: dict, now: float) -> None:
     left running either (over_since). The second one means walking /proc,
     so it's asked about once a second and only after the first.
     """
-    if entry["process"] is None or "over_since" in entry or entry["process"].poll() is None:
+    if "over_since" in entry or entry["process"].poll() is None:
         return
     if now - entry.get("run_checked_at", float("-inf")) < 1.0:
         return
@@ -273,9 +214,8 @@ def _track_exit(entry: dict, now: float) -> None:
 
 
 def _has_exited(entry: dict) -> bool:
-    """Whether the launched process itself is gone, or there is none to
-    go by."""
-    return entry["process"] is None or entry["process"].returncode is not None
+    """Whether the launched process itself is gone."""
+    return entry["process"].returncode is not None
 
 
 def _has_name(entry: dict, window: Window) -> bool:
@@ -287,7 +227,7 @@ def _has_name(entry: dict, window: Window) -> bool:
 
 
 def _comes_from(entry: dict, window: Window) -> bool:
-    if entry["pid"] is None or window.pid is None:
+    if window.pid is None:
         return False
     return launch_trace.comes_from_launch(window.pid, entry["pid"], entry["log_path"])
 
@@ -352,7 +292,7 @@ def _entry_for(entries: list[dict], window: Window, all_windows: list[Window], n
     # right after the launch ended, and only if no open window has the
     # expected name, or any other new window could end up here.
     for entry in waiting:
-        if (entry["process"] is not None and entry["process"].returncode == 0
+        if (entry["process"].returncode == 0
                 and now - entry.get("over_since", now) <= SETTLE_SECONDS
                 and not any(_has_name(entry, w) for w in all_windows)
                 and _was_running_before(entry, window)):
@@ -372,21 +312,13 @@ def cascade_floating_rect(index: int) -> tuple[float, float, float, float]:
 
 def _place(entry: dict, window: Window, provider, region: str, now: float) -> None:
     """Puts one matched window where entry wants it."""
-    if "mode" not in entry:  # restore
-        if entry["placed_by_wm"]:
-            return
-        if entry["floating"]:
-            provider.set_floating_geometry(window.id, region, entry["rect"])
-        else:
-            provider.move_window_to_region(window.id, region)
-        return
-
     mode = entry["mode"]
-    if window.floating and (_has_had_window(entry) or mode in ("tiled", "floating")):
+    saved_rect = entry.get("rect") if not entry["windows"] else None
+    if window.floating and saved_rect is None and (_has_had_window(entry) or mode in ("tiled", "floating")):
         # A dialog, or an app the WM's own rules float: keeps its size.
         provider.move_window_to_region(window.id, region)
     elif mode == "floating":
-        rect = cascade_floating_rect(entry["floating_index"] + len(entry["windows"]))
+        rect = saved_rect or cascade_floating_rect(entry["floating_index"] + len(entry["windows"]))
         provider.set_floating_geometry(window.id, region, rect)
         entry["floating_watch"][window.id] = {"region": region, "rect": rect, "until": now + FLOATING_WATCH_SECONDS, "corrections": 0}
     elif entry["container_id"] is None or not provider.move_window_to_group(window.id, entry["container_id"]):
@@ -484,17 +416,17 @@ def _exit_message(entry: dict) -> str:
     return message
 
 
-def _spawn_failure_message(session_entry: dict, log_path: Path) -> str:
-    """For a process that couldn't even be started. spawn_detached() has
-    already written the reason into log_path, same "point at the log,
-    don't embed detail here" convention as _exit_message()."""
-    label = session_entry.get("app_id") or "Command"
-    return f"{label} could not be started — see {log_path.name}"
-
-
 def _still_pending(entry: dict, state: WMState, now: float, result: "PendingMovesResult") -> bool:
     """Whether to go on waiting for entry's window, or for one more. Adds
     the reason to result when it gives up on one that never came."""
+    slot = entry.get("slot")
+
+    def give_up(message: str) -> None:
+        if slot is not None:
+            result.slot_failures.append((slot, message))
+        else:
+            result.failure_messages.append(message)
+
     over_since = entry.get("over_since")
 
     if _has_had_window(entry):
@@ -503,29 +435,30 @@ def _still_pending(entry: dict, state: WMState, now: float, result: "PendingMove
         # Everything it opened has closed again but it's still running:
         # an updater or a splash screen, the real window is yet to come.
         return (
-            entry["pid"] is not None and over_since is None and not entry["windows"]
+            over_since is None and not entry["windows"]
             and now - entry["started_at"] <= LAUNCH_TIMEOUT_SECONDS
         )
 
-    if entry["pid"] is None:
-        waited_enough = now - entry["started_at"] > MOVE_TIMEOUT_SECONDS
-    elif over_since is None:
+    if over_since is None:
         waited_enough = now - entry["started_at"] > LAUNCH_TIMEOUT_SECONDS
     else:
         failed = entry["process"].returncode != 0
         # Some apps exit with an error when all they did was point to
         # the copy that is already running (Spotify).
         if (failed or now - over_since > ALREADY_OPEN_SECONDS) and any(_has_name(entry, w) for w in state.all_windows()):
+            if slot is not None:
+                result.slot_failures.append((slot, None))
+                return False
             region = next((r.name for r in state.regions if any(_has_name(entry, w) for w in r.windows)), None)
             result.already_open.append((_label(entry), region))
             return False
         if failed:
-            result.failure_messages.append(_exit_message(entry))
+            give_up(_exit_message(entry))
             return False
         waited_enough = now - over_since > AFTER_EXIT_SECONDS
 
     if waited_enough:
-        result.failure_messages.append(f"{_label(entry)} never opened a window (timed out)")
+        give_up(f"{_label(entry)} never opened a window (timed out)")
     return not waited_enough
 
 
@@ -538,11 +471,19 @@ class PendingMovesResult:
     already_open has (app, workspace name) for a launch that only brought
     up a window the app already had, so no new one is coming; None for a
     name if that window is parked.
+
+    What concerns a saved layout goes to winrestore.note_result() instead:
+    slot_windows and slot_extras have (slot, window id) for the first and
+    any further window of its launch, slot_failures (slot, message), None
+    for a message meaning already_open.
     """
     reclaimed_focus: bool = False
     restored_regions: list = field(default_factory=list)
     failure_messages: list = field(default_factory=list)
     already_open: list = field(default_factory=list)
+    slot_windows: list = field(default_factory=list)
+    slot_extras: list = field(default_factory=list)
+    slot_failures: list = field(default_factory=list)
 
 
 def process(
@@ -583,20 +524,20 @@ def process(
             continue
         if window.id not in parked:  # that's a rule of the WM's, it stays there
             region = resolve_workspace_target(entry["target_region"], names)
-            if has_focus and "mode" in entry and window.id in under_tuicc and bare_workspace_id(region) != state.self_region_id:
+            if has_focus and window.id in under_tuicc and bare_workspace_id(region) != state.self_region_id:
                 # What the user goes on with over there. Once it's there,
                 # this would take switching to that workspace and back.
                 provider.focus_in_passing(window.id, fullscreen=fullscreen_only)
             _place(entry, window, provider, region, now)
             placed.append((window.id, region))
-            if "mode" not in entry:
+            if "slot" in entry:
                 result.restored_regions.append(region)
+        if "slot" in entry and not (window.floating and _has_had_window(entry)):
+            (result.slot_extras if _has_had_window(entry) else result.slot_windows).append((entry["slot"], window.id))
         entry["matched_by_name"] = not _comes_from(entry, window)
         queue.claimed_ids.add(window.id)
         entry["windows"].append(window.id)
         entry["last_matched_at"] = now
-        if entry.get("tag") is not None:
-            queue.resolved_tags[entry["tag"]] = window.id
 
     result.reclaimed_focus = _settle_focus(queue, provider, placed, unclear, state.focused_region_id, has_focus, fullscreen_only)
 

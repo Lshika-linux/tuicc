@@ -251,6 +251,29 @@ class Session:
         self.press(*["tab"] * ((offered.index(wanted) - offered.index(selected)) % len(offered)), pause=0)
         self.wait_for(lambda: self.shown_modes()[0] == wanted, 5, f"mode {wanted!r} to be selected")
 
+    def select_slot(self, number: int) -> None:
+        """Goes to a row of the Sessions box and opens it, which puts the
+        cursor on LOAD."""
+        def selected(slot):
+            # The selected one is the one in another color.
+            colors = {n: re.findall(r"((?:\x1b\[[\d;:]*m)+)Slot " + str(n), screen()) for n in (1, 2, 3)}
+            return all(colors.values()) and all(colors[slot] != colors[n] for n in colors if n != slot)
+
+        def screen():
+            return self._kitty("get-text", "--ansi")
+
+        # Slowly: what is on the screen may be a moment behind the keys.
+        for _ in range(30):
+            if any(selected(n) for n in (1, 2, 3)):
+                break
+            self.press("right", pause=0.4)
+        for _ in range(6):
+            if selected(number):
+                self.press("enter", pause=0.4)
+                return
+            self.press("down", pause=0.4)
+        raise Problem(f"slot {number} can't be selected")
+
     def watch(self, known: set[int], done, seconds: float, settle: float = 1.0) -> tuple[list, float]:
         """Follows the windows that aren't in known until done(them) holds
         and for `settle` more seconds. Returns them and for how long

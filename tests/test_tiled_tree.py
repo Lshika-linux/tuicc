@@ -82,13 +82,13 @@ class _FakeConn:
 def test_capture_tiled_tree_single_leaf():
     workspace = _con(_split(1, "splith", [_leaf(2, app_id="firefox")]))
 
-    assert capture_tiled_tree(workspace) == {"type": "window", "app_id": "firefox"}
+    assert capture_tiled_tree(workspace) == {"type": "window", "app_id": "firefox", "window_id": "2"}
 
 
 def test_capture_tiled_tree_falls_back_to_window_class():
     workspace = _con(_split(1, "splith", [_leaf(2, window_class="Firefox")]))
 
-    assert capture_tiled_tree(workspace) == {"type": "window", "app_id": "Firefox"}
+    assert capture_tiled_tree(workspace) == {"type": "window", "app_id": "Firefox", "window_id": "2"}
 
 
 def test_capture_tiled_tree_real_split():
@@ -100,8 +100,8 @@ def test_capture_tiled_tree_real_split():
     assert capture_tiled_tree(workspace) == {
         "type": "split", "layout": "splith",
         "children": [
-            {"type": "window", "app_id": "firefox"},
-            {"type": "window", "app_id": "kitty"},
+            {"type": "window", "app_id": "firefox", "window_id": "2"},
+            {"type": "window", "app_id": "kitty", "window_id": "3"},
         ],
     }
 
@@ -134,10 +134,10 @@ def test_capture_tiled_tree_nested_splits():
     assert capture_tiled_tree(workspace) == {
         "type": "split", "layout": "splith",
         "children": [
-            {"type": "window", "app_id": "firefox"},
+            {"type": "window", "app_id": "firefox", "window_id": "2"},
             {"type": "split", "layout": "splitv", "children": [
-                {"type": "window", "app_id": "kitty"},
-                {"type": "window", "app_id": "code"},
+                {"type": "window", "app_id": "kitty", "window_id": "4"},
+                {"type": "window", "app_id": "code", "window_id": "5"},
             ]},
         ],
     }
@@ -148,7 +148,7 @@ def test_capture_tiled_tree_single_child_split_collapses():
         _split(2, "splitv", [_leaf(3, app_id="kitty")]),
     ]))
 
-    assert capture_tiled_tree(workspace) == {"type": "window", "app_id": "kitty"}
+    assert capture_tiled_tree(workspace) == {"type": "window", "app_id": "kitty", "window_id": "3"}
 
 
 def test_capture_tiled_tree_empty_workspace_returns_none():
@@ -161,7 +161,23 @@ def test_capture_tiled_tree_ignores_floating_nodes():
     workspace = _con(_split(1, "splith", [_leaf(2, app_id="firefox")],
                              floating_nodes=[_leaf(3, app_id="kitty")]))
 
-    assert capture_tiled_tree(workspace) == {"type": "window", "app_id": "firefox"}
+    assert capture_tiled_tree(workspace) == {"type": "window", "app_id": "firefox", "window_id": "2"}
+
+
+def _with_percent(node, percent):
+    return {**node, "percent": percent}
+
+
+def test_capture_tiled_tree_saves_how_a_row_is_shared_out():
+    workspace = _con(_split(1, "splith", [
+        _with_percent(_leaf(2, app_id="firefox"), 0.7),
+        _with_percent(_split(3, "tabbed", [_with_percent(_leaf(4, app_id="kitty"), 0.5), _with_percent(_leaf(5, app_id="code"), 0.5)]), 0.3),
+    ]))
+
+    left, right = capture_tiled_tree(workspace)["children"]
+
+    assert (left["share"], right["share"]) == (0.7, 0.3)
+    assert "share" not in right["children"][0]  # all of a group have the whole of it
 
 
 # ---------- flatten_leaves ----------

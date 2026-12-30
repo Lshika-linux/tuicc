@@ -70,25 +70,34 @@ APPS = {
     # Only i3 minds the smallest size a window says it can take.
     "large-minimum": App("zzlarge", "exec {x11:zzlarge} --minimum 1200x800", "zzlarge", 8, spot_on_i3=(0.19, 0.13, 0.62, 0.74)),
 
+    "slowish": App("zzslowish", "sleep 1.5; exec {window:zzslowish}", "zzslowish"),
+
     # For what happens around a launch, not for the placement itself.
     "delayed": App("zzdelayed", "sleep 2.5; exec {window:zzdelayed}", "zzdelayed", 8),
     "once": App("zzonce", "test -e ~/once && exit 0; touch ~/once; exec {window:zzonce}", "zzonce"),
     "once-with-error": App("zzgrumpy", "test -e ~/grumpy && exit 1; touch ~/grumpy; exec {window:zzgrumpy}", "zzgrumpy"),
+    # For saved layouts.
+    "terminal": App("zzterminal", "exec {shell:zzterminal}", "zzterminal"),
+    "brings-back-two": App("zzbrowser", "test -e ~/browser && exec {window:zzbrowser}; touch ~/browser; "
+                           "{window:zzbrowser} & sleep 0.5; exec {window:zzbrowser}", "zzbrowser", windows=2),
+    "opens-what-it-is-given": App("zzopens", 'exec {window:"$1"}', ""),
     "fails": App("zzfails", "echo boom >&2; exit 3", ""),
 }
 
 
 def _expand(script: str, session: Session) -> str:
-    """Fills in the {window:...}, {x11:...} and {ask:...} of a script."""
+    """Fills in the {window:...}, {x11:...}, {shell:...} and {ask:...} of a script."""
     def command(match):
         kind, name, seconds = match.groups()
         if kind == "window":
             return session.window_command(name, int(seconds) if seconds else None)
         if kind == "x11":
             return f"{PYTHON} {XWINDOW} {name}"
+        if kind == "shell":
+            return f"foot --log-level=none --app-id {name} sh" if session.wm.kind == "sway" else f"kitty -o confirm_os_window_close=0 --class {name} sh"
         return running_copy(session, ask_for=name)
 
-    return re.sub(r"\{(window|x11|ask):([^:}]+)(?::(\d+))?\}", command, script)
+    return re.sub(r"\{(window|x11|shell|ask):([^:}]+)(?::(\d+))?\}", command, script)
 
 
 def running_copy(session: Session, ask_for: str | None = None) -> str:

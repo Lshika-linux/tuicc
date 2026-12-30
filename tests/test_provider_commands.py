@@ -505,8 +505,7 @@ def test_i3_wm_config_delegates_to_get_config():
     assert result.routing_rules == {"Discord": "chat"}
 
 
-# ---------- get_tiled_tree / set_container_layout ----------
-# See CLAUDE/NOTES/design-decisions.md#append-layout-doesnt-exist-on-sway.
+# ---------- get_tiled_tree / arrange_tiled / size_tiled ----------
 
 def _tree_with_workspace(num, nodes, floating_nodes=()):
     return Con({
@@ -540,7 +539,7 @@ def test_sway_get_tiled_tree_walks_the_real_workspace():
     conn = FakeConnection(tree=tree)
     provider = SwayProvider(conn=conn)
 
-    assert provider.get_tiled_tree("3") == {"type": "window", "app_id": "firefox"}
+    assert provider.get_tiled_tree("3") == {"type": "window", "app_id": "firefox", "window_id": "50"}
 
 
 def test_sway_get_tiled_tree_accepts_an_already_resolved_region_id():
@@ -560,7 +559,7 @@ def test_sway_get_tiled_tree_accepts_an_already_resolved_region_id():
     conn = FakeConnection(tree=tree)
     provider = SwayProvider(conn=conn)
 
-    assert provider.get_tiled_tree("3:III") == {"type": "window", "app_id": "firefox"}
+    assert provider.get_tiled_tree("3:III") == {"type": "window", "app_id": "firefox", "window_id": "50"}
 
 
 def test_sway_get_tiled_tree_none_for_unknown_region():
@@ -576,64 +575,18 @@ def test_i3_get_tiled_tree_walks_the_real_workspace():
     conn = FakeConnection(tree=tree)
     provider = I3Provider(conn=conn)
 
-    assert provider.get_tiled_tree("3") == {"type": "window", "app_id": "Firefox"}
+    assert provider.get_tiled_tree("3") == {"type": "window", "app_id": "Firefox", "window_id": "50"}
 
 
-def _tree_with_group(member_id, wrapper_id, layout):
-    # Simulates the tree AFTER "[con_id=<member_id>] layout <layout>"
-    # already ran — set_container_layout()'s own job is just reading
-    # this back, not building it (see tiled_tree.py's dedicated tests
-    # for the pure read-back logic itself). Providers only need to
-    # confirm they delegate to it correctly with the right conn.
-    return Con({
-        "id": 1, "type": "root",
-        "rect": {"x": 0, "y": 0, "width": 1000, "height": 800},
-        "nodes": [{
-            "id": wrapper_id, "type": "con", "layout": layout,
-            "rect": {"x": 0, "y": 0, "width": 1000, "height": 800},
-            "floating_nodes": [],
-            "nodes": [_window_node(member_id, app_id="firefox")],
-        }],
-    }, None, None)
-
-
-def test_sway_set_container_layout_delegates_to_tiled_tree():
-    tree = _tree_with_group(member_id=3, wrapper_id=2, layout="tabbed")
+@pytest.mark.parametrize("provider_class", [SwayProvider, I3Provider])
+def test_saved_arrangement_goes_to_the_shared_code(provider_class):
+    tree = _tree_with_workspace(3, [_window_node(50, app_id="firefox")])
     conn = FakeConnection(tree=tree)
-    provider = SwayProvider(conn=conn)
+    provider = provider_class(conn=conn)
 
-    result = provider.set_container_layout("3", "tabbed")
-
-    assert result == "2"
-    assert conn.commands == ["[con_id=3] layout tabbed"]
-
-
-def test_sway_set_container_layout_translates_stacked_keyword():
-    tree = _tree_with_group(member_id=3, wrapper_id=2, layout="stacked")
-    conn = FakeConnection(tree=tree)
-    provider = SwayProvider(conn=conn)
-
-    provider.set_container_layout("3", "stacked")
-
-    assert conn.commands == ["[con_id=3] layout stacking"]
-
-
-def test_sway_set_container_layout_returns_none_on_failure():
-    conn = FakeConnection(command_results=[False], tree=_tree_with_group(3, 2, "tabbed"))
-    provider = SwayProvider(conn=conn)
-
-    assert provider.set_container_layout("3", "tabbed") is None
-
-
-def test_i3_set_container_layout_delegates_to_tiled_tree():
-    tree = _tree_with_group(member_id=3, wrapper_id=2, layout="tabbed")
-    conn = FakeConnection(tree=tree)
-    provider = I3Provider(conn=conn)
-
-    result = provider.set_container_layout("3", "tabbed")
-
-    assert result == "2"
-    assert conn.commands == ["[con_id=3] layout tabbed"]
+    assert provider.arrange_tiled("3", {"type": "window", "window_id": "50"}) is True
+    assert provider.size_tiled({"type": "window", "window_id": "50"}) is True
+    assert conn.commands == ["[con_id=50] floating disable, move container to workspace number 3"]
 
 
 def _group_node(id_, layout, member_ids):
@@ -715,7 +668,7 @@ def test_set_floating_geometry_delegates_to_window_placement(provider_class):
 
 @pytest.mark.parametrize("provider_class", [SwayProvider, I3Provider])
 def test_place_tiled_delegates_to_window_placement(provider_class):
-    conn = FakeConnection(tree=_tree_with_group(50, 7, "stacked"))
+    conn = FakeConnection(tree=_tree_with_workspace(3, [_group_node(7, "stacked", [50])]))
 
     assert provider_class(conn=conn).place_tiled("50", "3:III", "stacked") == "7"
     assert conn.commands[0] == "[con_id=50] floating disable, move container to workspace number 3:III"

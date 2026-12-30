@@ -186,6 +186,18 @@ def test_grouped_window_rows_reorders_so_group_rows_stay_adjacent():
 
 # ---------- _preview_apps_for ----------
 
+def _saved(*app_ids, group=None, layout=None):
+    return [Window(id=f"{group}{i}", app_id=a, title="", focused=False, rect=(0, 0, 0, 0), tab_group_id=group, tab_group_layout=layout)
+            for i, a in enumerate(app_ids)]
+
+
+def test_preview_apps_say_which_group_they_will_be_in():
+    windows = [*_saved("obsidian"), *_saved("foot", "kitty", "kitty", group="a", layout="tabbed"), *_saved("mpv", group="b", layout="stacked")]
+    ctx = _ctx(regions=[], winrestore_preview={"3": windows})
+
+    assert _preview_apps_for(ctx, "3") == ["T1 foot", "T1 kitty ×2", "S1 mpv", "obsidian"]
+
+
 def test_preview_apps_for_no_winrestore_preview_returns_empty_list():
     ctx = _ctx(regions=[], winrestore_preview=None)
 
@@ -193,13 +205,13 @@ def test_preview_apps_for_no_winrestore_preview_returns_empty_list():
 
 
 def test_preview_apps_for_returns_the_matching_regions_apps():
-    ctx = _ctx(regions=[], winrestore_preview={"3": ["kitty", "firefox"], "5": ["obsidian"]})
+    ctx = _ctx(regions=[], winrestore_preview={"3": _saved("kitty", "firefox"), "5": _saved("obsidian")})
 
     assert _preview_apps_for(ctx, "3") == ["kitty", "firefox"]
 
 
 def test_preview_apps_for_region_with_no_preview_entries_returns_empty_list():
-    ctx = _ctx(regions=[], winrestore_preview={"5": ["obsidian"]})
+    ctx = _ctx(regions=[], winrestore_preview={"5": _saved("obsidian")})
 
     assert _preview_apps_for(ctx, "3") == []
 
@@ -316,7 +328,7 @@ def test_nav_items_height_grows_with_a_winrestore_preview():
     # clickable region and what's actually drawn drift apart the moment
     # a slot below this one shifts position.
     region = Region(id="1", name="1", windows=[_window("w1", "a")])
-    ctx = _ctx(regions=[region], total_workspaces=1, winrestore_preview={"1": ["kitty", "firefox"]})
+    ctx = _ctx(regions=[region], total_workspaces=1, winrestore_preview={"1": _saved("kitty", "firefox")})
 
     items = nav_items((0, 0, 20, 20), ctx, "sidebar")
 
@@ -325,7 +337,7 @@ def test_nav_items_height_grows_with_a_winrestore_preview():
 
 def test_nav_items_subsequent_slot_offset_accounts_for_preview_height():
     region1 = Region(id="1", name="1", windows=[])
-    ctx = _ctx(regions=[region1], total_workspaces=2, winrestore_preview={"1": ["kitty", "firefox", "obsidian"]})
+    ctx = _ctx(regions=[region1], total_workspaces=2, winrestore_preview={"1": _saved("kitty", "firefox", "obsidian")})
 
     items = nav_items((0, 0, 20, 20), ctx, "sidebar")
 

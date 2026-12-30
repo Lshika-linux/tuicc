@@ -45,8 +45,10 @@ def main() -> int:
     parser.add_argument("-j", "--jobs", type=int, default=5, help="how many window managers at a time (default 5)")
     parser.add_argument("--list", action="store_true", help="list the cases and exit")
     parser.add_argument("--keep", action="store_true", help="keep the directories of failed cases (logs, tuicc's config)")
+    parser.add_argument("--random", type=int, default=8, metavar="N", help="how many random saved layouts to load (default 8)")
     args = parser.parse_args()
 
+    cases.add_random_layouts(args.random)
     names = [name for name in cases.CASES if not args.only or re.search(args.only, name)]
     if args.list or not names:
         print("\n".join(names) or f"nothing matches {args.only!r}")

@@ -24,6 +24,7 @@ import pytest
 
 import main
 import tuicc.config
+from tuicc.navigation import NavItem
 from tuicc.loop_state import LoopState
 from tuicc.model import WMState, Region, Window
 from tuicc.modules.launcher import LauncherState
@@ -359,6 +360,17 @@ def test_do_apply_reselect_uses_reselect_item_id_when_set():
     assert loop_state.selected_id == "control:2"
     assert loop_state.active_module == "control"
     assert action_ctx.reselect_item_id is None
+
+
+def test_do_apply_reselect_finds_a_named_workspace():
+    # The WM's config calls it "3:web", its id is "3".
+    items = [NavItem(id="sidebar:3:web", rect=(0, 0, 1, 1), focus_target="3:web")]
+    loop_state = LoopState(selected_id="winrestore:action:1:load", active_module="winrestore")
+    action_ctx = ActionContext(provider=None, status=None, reselect_region_id="3")
+
+    main.do_apply_reselect(loop_state, action_ctx, ordered=items)
+
+    assert (loop_state.selected_id, loop_state.active_module) == ("sidebar:3:web", "sidebar")
 
 
 def test_do_apply_toast_drains_the_toast_message():

@@ -5,7 +5,7 @@
 import pytest
 
 from tuicc import terminal
-from tuicc.terminal import own_terminal, terminal_argv
+from tuicc.terminal import own_terminal, shell_directory, terminal_argv
 
 
 @pytest.fixture(autouse=True)
@@ -90,3 +90,33 @@ def test_own_terminal_when_an_ancestor_is_gone(tmp_path):
     _write_proc(tmp_path, 30, 10, 34816, ["python", "main.py"])
 
     assert own_terminal(30, str(tmp_path)) is None
+
+
+# ---------- shell_directory ----------
+
+def _write_child(tmp_path, pid, ppid, session, tty, started, cwd):
+    d = tmp_path / str(pid)
+    d.mkdir()
+    fields = ["S", ppid, pid, session, tty] + [0] * 14 + [started]  # proc(5): from field 3, starttime is 22
+    (d / "stat").write_text(f"{pid} (zsh) {' '.join(map(str, fields))} 0 0\n")
+    (d / "cwd").symlink_to(cwd)
+
+
+def test_folder_of_the_first_shell_of_a_terminal(tmp_path):
+    proc, one, two = tmp_path / "proc", tmp_path / "one", tmp_path / "two"
+    for folder in (proc, one, two):
+        folder.mkdir()
+    _write_child(proc, 30, ppid=10, session=30, tty=5, started=900, cwd=two)  # a second tab
+    _write_child(proc, 40, ppid=10, session=40, tty=6, started=500, cwd=one)
+    _write_child(proc, 20, ppid=10, session=10, tty=0, started=100, cwd=two)  # a helper of the terminal's
+    _write_child(proc, 21, ppid=11, session=21, tty=7, started=100, cwd=two)  # somebody else's
+
+    assert shell_directory(10, str(proc)) == str(one)
+    assert shell_directory(99, str(proc)) is None
+
+
+def test_folder_that_is_gone_is_none(tmp_path):
+    (tmp_path / "proc").mkdir()
+    _write_child(tmp_path / "proc", 40, ppid=10, session=40, tty=6, started=500, cwd=tmp_path / "gone")
+
+    assert shell_directory(10, str(tmp_path / "proc")) is None

@@ -74,7 +74,7 @@ class RenderContext:
     # selected_item already use. See navigation.py's own preview_data
     # docstring for what this is for.
     preview_renderers: dict = field(default_factory=dict)
-    # {target_region: [app_id, ...]} for whichever slot is currently
+    # {target_region: [Window, ...]} for whichever slot is currently
     # expanded in the Sessions module (None if none is, or that slot
     # has nothing saved) — main.py reads winrestore.py's own
     # expanded_preview() once per frame and threads it through here so

@@ -116,18 +116,15 @@ def _slot_height(region, cfg, preview_count=0):
     return base + preview_count
 
 
-def _preview_apps_for(ctx, ws_id):
-    """The incoming app_ids a saved-but-not-yet-loaded layout would
-    spawn onto this workspace, if the Sessions module currently has a
-    slot expanded and that slot has something saved — see
-    RenderContext.winrestore_preview's own docstring. [] the
-    overwhelming rest of the time (nothing expanded, or this workspace
-    isn't one of that layout's targets), so callers never need their
-    own None check.
-    """
-    if not ctx.winrestore_preview:
-        return []
-    return ctx.winrestore_preview.get(ws_id, [])
+def _preview_apps_for(ctx, ws_id) -> list[str]:
+    """A row for each window that the slot expanded in the Sessions box
+    would open on this workspace, [] if none would. Like the rows of the
+    windows that are there: "T1 kitty ×2"."""
+    windows = (ctx.winrestore_preview or {}).get(ws_id, [])
+    return [
+        (f"{group_label} " if group_label else "") + app + (f" ×{count}" if count > 1 else "")
+        for app, _detail, count, group_label in _grouped_window_rows(windows, ctx.config)
+    ]
 
 
 def slot_ids(regions, wm_config, total_workspaces, workspace_mode="autodetect", manual_workspace_names=None) -> list[str]:

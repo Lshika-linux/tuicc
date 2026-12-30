@@ -456,59 +456,35 @@ def test_handle_pending_confirm_a_command_that_fails_keeps_tuicc_open():
     assert ctx.toast_message.startswith("Lock failed")
 
 
-def test_handle_pending_confirm_yes_restore_shaped_extends_pending_layout_regions():
-    # Region-shaped entries land in pending_layout_regions, NOT
-    # restore_queue directly — see that field's own docstring:
-    # frame_update.py is the one place that's allowed to run the real
-    # append_layout IPC side effects, always the frame AFTER this exact
-    # confirm_yes, never before it.
-    ctx = ActionContext(provider=_FakeProvider(), status=None)
-    pending = {
-        "restore_entries": [{"target_region": "1", "tiled_flat": [{"app_id": "kitty"}]}],
-        "dismiss_after_confirm": False,
-    }
-
-    should_dismiss, new_pending = handle_pending_confirm(ctx, pending, ord("y"), _cfg)
-
-    assert ctx.pending_layout_regions == [{"target_region": "1", "tiled_flat": [{"app_id": "kitty"}]}]
-    assert ctx.restore_queue == []
-    assert (should_dismiss, new_pending) == (False, None)
+KITTY_ON_1 = [{"target_region": "1", "tiled_flat": [{"app_id": "kitty"}]}]
 
 
-def test_handle_pending_confirm_yes_restore_shaped_sets_reselect_region_id():
-    # See ActionContext.reselect_region_id's docstring — the confirm-
-    # needed load path (kill_regions overlap) sets it here, once the
-    # restore is actually committed, mirroring the direct no-confirm
-    # path in winrestore.py's handle_action.
+def test_confirmed_layout_starts_loading():
     provider = _FakeProvider()
     provider.focused_region_id = "1"
     ctx = ActionContext(provider=provider, status=None)
-    pending = {
-        "restore_entries": [{"cmdline": ["kitty"]}],
-        "dismiss_after_confirm": False,
-    }
 
-    handle_pending_confirm(ctx, pending, ord("y"), _cfg)
+    result = handle_pending_confirm(ctx, {"restore_entries": KITTY_ON_1, "dismiss_after_confirm": False}, ord("y"), _cfg)
 
+    assert result == (False, None)
+    assert [(slot.app_id, slot.target_region) for slot in ctx.restore.slots] == [("kitty", "1")]
     assert ctx.reselect_region_id == "1"
 
 
-def test_handle_pending_confirm_yes_restore_shaped_with_kill_regions_closes_matched_windows():
+def test_confirmed_layout_closes_what_is_on_its_workspaces_and_waits_for_it():
     provider = _FakeProvider()
     provider.regions = [
-        SimpleNamespace(id="1", windows=[SimpleNamespace(id="w1"), SimpleNamespace(id="w2")]),
-        SimpleNamespace(id="2", windows=[SimpleNamespace(id="w3")]),
+        SimpleNamespace(id="1", windows=[SimpleNamespace(id="w1", pid=10), SimpleNamespace(id="w2", pid=None)]),
+        SimpleNamespace(id="2", windows=[SimpleNamespace(id="w3", pid=12)]),
     ]
+    provider.resolve_pid = {"w2": 11}.get
     ctx = ActionContext(provider=provider, status=None)
-    pending = {
-        "restore_entries": [{"cmdline": ["kitty"]}],
-        "kill_regions": ["1"],
-        "dismiss_after_confirm": False,
-    }
+    pending = {"restore_entries": KITTY_ON_1, "kill_regions": ["1"], "dismiss_after_confirm": False}
 
     handle_pending_confirm(ctx, pending, ord("y"), _cfg)
 
     assert provider.closed_windows == ["w1", "w2"]
+    assert ctx.restore.closing == {"w1": 10, "w2": 11}
 
 
 def test_handle_pending_confirm_no_discards_without_running_anything(monkeypatch):

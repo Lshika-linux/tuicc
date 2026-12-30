@@ -631,6 +631,28 @@ Same live-testing session as the `argv[0]` fix above, continued: even with that 
 
 **Explicitly deferred, not part of this pass**: `append_layout` (sway/i3's native placeholder/swallow mechanism for reconstructing the real split/stacked/tabbed tree, not just flat per-region placement) was investigated in the same session (reading `tileroot`'s own `ipc_i3.cpp`/`matcher.cpp` against the real i3 docs at build.i3wm.org/docs/layout-saving.html) and confirmed real and usable — `workspace "<target>"` immediately followed by `append_layout <path-to-json>`, `swallows` criteria matched on `app_id`/`class`/`instance`/`title`/`window_role`, all case-sensitive PCRE. Deferred because it needs its own new capture-side mechanism first: `WMState`/`Region`/`Window` (`model.py`) doesn't retain the real tree at all — `Region.windows` is a flat list, `preview.py` infers visual layout from each window's own `rect` at render time — so tree capture needs a NEW, sway/i3-specific raw-IPC-tree walk (mirroring `attach_cmdlines`/`node_to_layout` in `tileroot`'s `ipc_i3.cpp`), exposed as a second new optional `Provider` method on the capture side, alongside a restore-side one. Worth doing better than `tileroot` itself when this does land: its own `node_to_layout` collapses any non-`splitv` container to `splith`, silently losing `stacked`/`tabbed` groups — tuicc already tracks that distinction via `Window.tab_group_layout` (see `model.py`'s own docstring, GitHub issue #8) and should carry it through here too.
 
+## Session restore is a number of ordinary launches {#session-restore-replay}
+
+Three earlier versions had an engine of their own and failed on a real layout (the sections around this one). This one has none. `pending_moves.py` starts each app and recognizes its window exactly as for the launcher, so whatever makes the launcher reliable (`#matching-windows-to-launches`) makes this reliable, too. `winrestore.advance()` runs once a frame and only decides what comes next.
+
+**First the windows, then the arrangement.** Apps open in any order and some never do, so nothing is built while waiting for them. Once a workspace has all of its windows, `Provider.arrange_tiled()` makes the saved tree out of the open ones. A window that is missing 3 seconds after the last one is left out, and the workspace is arranged again when it does come.
+
+**The tree is built from the outside in.** A container can't be empty in sway or i3, so the first window of every branch stands in for the whole branch: all of them are put side by side in the outer container, then each is split up further. The idea is from [sway-layout](https://github.com/huguesb/sway-layout) (BSD-3), no code. Building from the inside out needs scratch workspaces and moving whole containers, which is what the version before did.
+
+**Sizes come last, and sometimes later.** Neither WM measures what is under a fullscreen window (`CLAUDE/NOTES/wm-quirks.md#fullscreen-suppresses-layout`), and tuicc is one. So `size_tiled()` says no there, and it's done once the workspace is in front without tuicc.
+
+**The same app several times.** A browser that starts may open the windows of its last session by itself. Launches of one app wait 2 seconds after each of its windows, and a window that came unasked takes the place of a launch. An app with a single window doesn't open another: its window is used if no other slot has it, otherwise the closing message names the app. Terminals don't wait, they never open more than asked for.
+
+**The windows it replaces are closed first, and their processes get up to 2 seconds to exit.** An app that is just quitting accepts the request for a new window and never opens it.
+
+**i3 gives the id of a closed window to the next one, also of another app.** A slot whose window id turns up with another launch has lost its window (`GONE`), or the splash screen of one app would hold the place of another.
+
+**What was open in an app is not recorded**, for the reasons in `#winrestore-app-id-capture`. The folder of a terminal is an exception, because it's the shell's own and can be read without knowing the terminal. Windows that share one process are left out, there is no telling whose shell is whose. `open` is only ever written by the user, and SAVE carries it over to the new file. If the old file can't be read, SAVE refuses, because there may be something of the user's in it.
+
+**The tab in front isn't restored**, neither is the focus within a workspace.
+
+**Checked with** random layouts of mock apps, loaded, saved and loaded again and compared (`dev-tools/launcher-live-test/saved_layouts.py`): 160 on sway, 60 on i3. One of them failed, on sway: an X11 window never opened the second time, three repeats were fine, the cause isn't known.
+
 ## append_layout tiled/stacked/tabbed restore {#append-layout-tiled-restore}
 
 The deferred work above, actually built the same day, once phases 0-2 were live-confirmed working on Rafi's own machine ("tohle při rychlém testu funguje... musíme teď dotlačit ty tabbed stacked floating layouty skrze appendlayout"). Full design grounded in a real facts-gathering pass over `providers/base.py`/`sway.py`/`i3.py`/`model.py` (read in full, not skimmed) plus **live empirical testing against Rafi's own real sway session** for the one genuinely uncertain piece — not assumed from docs, confirmed by actually doing it.
@@ -695,6 +717,8 @@ Presented three options (simplify to flat permanently / keep the mechanism as i3
 **`tiled_tree.py`**: `layout_to_append_json()`/`_regex_escape()` deleted outright (dead — nothing builds `append_layout` JSON any more). `capture_tiled_tree()`/`flatten_leaves()`/`get_tiled_tree()` are completely unaffected — capture never depended on `append_layout` in the first place, only the restore side did. New `set_container_layout(conn, window_id, layout)` — issues `[con_id={window_id}] layout {keyword}` (translating the one `stacked`→`stacking` read/set spelling asymmetry) then re-queries `get_tree()` and returns `window_id`'s own current parent id — a single shared free function, not per-provider, since addressing by con_id needs zero translation between sway/i3 (unlike `mark_self()`'s `app_id=`/`class=` split).
 
 ## Launcher placement-mode picker; tree-reconstruction restore disabled {#launcher-placement-mode}
+
+*Restoring works again, see `#session-restore-replay`. `RESTORE_DISABLED` and the tree builder this section speaks of are gone.*
 
 Live-tested the scratch-workspace tree builder above on a real multi-region, repeated-app_id layout and it didn't work — Rafi's own read: "teď pro jistotu restore nefunguje vůbec... tohle je strašně komplikovaná věc, chainovat restorace oken přes všechny workspaces." His alternative, stated directly: make launching ONE window into a chosen shape (tiled/stacked/tabbed/floating) cheap and reliable first, as a launcher feature — the exact real-world idiom of `mod4+S` on a focused window turning it into a stack, further spawns explicitly aimed at it, windows already elsewhere on the workspace never retroactively joining. Session restore, if it returns at all, becomes a later replay of that same primitive — not attempted here.
 

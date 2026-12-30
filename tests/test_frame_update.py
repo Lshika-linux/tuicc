@@ -33,9 +33,9 @@ from tuicc.actions import ActionContext
 from tuicc.app_setup import AppContext
 from tuicc.procmon import PidFeed
 from tuicc.providers.sway import parse_tree
-from tuicc import pending_moves, winrestore
-from tuicc.pending_moves import PendingMovesQueue, queue_launcher_spawn, queue_restore_entry, FAST_POLL_SECONDS, MOVE_TIMEOUT_SECONDS
-from tuicc.winrestore import TiledRestoreState
+from tuicc import pending_moves
+from tuicc.pending_moves import PendingMovesQueue, queue_launcher_spawn, FAST_POLL_SECONDS, LAUNCH_TIMEOUT_SECONDS
+from tuicc.winrestore import Slot
 from tuicc.wm_config_parser import WmConfigInfo
 from tuicc.connectivity.model import BluetoothDevice, WifiNetwork
 from tuicc.media.model import Player
@@ -228,8 +228,7 @@ class _FakeProvider:
         self.focus_self_calls = 0
         self.no_focus_next_window_calls = []
         self.resolved_pids = {}
-        self.layout_calls = []
-        self.layout_results = {}
+        self.arranged = []
         self.groups_by_region = {}
         self.list_container_groups_calls = []
 
@@ -246,7 +245,7 @@ class _FakeProvider:
     def resolve_pid(self, window_id):
         return self.resolved_pids.get(window_id)
 
-    # ---- pending_moves.process()/promote_restore_queue()'s own needs ----
+    # ---- pending_moves.process()/launch_slot()'s own needs ----
     def move_window_to_region(self, window_id, region_id):
         self.moved.append((window_id, region_id))
 
@@ -266,13 +265,10 @@ class _FakeProvider:
     def no_focus_next_window(self, pid):
         self.no_focus_next_window_calls.append(pid)
 
-    # ---- winrestore.advance_tree_build()'s own needs ----
-    def set_container_layout(self, window_id, layout):
-        self.layout_calls.append((window_id, layout))
-        key = (window_id, layout)
-        if key in self.layout_results:
-            return self.layout_results[key]
-        return f"wrapper_of_{window_id}"
+    # ---- winrestore.advance()'s own needs ----
+    def arrange_tiled(self, region_id, tree):
+        self.arranged.append((region_id, tree))
+        return True
 
 
 class _FakeStatusWorker:
@@ -373,7 +369,7 @@ def _app(tmp_path, monkeypatch, provider=None, status=None, wifi_agent=None, blu
     )
 
 
-def _frame(app, loop_state, moves=None, resize=None, spawn_picker=None, help_state=None, launcher=None, tiled_restore=None, stdscr=None):
+def _frame(app, loop_state, moves=None, resize=None, spawn_picker=None, help_state=None, launcher=None, stdscr=None):
     return update_frame(
         stdscr if stdscr is not None else FakeStdscr(), app, loop_state,
         resize if resize is not None else ResizeState(),
@@ -381,7 +377,6 @@ def _frame(app, loop_state, moves=None, resize=None, spawn_picker=None, help_sta
         help_state if help_state is not None else HelpState(),
         launcher if launcher is not None else LauncherState(),
         moves if moves is not None else PendingMovesQueue(),
-        tiled_restore if tiled_restore is not None else TiledRestoreState(),
     )
 
 
@@ -550,8 +545,8 @@ def test_preview_follows_a_restored_window_unless_something_else_is_selected(tmp
     app = _app(tmp_path, monkeypatch, provider=provider)
     loop_state = LoopState(selected_id=f"sidebar:{selected}", active_module="sidebar", focus_id=selected, last_focused_region_id="1",
                            self_was_focused=True)
-    moves = PendingMovesQueue()
-    queue_restore_entry(moves, {"target_region": "2", "app_id": "kitty"}, set(), None, time.monotonic())
+    moves = _launched(target="2")
+    moves.entries[-1].update(slot=Slot("kitty", "2"), rect=None)
 
     _frame(app, loop_state, moves=moves)
 
@@ -736,17 +731,56 @@ def test_a_device_trusted_since_it_was_refused_is_not_reported(tmp_path, monkeyp
     assert agent.refused == []
 
 
-def test_timed_out_pending_move_sets_a_failure_toast(tmp_path, monkeypatch):
-    app = _app(tmp_path, monkeypatch)
-    loop_state = LoopState()
-    moves = PendingMovesQueue()
-    queue_restore_entry(moves, {"target_region": "2", "app_id": "obsidian"}, set(), None, time.monotonic() - MOVE_TIMEOUT_SECONDS - 1)
+def test_launch_without_a_window_sets_a_failure_toast(tmp_path, monkeypatch):
+    monkeypatch.setattr(pending_moves, "process", lambda *a, **k: pending_moves.PendingMovesResult(failure_messages=["Obsidian exited (code 1)"]))
+    app, loop_state = _app(tmp_path, monkeypatch), LoopState()
 
-    _frame(app, loop_state, moves=moves)
+    _frame(app, loop_state, moves=_launched())
 
-    assert loop_state.resize_message == "obsidian never opened a window (timed out)"
+    assert loop_state.resize_message == "Obsidian exited (code 1)"
     assert loop_state.resize_message_urgent is True
-    assert moves.entries == []
+
+
+# ---------- loading a saved layout ----------
+
+SAVED = [{"target_region": "2", "tiled": {"type": "window", "app_id": "kitty"}}]
+
+
+def _loading(tmp_path, monkeypatch, provider, entries=SAVED, app=("Kitty", "kitty", "kitty")):
+    app_ = _app(tmp_path, monkeypatch, provider=provider)
+    app_.action_ctx.restore.begin(entries)
+    monkeypatch.setattr(launcher_mode, "app_of_window", lambda app_id: app)
+    return app_
+
+
+def test_saved_app_is_started_placed_and_arranged(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(pending_moves, "launch_slot", lambda queue, provider, slot, app, *a, **k: started.append((slot, app[0])))
+    provider = _FakeProvider(state=_two_workspaces(), self_focused_value=True)
+    app, loop_state = _loading(tmp_path, monkeypatch, provider), LoopState()
+
+    _frame(app, loop_state)
+    slot = app.action_ctx.restore.slots[0]
+    assert started == [(slot, "Kitty")]
+    assert loop_state.resize_message == "Loading the layout: 0 of 1 window"
+
+    arrived = pending_moves.PendingMovesResult(slot_windows=[(slot, "7")])
+    monkeypatch.setattr(pending_moves, "process", lambda *a, **k: arrived)
+    _frame(app, loop_state, moves=_launched())
+    provider.state = WMState(regions=[Region(id="2", name="2", windows=[_launched_window()])], focused_region_id="1")
+    _frame(app, loop_state)
+
+    assert provider.arranged == [("2", {"type": "window", "window_id": "7"})]
+    assert (loop_state.resize_message, loop_state.resize_message_urgent) == ("Layout loaded", False)
+
+
+def test_saved_app_that_is_not_installed_is_named(tmp_path, monkeypatch):
+    app, loop_state = _loading(tmp_path, monkeypatch, _FakeProvider(), app=None), LoopState()
+
+    _frame(app, loop_state)
+
+    assert loop_state.resize_message == "Layout loaded, but kitty could not be started: no launcher entry found"
+    assert loop_state.resize_message_urgent is True
 
 
 @pytest.mark.parametrize("region, show_number, shown", [
@@ -764,122 +798,6 @@ def test_app_that_was_open_already_is_pointed_to(tmp_path, monkeypatch, region, 
 
     assert loop_state.resize_message == f"Spotify is already open {shown}"
     assert loop_state.resize_message_urgent is False
-
-
-def test_restore_queue_spawn_failure_sets_a_failure_toast(tmp_path, monkeypatch):
-    # resolve_launch_argv() mocked directly (not via a real desktop_apps
-    # match) — isolates this test to the "spawn_detached() itself
-    # failed" path, independent of whatever .desktop files happen to
-    # exist on the machine running the suite.
-    monkeypatch.setattr(pending_moves, "resolve_launch_argv", lambda app_id, desktop_apps: ["obsidian"])
-    monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: None)
-    provider = _FakeProvider()
-    action_ctx = ActionContext(
-        provider=provider, status=_FakeStatusWorker(),
-        restore_queue=[{"target_region": "2", "app_id": "obsidian", "floating": False}],
-    )
-    app = _app(tmp_path, monkeypatch, provider=provider, action_ctx=action_ctx)
-    loop_state = LoopState()
-
-    _frame(app, loop_state)
-
-    assert loop_state.resize_message is not None
-    assert action_ctx.restore_queue == []
-
-
-def test_pending_layout_regions_drains_into_restore_queue_and_spawns(tmp_path, monkeypatch):
-    # See ActionContext.pending_layout_regions' own docstring — one
-    # frame after a "load" queues region-shaped entries there,
-    # update_frame() absorbs them into tiled_restore's own queue and
-    # runs one step of winrestore.advance_tiled_restore() — a
-    # tree-less region (only tiled_flat here) skips straight to its
-    # "flat" phase in that one step, so the flattened entry reaches
-    # restore_queue and (same frame — pending_moves.promote_restore_queue()
-    # runs unconditionally right after) gets spawned too. No "tiled"
-    # tree here — no TreeBuildState/set_container_layout() calls
-    # needed, see test_pending_layout_regions_tiled_region_waits_before_
-    # advancing below for the sequential-with-a-tree case.
-    monkeypatch.setattr(pending_moves, "resolve_launch_argv", lambda app_id, desktop_apps: ["kitty"])
-    monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: _running(4242))
-    provider = _FakeProvider()
-    action_ctx = ActionContext(
-        provider=provider, status=_FakeStatusWorker(),
-        pending_layout_regions=[{"target_region": "2", "tiled_flat": [{"app_id": "kitty"}]}],
-    )
-    app = _app(tmp_path, monkeypatch, provider=provider, action_ctx=action_ctx)
-    loop_state = LoopState()
-    moves = PendingMovesQueue()
-
-    _frame(app, loop_state, moves=moves)
-
-    assert action_ctx.pending_layout_regions == []
-    assert action_ctx.restore_queue == []  # already popped and spawned this same frame
-    assert len(moves.entries) == 1
-    assert moves.entries[0]["target_region"] == "2"
-    assert moves.entries[0]["placed_by_wm"] is False
-
-
-def test_pending_layout_regions_tiled_region_waits_before_advancing(tmp_path, monkeypatch):
-    # See CLAUDE/NOTES/design-decisions.md#append-layout-doesnt-exist-on-sway
-    # — two regions must never both be "in flight" at once, so a second
-    # queued region must not start on the same frame the first region's
-    # tiled leaf is still unmatched. resolve_launch_argv/spawn_detached
-    # mocked so the tiled leaf actually spawns (a real pid, kept
-    # unmatched by not advancing current_windows past known_ids — see
-    # WMState() below).
-    monkeypatch.setattr(pending_moves, "resolve_launch_argv", lambda app_id, desktop_apps: ["kitty"])
-    monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: _running(4242))
-    provider = _FakeProvider()
-    tree = {"type": "window", "app_id": "kitty"}  # trivial (single-window) — flat "tiled" phase, no TreeBuildState
-    action_ctx = ActionContext(
-        provider=provider, status=_FakeStatusWorker(),
-        pending_layout_regions=[
-            {"target_region": "1", "tiled": tree},
-            {"target_region": "2", "tiled_flat": [{"app_id": "firefox"}]},
-        ],
-    )
-    app = _app(tmp_path, monkeypatch, provider=provider, action_ctx=action_ctx)
-    loop_state = LoopState()
-    moves = PendingMovesQueue()
-    tiled_restore = TiledRestoreState()
-
-    _frame(app, loop_state, moves=moves, tiled_restore=tiled_restore)
-
-    # Region "1"'s own tiled leaf spawned and is still unmatched (no
-    # real window for it in app.provider.state) — region "2" must not
-    # have started yet, still sitting in tiled_restore's own queue.
-    assert tiled_restore.active_region_id == "1"
-    assert tiled_restore.active_phase == "tiled"
-    assert len(tiled_restore.queued_regions) == 1
-    assert tiled_restore.queued_regions[0]["target_region"] == "2"
-    assert moves.entries[0]["pid"] is None  # app_id-tier matching, not pid-tier — see queue_restore_entry()
-
-
-def test_pending_layout_regions_tree_build_resolves_against_wm_config(tmp_path, monkeypatch):
-    # Found live: a custom-named workspace ("2:II") that doesn't
-    # live-exist yet got created bare as literally "2" instead —
-    # app.wm_config's own workspace_names must reach the TreeBuildState
-    # a real split tree gets, the same way it already reaches
-    # pending_moves.process()'s own move_window_to_region() calls. See
-    # CLAUDE/NOTES/design-decisions.md#append-layout-doesnt-exist-on-sway.
-    provider = _FakeProvider()
-    tree = {
-        "type": "split", "layout": "tabbed",
-        "children": [{"type": "window", "app_id": "firefox"}, {"type": "window", "app_id": "kitty"}],
-    }
-    action_ctx = ActionContext(
-        provider=provider, status=_FakeStatusWorker(),
-        pending_layout_regions=[{"target_region": "2", "tiled": tree}],
-    )
-    wm_config = WmConfigInfo(workspace_names=["1:I", "2:II"])
-    app = _app(tmp_path, monkeypatch, provider=provider, action_ctx=action_ctx, wm_config=wm_config)
-    loop_state = LoopState()
-    tiled_restore = TiledRestoreState()
-
-    _frame(app, loop_state, tiled_restore=tiled_restore)
-
-    assert tiled_restore.active_phase == "tree"
-    assert tiled_restore.tree_build.target_region == "2:II"
 
 
 def test_stale_selection_recovers_to_the_focused_region(tmp_path, monkeypatch):

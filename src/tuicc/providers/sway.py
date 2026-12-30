@@ -270,8 +270,11 @@ class SwayProvider(Provider):
             return None
         return tiled_tree.capture_tiled_tree(workspace)
 
-    def set_container_layout(self, window_id: str, layout: str) -> str | None:
-        return tiled_tree.set_container_layout(self.conn, window_id, layout)
+    def arrange_tiled(self, region_id: str, tree: dict) -> bool:
+        return window_placement.arrange_tiled(self.conn, region_id, tree)
+
+    def size_tiled(self, tree: dict) -> bool:
+        return window_placement.size_tiled(self.conn, tree)
 
     def list_container_groups(self, region_id: str) -> list[dict]:
         workspace = next((w for w in self.conn.get_tree().workspaces() if str(w.num) == bare_workspace_id(region_id)), None)

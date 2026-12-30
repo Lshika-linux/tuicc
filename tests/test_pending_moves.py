@@ -16,12 +16,12 @@ import pytest
 import tuicc.pending_moves as pending_moves
 from tuicc.actions import spawn_detached
 from tuicc.model import Region, Window, WMState
+from tuicc.winrestore import Slot
 from tuicc.wm_config_parser import WmConfigInfo
 from tuicc.pending_moves import (
     PendingMovesQueue,
-    queue_restore_entry,
     queue_launcher_spawn,
-    promote_restore_queue,
+    launch_slot,
     needs_fast_polling,
     process,
     cascade_floating_rect,
@@ -34,9 +34,7 @@ from tuicc.pending_moves import (
     FLOATING_CORRECTIONS,
     FLOATING_WATCH_SECONDS,
     LAUNCH_TIMEOUT_SECONDS,
-    MOVE_TIMEOUT_SECONDS,
     PID_GRACE_SECONDS,
-    RESTORE_STAGGER_SECONDS,
     SETTLE_SECONDS,
 )
 
@@ -138,10 +136,12 @@ def _launch(pid=100, app_id="kitty", target="3", known=(), queue=None, now=0.0, 
     return queue
 
 
-def _restore(app_id="kitty", target="3", known=(), queue=None, now=0.0, **session_entry):
-    """The same for a session restore, which has no pid to go by."""
+def _restore(slot, provider=None, known=(), queue=None, now=0.0, pid=100, name="kitty"):
+    """The same for a window of a saved layout."""
     queue = queue if queue is not None else PendingMovesQueue()
-    queue_restore_entry(queue, {"target_region": target, "app_id": app_id, **session_entry}, set(known), None, now)
+    _launch(pid=pid, app_id=name, target=slot.target_region, known=known, queue=queue, now=now,
+            mode="tiled" if slot.rect is None else "floating")
+    queue.entries[-1].update(slot=slot, rect=slot.rect)
     return queue
 
 
@@ -482,25 +482,6 @@ def test_floating_window_the_user_puts_into_the_scratchpad_stays_there(procs):
     assert len(provider.asked("float")) == 1
 
 
-# ---------- whose window is it: session restore ----------
-
-def test_restore_entry_goes_by_name_only(procs):
-    provider, queue = _FakeProvider(), _restore("firefox")
-
-    _frame(queue, provider, _window("1", "kitty", pid=42), _window("2", "firefox", pid=43))
-
-    assert provider.asked("move") == [("2", "3")]
-
-
-def test_restore_entries_with_the_same_name_get_a_window_each(procs):
-    provider, queue = _FakeProvider(), _restore("kitty", target="3")
-    _restore("kitty", target="4", queue=queue)
-
-    _frame(queue, provider, _window("1", pid=42), _window("2", pid=43))
-
-    assert provider.asked("move") == [("1", "3"), ("2", "4")]
-
-
 # ---------- where it goes ----------
 
 def test_new_stack_takes_in_every_window_of_the_launch(procs):
@@ -597,28 +578,6 @@ def test_dialog_of_a_stacked_app_stays_floating(procs):
     assert provider.asked("join") == []
 
 
-def test_restored_floating_window_goes_back_to_its_place(procs):
-    provider = _FakeProvider()
-    queue = _restore(floating=True, x=0.1, y=0.2, w=0.3, h=0.4)
-
-    _frame(queue, provider, _window("1"))
-
-    assert provider.asked("float") == [("1", "3", (0.1, 0.2, 0.3, 0.4))]
-
-
-@pytest.mark.parametrize("floating", [False, True])
-def test_window_the_wm_has_placed_itself_is_not_touched(procs, floating):
-    # append_layout, see CLAUDE/NOTES/design-decisions.md
-    # #append-layout-tiled-restore. Still counts as matched otherwise.
-    provider = _FakeProvider()
-    queue = _restore(placed_by_wm=True, floating=floating, x=0, y=0, w=1, h=1)
-
-    result = _frame(queue, provider, _window("1"))
-
-    assert provider.asked("move") == provider.asked("float") == []
-    assert result.restored_regions == ["3"]
-
-
 def test_target_is_the_workspace_s_configured_name(procs):
     # `move container to workspace number 8` would create it as "8" when
     # nobody is on it yet, and the user's own $mod+8 then opens another.
@@ -633,11 +592,11 @@ def test_only_restored_windows_are_reported(procs):
     # The preview goes where a restore did. A launch says nothing, or the
     # next one would follow it there.
     provider, queue = _FakeProvider(), _launch(pid=100, target="3")
-    _restore(app_id="firefox", target="4", queue=queue)
+    _restore(Slot("firefox", "4"), queue=queue, pid=500, name="firefox")
 
     result = _frame(queue, provider, _window("1", pid=100), _window("2", app_id="firefox", pid=500))
 
-    assert (provider.asked("tile"), provider.asked("move")) == ([("1", "3", None)], [("2", "4")])
+    assert provider.asked("tile") == [("1", "3", None), ("2", "4", None)]
     assert result.restored_regions == ["4"]
 
 
@@ -937,15 +896,6 @@ def test_window_that_is_somewhere_else_already_is_not_given_a_turn(procs):
     assert provider.calls == [("tile", "1", "3", None), ("focus_self", False, None)]
 
 
-def test_restored_window_is_not_given_a_turn(procs):
-    # It could be left floating by that, and nothing tiles it again.
-    provider, queue = _FakeProvider(), _restore(target="3")
-
-    _frame(queue, provider, _window("1", pid=100))
-
-    assert provider.calls == [("move", "1", "3"), ("focus_self", False, None)]
-
-
 @pytest.mark.parametrize("target", ["1", "3"])
 def test_nobody_is_next_while_the_user_is_somewhere_else(procs, target):
     # The turn would be taken from the window they are working in.
@@ -982,17 +932,6 @@ def test_slow_launch_is_waited_for(procs):
     result = _frame(queue, provider, now=LAUNCH_TIMEOUT_SECONDS + 1)
     assert queue.entries == []
     assert result.failure_messages == ["OnlyOffice never opened a window (timed out)"]
-
-
-def test_restore_entry_is_waited_for(procs):
-    provider, queue = _FakeProvider(), _restore("obsidian")
-
-    _frame(queue, provider, now=MOVE_TIMEOUT_SECONDS - 1)
-    assert len(queue.entries) == 1
-
-    result = _frame(queue, provider, now=MOVE_TIMEOUT_SECONDS + 1)
-    assert queue.entries == []
-    assert result.failure_messages == ["obsidian never opened a window (timed out)"]
 
 
 def test_launch_that_has_exited_is_waited_for_a_little_longer(procs):
@@ -1172,7 +1111,8 @@ def test_missing_pid_is_looked_up_once_and_only_where_it_matters(procs):
 
 
 def test_missing_pid_of_a_window_already_given_out_is_of_no_interest(procs):
-    provider, queue = _FakeProvider(), _restore("kitty")
+    procs.exit_codes[100] = 0
+    provider, queue = _FakeProvider(), _launch(pid=100)
 
     for now in (1.0, 1.1, 1.2):
         _frame(queue, provider, _window("1"), now=now)
@@ -1269,192 +1209,107 @@ def test_exit_code_is_not_lost_when_another_command_runs_meanwhile():
     assert result.failure_messages == ["kitty exited (code 3)"]
 
 
-# ---------- queue_restore_entry / queue_launcher_spawn ----------
+# ---------- windows of a saved layout ----------
 
-def test_queue_restore_entry_carries_what_the_session_saved():
-    queue = PendingMovesQueue()
+def test_window_of_a_saved_layout_is_reported_with_its_slot(procs):
+    slot = Slot("kitty", "3")
+    provider, queue = _FakeProvider(), _restore(slot)
 
-    queue_restore_entry(
-        queue, {"target_region": "3", "app_id": "kitty", "tag": "step 2"}, known_ids={"1"}, process=None, now=10.0,
-        log_path=Path("/tmp/restore_kitty_1.log"),
-    )
+    result = _frame(queue, provider, _window("1", pid=100))
 
+    assert provider.asked("tile") == [("1", "3", None)]
+    assert (result.slot_windows, result.slot_extras) == ([(slot, "1")], [])
+
+
+@pytest.mark.parametrize("floats_already", [False, True])
+def test_floating_window_of_a_saved_layout_goes_back_to_its_place(procs, floats_already):
+    provider, queue = _FakeProvider(), _restore(Slot("kitty", "3", rect=(0.1, 0.2, 0.3, 0.4)))
+
+    _frame(queue, provider, _window("1", pid=100, floating=floats_already))
+
+    assert provider.asked("float") == [("1", "3", (0.1, 0.2, 0.3, 0.4))]
+
+
+def test_further_windows_of_a_saved_layout_are_reported_but_not_dialogs(procs):
+    slot = Slot("kitty", "3")
+    provider, queue = _FakeProvider(), _restore(slot)
+    first = _window("1", pid=100)
+    _frame(queue, provider, first)
+
+    result = _frame(queue, provider, first, _window("2", pid=100), _window("3", pid=100, floating=True), now=2.0)
+
+    assert (result.slot_windows, result.slot_extras) == ([], [(slot, "2")])
+
+
+def test_window_of_a_saved_layout_that_never_comes_is_no_toast_of_its_own(procs):
+    # The layout has one closing message for all of them.
+    slot = Slot("kitty", "3")
+    procs.exit_codes[100] = 3
+    provider, queue = _FakeProvider(), _restore(slot)
+
+    result = _frame(queue, provider)
+
+    assert result.failure_messages == []
+    assert result.slot_failures == [(slot, "kitty exited (code 3)")]
+
+
+def test_app_of_a_saved_layout_that_was_open_already(procs):
+    slot = Slot("kitty", "3")
+    procs.exit_codes[100] = 0
+    provider, queue = _FakeProvider(), _restore(slot, known={"old"})
+
+    _frame(queue, provider, _window("old", pid=50), now=1.0)
+    result = _frame(queue, provider, _window("old", pid=50), now=1.0 + ALREADY_OPEN_SECONDS + 1)
+
+    assert result.already_open == []
+    assert result.slot_failures == [(slot, None)]
+
+
+# ---------- launch_slot ----------
+
+def _launch_slot(slot, provider=None, app=("Kitty", "kitty --single", "kitty"), directory=None, queue=None):
+    return launch_slot(queue or PendingMovesQueue(), provider or _FakeProvider(), slot, app, {"kitty", "Kitty-ID"}, directory, {"old"}, 10.0)
+
+
+@pytest.fixture
+def spawned(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(pending_moves, "SPAWN_LOG_DIR", tmp_path)
+    monkeypatch.setattr(pending_moves, "spawn_detached", lambda argv, **kwargs: calls.append((argv, kwargs)) or _Launched(os.getpid()))
+    return calls
+
+
+def test_launch_slot_starts_the_app_and_waits_for_its_window(spawned):
+    provider, queue, slot = _FakeProvider(), PendingMovesQueue(), Slot("kitty", "3")
+
+    assert _launch_slot(slot, provider, queue=queue) is None
+
+    argv, options = spawned[0]
+    assert argv == ["kitty", "--single"]
+    assert options["log_path"].name.startswith("winrestore_kitty_")
+    assert options["env"] == {"TUICC_LAUNCH": options["log_path"].name}
     entry = queue.entries[0]
-    assert entry["target_region"] == "3"
-    assert entry["known_ids"] == {"1"}
-    assert entry["app_id"] == "kitty"
-    assert entry["started_at"] == 10.0
-    assert entry["log_path"] == Path("/tmp/restore_kitty_1.log")
-    assert entry["tag"] == "step 2"
-    assert entry["floating"] is False
-    assert "rect" not in entry
+    assert (entry["slot"], entry["target_region"], entry["mode"], entry["known_ids"]) == (slot, "3", "tiled", {"old"})
+    assert entry["window_names"] == slot.names == {"kitty", "kitty-id"}
+    assert provider.asked("no_focus") == [(os.getpid(),)]
 
 
-def test_only_restore_entries_carry_placed_by_wm():
-    # What winrestore._batch_in_flight() tells them from launches by.
-    queue = _launch(pid=os.getpid())
-    _restore(queue=queue)
+def test_launch_slot_passes_what_to_open_like_a_file_manager(spawned):
+    _launch_slot(Slot("kitty", "3", open="~/my notes"))
 
-    assert ["placed_by_wm" in entry for entry in queue.entries] == [False, True]
+    assert spawned[0][0] == ["kitty", "--single", os.path.expanduser("~/my notes")]
 
 
-# ---------- tags ----------
+@pytest.mark.parametrize("saved, wanted_by_app, used", [("/saved", "/app", "/saved"), (None, "/app", "/app"), (None, None, None)])
+def test_launch_slot_starts_in_the_saved_folder(spawned, saved, wanted_by_app, used):
+    _launch_slot(Slot("kitty", "3", directory=saved), directory=wanted_by_app)
 
-def test_window_of_a_tagged_entry_is_recorded_under_the_tag(procs):
-    provider, queue = _FakeProvider(), _restore(tag="step 2")
-
-    _frame(queue, provider, _window("1"))
-
-    assert queue.resolved_tags == {"step 2": "1"}
+    assert spawned[0][1]["cwd"] == used
 
 
-def test_nothing_is_recorded_for_entries_without_a_tag(procs):
-    provider, queue = _FakeProvider(), _restore("kitty")
-    _launch(pid=100, app_id="firefox", queue=queue)
-
-    _frame(queue, provider, _window("1"), _window("2", "firefox", pid=100))
-
-    assert queue.resolved_tags == {}
-
-
-# ---------- promote_restore_queue ----------
-
-def test_promote_restore_queue_empty_queue_is_noop_and_does_not_touch_timestamp(monkeypatch):
-    calls = []
-    monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: calls.append(1) or _Launched(1))
-    provider = _FakeProvider()
-    queue = PendingMovesQueue(last_restore_launch=5.0)
-
-    promote_restore_queue(queue, provider, restore_queue=[], known_ids=set(), now=100.0)
-
-    assert queue.entries == []
-    assert queue.last_restore_launch == 5.0
-    assert calls == []
-    assert provider.asked("no_focus") == []
-
-
-def test_promote_restore_queue_stagger_gating_blocks_too_soon(monkeypatch):
-    calls = []
-    monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: calls.append(1) or _Launched(1))
-    provider = _FakeProvider()
-    queue = PendingMovesQueue(last_restore_launch=10.0)
-    restore_queue = [{"target_region": "1", "app_id": "kitty", "floating": False}]
-
-    promote_restore_queue(queue, provider, restore_queue, known_ids=set(), now=10.0 + RESTORE_STAGGER_SECONDS / 2)
-
-    assert queue.entries == []
-    assert restore_queue == [{"target_region": "1", "app_id": "kitty", "floating": False}]
-    assert calls == []
-    assert provider.asked("no_focus") == []
-
-
-_KITTY_FIREFOX_DESKTOP_APPS = [("kitty", "kitty", "kitty"), ("Firefox", "firefox", "firefox")]
-
-
-def test_promote_restore_queue_pops_one_and_spawns_it(monkeypatch):
-    monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: _Launched(4242))
-    provider = _FakeProvider()
-    queue = PendingMovesQueue(last_restore_launch=0.0)
-    restore_queue = [
-        {"target_region": "1", "app_id": "kitty", "floating": False},
-        {"target_region": "2", "app_id": "firefox", "floating": False},
-    ]
-
-    promote_restore_queue(queue, provider, restore_queue, known_ids={"x"}, now=10.0, desktop_apps=_KITTY_FIREFOX_DESKTOP_APPS)
-
-    assert len(restore_queue) == 1
-    assert len(queue.entries) == 1
-    # pid is deliberately None here, even though the process really has
-    # one — see queue_restore_entry()'s own docstring for
-    # why: winrestore entries match by app_id-tier only, never pid.
-    assert queue.entries[0]["pid"] is None
-    assert queue.entries[0]["target_region"] == "1"
-
-
-def test_promote_restore_queue_passes_a_log_path_under_spawn_log_dir(monkeypatch, tmp_path):
-    # See spawn_detached's docstring — a spawn that crashes fast looks
-    # identical to "never started" from the outside without this
-    # captured somewhere.
-    calls = []
-    monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: calls.append(k) or _Launched(4242))
-    monkeypatch.setattr(pending_moves, "SPAWN_LOG_DIR", tmp_path / "logs")
-    provider = _FakeProvider()
-    queue = PendingMovesQueue(last_restore_launch=0.0)
-    restore_queue = [{"target_region": "2", "app_id": "obsidian", "floating": False}]
-
-    promote_restore_queue(queue, provider, restore_queue, known_ids=set(), now=10.0, desktop_apps=[("Obsidian", "obsidian", "obsidian")])
-
-    log_path = calls[0]["log_path"]
-    assert log_path.parent == tmp_path / "logs"
-    assert log_path.name.startswith("winrestore_obsidian_")
-
-
-def test_promote_restore_queue_calls_no_focus_next_window_with_spawned_pid(monkeypatch):
-    # See Provider.no_focus_next_window()'s docstring — called right
-    # after the pid is known, before the restored window can steal
-    # focus/fullscreen from tuicc. Uses the REAL spawned pid (unrelated
-    # to matching, see queue_restore_entry()'s own docstring).
-    monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: _Launched(4242))
-    provider = _FakeProvider()
-    queue = PendingMovesQueue(last_restore_launch=0.0)
-    restore_queue = [{"target_region": "1", "app_id": "kitty", "floating": False}]
-
-    promote_restore_queue(queue, provider, restore_queue, known_ids=set(), now=10.0, desktop_apps=_KITTY_FIREFOX_DESKTOP_APPS)
-
-    assert provider.asked("no_focus") == [(4242,)]
-    assert queue.last_restore_launch == 10.0
-
-
-def test_promote_restore_queue_resolves_launch_argv_via_desktop_apps(monkeypatch):
-    # See winrestore.resolve_launch_argv()'s own docstring and
-    # CLAUDE/NOTES/design-decisions.md#winrestore-app-id-capture —
-    # promote_restore_queue relaunches by app_id through the app's own
-    # .desktop Exec=, not a captured cmdline (that no longer exists).
-    calls = []
-    monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: calls.append(a) or _Launched(4242))
-    monkeypatch.setattr(pending_moves, "resolve_launch_argv", lambda app_id, desktop_apps: ["resolved"])
-    provider = _FakeProvider()
-    queue = PendingMovesQueue(last_restore_launch=0.0)
-    restore_queue = [{"target_region": "1", "app_id": "spotify", "floating": False}]
-
-    promote_restore_queue(queue, provider, restore_queue, known_ids=set(), now=10.0, desktop_apps=[("Spotify", "spotify", "spotify")])
-
-    assert calls[0][0] == ["resolved"]
-
-
-def test_promote_restore_queue_returns_failure_message_when_no_desktop_entry_matches():
-    # resolve_launch_argv() returns None when nothing in desktop_apps
-    # matches — no process is ever spawned at all, distinct from
-    # spawn_detached() itself failing (next test below).
-    provider = _FakeProvider()
-    queue = PendingMovesQueue(last_restore_launch=0.0)
-    restore_queue = [{"target_region": "1", "app_id": "obsidian", "floating": False}]
-
-    message = promote_restore_queue(queue, provider, restore_queue, known_ids=set(), now=10.0, desktop_apps=[])
-
-    assert message is not None
-    assert "obsidian" in message
-    assert "no launcher entry found" in message
-    assert queue.entries == []
-    assert provider.asked("no_focus") == []
-    assert queue.last_restore_launch == 10.0
-
-
-def test_promote_restore_queue_returns_failure_message_when_spawn_fails(monkeypatch):
-    # spawn_detached() returns None when subprocess.Popen() itself
-    # raised — see its own docstring. Found live: an uncaught exception
-    # here used to crash tuicc's whole main loop, not just this one
-    # restore entry.
+def test_launch_slot_says_when_the_app_cannot_be_started(monkeypatch):
     monkeypatch.setattr(pending_moves, "spawn_detached", lambda *a, **k: None)
-    provider = _FakeProvider()
-    queue = PendingMovesQueue(last_restore_launch=0.0)
-    restore_queue = [{"target_region": "1", "app_id": "obsidian", "floating": False}]
+    provider, queue = _FakeProvider(), PendingMovesQueue()
 
-    message = promote_restore_queue(queue, provider, restore_queue, known_ids=set(), now=10.0, desktop_apps=[("Obsidian", "obsidian", "obsidian")])
-
-    assert message is not None
-    assert "obsidian" in message
-    assert "could not be started" in message
-    assert queue.entries == []  # nothing to track — no pid, no window will ever match
-    assert provider.asked("no_focus") == []
-    assert queue.last_restore_launch == 10.0  # still staggers a later entry correctly
+    assert _launch_slot(Slot("kitty", "3"), provider, queue=queue).startswith("Kitty could not be started — see winrestore_kitty_")
+    assert queue.entries == [] and provider.calls == []

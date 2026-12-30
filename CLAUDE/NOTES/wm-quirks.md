@@ -24,6 +24,8 @@ A container with `fullscreen_mode=1` suppresses tiling-layout computation entire
 
 `Provider.focus_self(next_window=…)` takes care of this along the way: for the instant in which a window that has landed on tuicc's own workspace gets the focus (`CLAUDE/NOTES/design-decisions.md#launched-window-is-next`), tuicc isn't fullscreen, and that forces a layout pass, instead of leaving the window's rect broken until an unrelated dismiss/resummon fixes it as a side effect. It relies on the floating geometry pin above (`install.sh`'s `move position 0 0, resize set 100 ppt 100 ppt`) so the brief non-fullscreen instant it causes has no size to visibly blink through.
 
+`resize set` is lost for the same reason: sway answers `"success": true` and nothing changes. `window_placement.size_tiled()` therefore looks for a fullscreen window on the workspace first and leaves the sizes for later. i3 also doesn't measure a workspace before it has been shown.
+
 ## i3 moves nothing under a focused fullscreen window {#i3-no-moves-under-fullscreen}
 
 While a fullscreen window has the focus, i3 refuses to move any tiled window on that workspace out of its container (`move right`, `move container to mark`) and to move any window onto that workspace. It answers `"success": true` all the same; only i3's own log says "Cannot move out of a fullscreen container". `split`, `layout`, `floating enable`, `resize set` and `move absolute position` do work, and so does everything on other workspaces. sway has no such restriction.

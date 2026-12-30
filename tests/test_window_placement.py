@@ -3,11 +3,13 @@ tree. What a WM then makes of them can only be tried out on a real one,
 see dev-tools/launcher-live-test/.
 """
 
+import re
+
 import pytest
 from i3ipc import Con
 
 from tuicc import window_placement
-from tuicc.window_placement import place_floating, place_tiled
+from tuicc.window_placement import arrange_tiled, place_floating, place_tiled, size_tiled
 
 NEW = 99  # the window being placed
 
@@ -194,6 +196,87 @@ def test_window_that_never_gets_out_is_not_moved_for_ever():
     place_tiled(conn, str(NEW), "3:III")
 
     assert len(conn.steps) == window_placement.LEAVE_GROUPS_MAX_STEPS
+
+
+# ---------- arrange_tiled / size_tiled ----------
+
+def _leaf(id_, share=None):
+    return {"type": "window", "window_id": str(id_), **({"share": share} if share else {})}
+
+
+def _branch(layout, *children, share=None):
+    return {"type": "split", "layout": layout, "children": list(children), **({"share": share} if share else {})}
+
+
+def _shared(node, percent, width=100):
+    return {**node, "percent": percent, "rect": {"x": 0, "y": 0, "width": width, "height": 100}}
+
+
+def test_arranging_goes_from_the_outside_in():
+    tree = _branch("splith", _leaf(11), _branch("tabbed", _leaf(12), _leaf(13)))
+    conn = _FakeConn(_tree(_split(9, "splith", _win(11), _win(12), _win(13)), _win(14)))
+
+    arrange_tiled(conn, "3", tree)
+
+    commands = [c for c in conn.commands if "mark --add" not in c and "unmark" not in c]
+    assert [re.sub(r"_tuicc\S+", "MARK", c) for c in commands] == [
+        "[con_id=11] floating disable, move container to workspace number 3",
+        "[con_id=11] split vertical",
+        "[con_id=11] layout splith",
+        "[con_id=12] floating disable, move window to mark MARK",  # stands in for both tabs
+        "[con_id=12] split vertical",
+        "[con_id=12] layout tabbed",
+        "[con_id=13] floating disable, move window to mark MARK",
+    ]
+    assert not any("focus" in c for c in conn.commands)
+
+
+def test_window_grows_at_the_cost_of_the_next_one():
+    before = _tree(_shared(_split(9, "splith", _shared(_win(11), 0.5), _shared(_win(12), 0.5)), 1.0))
+    after = _tree(_shared(_split(9, "splith", _shared(_win(11), 0.7), _shared(_win(12), 0.3)), 1.0))
+    conn = _FakeConn(before, after)
+
+    assert size_tiled(conn, _branch("splith", _leaf(11, 0.7), _leaf(12, 0.3))) is True
+    assert conn.commands == ["[con_id=11] resize grow right 20 px or 20 ppt"]
+
+
+def test_a_neighbour_is_not_squeezed_to_nothing():
+    row = _split(9, "splitv", _shared(_win(11), 0.25), _shared(_win(12), 0.25), _shared(_win(13), 0.5))
+    conn = _FakeConn(_tree(_shared(row, 1.0)), refuses=("resize",))
+
+    size_tiled(conn, _branch("splitv", _leaf(11, 0.6), _leaf(12, 0.2), _leaf(13, 0.2)))
+
+    assert conn.commands == ["[con_id=11] resize grow down 15 px or 15 ppt", "[con_id=12] resize grow down 30 px or 30 ppt"]
+
+
+def test_sizes_wait_for_a_workspace_the_wm_has_not_measured():
+    row = _shared(_split(9, "splith", _win(11), _win(12)), 1.0, width=0)
+    conn = _FakeConn(_tree(row))
+
+    assert size_tiled(conn, _branch("splith", _leaf(11, 0.7), _leaf(12, 0.3))) is False
+    assert conn.commands == []
+
+
+def test_sizes_wait_for_a_fullscreen_window_to_go():
+    row = _shared(_split(9, "splith", _shared(_win(11), 0.5), _shared(_win(12), 0.5)), 1.0)
+    conn = _FakeConn(_tree(row, {**_win(13), "fullscreen_mode": 1}))
+
+    assert size_tiled(conn, _branch("splith", _leaf(11, 0.7), _leaf(12, 0.3))) is False
+    assert conn.commands == []
+
+
+@pytest.mark.parametrize("tree", [
+    _branch("splith", _leaf(11), _leaf(12)),  # saved without sizes
+    _branch("tabbed", _leaf(11, 0.7), _leaf(12, 0.3)),
+    _branch("splith", _leaf(11, 0.7), _leaf(77, 0.3)),  # closed meanwhile
+    _branch("splith", _leaf(11, 0.2), _leaf(12, 0.4), _leaf(13, 0.4)),  # one has gone elsewhere
+])
+def test_nothing_to_size(tree):
+    row = _shared(_split(9, tree["layout"], _shared(_win(11), 0.5), _shared(_win(12), 0.5)), 1.0)
+    conn = _FakeConn(_tree(row, _win(13)))
+
+    assert size_tiled(conn, tree) is True
+    assert conn.commands == []
 
 
 # ---------- place_floating ----------

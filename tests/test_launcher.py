@@ -781,3 +781,24 @@ def test_row_label_fixed_modes():
 def test_row_label_existing_group_reuses_placement_mode_display():
     assert _row_label("S1") == "into S1"
     assert _row_label("T2") == "into T2"
+
+
+@pytest.mark.parametrize("window, app", [
+    ("codium", "code"), ("vscodium", "code"),
+    ("htop", None),  # runs in a terminal, whose window it is
+    ("com.Codium", "code"),  # the same app under an older name
+    ("gimp", None),
+])
+def test_app_of_a_window(two_apps, window, app):
+    assert launcher.app_of_window(window) == two_apps.get(app)
+
+
+def test_window_that_could_be_of_two_apps_is_of_neither(tmp_path, monkeypatch):
+    for name in ("org.one.Files", "org.two.Files"):
+        _entry(tmp_path, f"Exec={name}", filename=f"{name}.desktop")
+    monkeypatch.setattr(launcher, "DESKTOP_DIRS", [str(tmp_path)])
+    monkeypatch.setattr(launcher, "_apps_cache", None)
+    monkeypatch.setattr(launcher, "_apps_stamp", None)
+
+    assert launcher.app_of_window("files") is None
+    assert launcher.app_of_window("org.two.files")[1] == "org.two.Files"

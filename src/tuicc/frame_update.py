@@ -137,7 +137,16 @@ def reset_ui_state(loop_state, resize, spawn_picker, help_state, launcher, wifi_
     loop_state.active_module = "sidebar"
 
 
-def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, launcher, moves, tiled_restore) -> FrameResult:
+def _launch_slot(slot, moves, provider, known_ids, now) -> str | None:
+    app = launcher_mode.app_of_window(slot.app_id)
+    if app is None:
+        return f"{slot.app_id} could not be started: no launcher entry found"
+    return pending_moves.launch_slot(
+        moves, provider, slot, app, launcher_mode.window_names(app), launcher_mode.app_details(app).directory, known_ids, now,
+    )
+
+
+def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, launcher, moves) -> FrameResult:
     cfg = app.cfg
     control_colors = app.control_colors
     provider = app.provider
@@ -154,7 +163,7 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     # While a launch or a restore is under way, though, one frame is
     # compared with the next (pending_moves.py), so each gets its own.
     now = time.monotonic()
-    if moves.entries or action_ctx.restore_queue or loop_state.expect_focus_reclaim or app.tree_refresh.due(now):
+    if moves.entries or action_ctx.restore.loading or loop_state.expect_focus_reclaim or app.tree_refresh.due(now):
         app.tree_refresh.refresh(provider, now)
     state, self_focused = app.tree_refresh.state, app.tree_refresh.self_focused
 
@@ -266,7 +275,7 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     animating = self_focused is not False
     stdscr.timeout(
         50 if (pending_moves.needs_fast_polling(moves, time.monotonic())
-               or action_ctx.restore_queue or status_worker.has_pending()
+               or action_ctx.restore.loading or status_worker.has_pending()
                or loop_state.resize_message is not None or agent_has_pending
                or scan_blink_guaranteed or now < loop_state.catching_up_until)
         else int(media_mode.CAVA_REDRAW_SECONDS * 1000) if animating and cava_reader.is_running()
@@ -342,41 +351,15 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
         reset_ui_state(loop_state, resize, spawn_picker, help_state, launcher, wifi_agent, bluez_agent)
     loop_state.self_was_focused = bool(self_focused)
 
-    if action_ctx.pending_layout_regions:
-        # Real IPC side effects follow (append_layout, a real WM
-        # workspace switch per region needing tree reconstruction) —
-        # see ActionContext.pending_layout_regions' own docstring for
-        # why this can't run any earlier than the frame right after a
-        # "load" (or a load confirm's "yes") actually queued something
-        # here. Absorbed into tiled_restore's own queue, not spawned
-        # directly — advance_tiled_restore() below drives it one region
-        # at a time, never all at once (see its own docstring —
-        # CLAUDE/NOTES/design-decisions.md#append-layout-tiled-restore's
-        # "Phase 3 correction" for why: a real, live-confirmed bug when
-        # multiple regions' placeholders were ever open at once).
-        tiled_restore.queued_regions.extend(action_ctx.pending_layout_regions)
-        action_ctx.pending_layout_regions.clear()
-
-    winrestore.advance_tiled_restore(
-        tiled_restore, moves, provider, action_ctx.restore_queue, time.monotonic(),
-        workspace_names=wm_config.workspace_names if wm_config is not None else None,
-    )
-
-    if action_ctx.restore_queue:
-        known_ids = {w.id for w in state.all_windows()}
-        spawn_failure = pending_moves.promote_restore_queue(
-            moves, provider, action_ctx.restore_queue, known_ids, time.monotonic(),
-            desktop_apps=launcher_mode.get_apps(),
-        )
-        if spawn_failure is not None:
-            show_toast(loop_state, spawn_failure, 5.0, urgent=True)
-
+    restore = action_ctx.restore
+    names = wm_config.workspace_names if wm_config is not None else None
     if moves.entries:
         result = pending_moves.process(
-            moves, provider, state, time.monotonic(), has_focus, had_focus,
+            moves, provider, state, now, has_focus, had_focus,
             fullscreen_only=cfg.fullscreen_only, wm_config=wm_config,
         )
         loop_state.expect_focus_reclaim = result.reclaimed_focus
+        winrestore.note_result(restore, result, provider, state, now, names)
         if result.restored_regions and (loop_state.focus_id is None or loop_state.focus_id == loop_state.last_focused_region_id):
             # focus_id (preview.py's own target) never otherwise gets to
             # follow where a restore landed. Only auto-follow when
@@ -401,6 +384,16 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
             # toasts (loop_state.py's own doc comment) since a failure
             # is more important to actually notice.
             show_toast(loop_state, result.failure_messages[-1], 5.0, urgent=True)
+
+    if restore.regions:
+        known_ids = {w.id for w in state.all_windows()}
+        said = winrestore.advance(
+            restore, provider, state, now, lambda slot: _launch_slot(slot, moves, provider, known_ids, now), names,
+            watching=any("slot" in entry for entry in moves.entries), in_front=bool(self_focused),
+        )
+        if said is not None:
+            message, problem = said
+            show_toast(loop_state, message, 5.0, urgent=problem)
 
     # A two-level module's expanded state may only be left via Escape
     # or picking an action, never silently by navigating elsewhere —
@@ -459,8 +452,8 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     if raw_winrestore_preview is not None:
         workspace_names = wm_config.workspace_names if wm_config is not None else None
         winrestore_preview = {
-            resolve_workspace_target(target, workspace_names): apps
-            for target, apps in raw_winrestore_preview.items()
+            resolve_workspace_target(target, workspace_names): windows
+            for target, windows in raw_winrestore_preview.items()
         }
 
     # The launcher's own placement-mode row needs the FULL live options

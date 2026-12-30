@@ -197,41 +197,31 @@ class Provider(ABC):
         self.move_window_to_region(window_id, region_id)
         return None
 
-    def get_tiled_tree(self, region_id: str) -> dict | None:
-        """Best-effort tiled/stacked/tabbed layout tree for region_id's
-        own workspace, walked straight off the WM's raw IPC tree (never
-        WMState — Region.windows is a flat list, see model.py's own
-        docstring, so there's no split/stacked/tabbed structure to read
-        off it) — see tiled_tree.py's capture_tiled_tree() for the
-        actual walk. winrestore.py's own "save" branch calls this per
-        region; a None here (or an empty tiled area) falls back to its
-        existing flat per-window capture for that one region, same
-        graceful per-region degradation as every other optional method
-        here degrades per-provider. Optional, default None: a WM whose
-        IPC has no tree/split concept at all (or one not yet wired up)
-        just never gets a tree captured for any region.
+    def arrange_tiled(self, region_id: str, tree: dict) -> bool:
+        """Arranges open windows on region_id as in tree, what
+        get_tiled_tree() returned when they were like that, now with the
+        window_ids of today. Doesn't change the focus. Returns False if
+        the sizes couldn't be set yet; size_tiled() does that once the
+        region is on a screen. Optional, the default just moves the
+        windows there.
         """
-        return None
+        if tree["type"] == "window":
+            self.move_window_to_region(tree["window_id"], region_id)
+        else:
+            for child in tree["children"]:
+                self.arrange_tiled(region_id, child)
+        return True
 
-    def set_container_layout(self, window_id: str, layout: str) -> str | None:
-        """Groups window_id together with its current container siblings
-        under a new (or already-existing, extended) parent container of
-        the given layout ("splith"/"splitv"/"stacked"/"tabbed" — the one
-        "stacked"->"stacking" set-vs-read spelling asymmetry is handled
-        inside tiled_tree.set_container_layout(), not by callers), and
-        returns that container's own con id — a stable handle for
-        moving the whole group as one unit or folding a further sibling
-        into it later. Replaces the retired append_layout mechanism
-        (see CLAUDE/NOTES/design-decisions.md
-        #append-layout-doesnt-exist-on-sway for why, and
-        winrestore.py's TreeBuildState/advance_tree_build() for how
-        this is actually driven, one grouping call at a time, as real
-        windows finish spawning). Returns None on any failure — the
-        caller's own abort path (advance_tree_build()'s docstring)
-        handles that by falling back to flat placement for whatever
-        didn't make it. Optional, default None: a WM without a `layout`
-        concept (Hyprland/niri/scroll, or just not implemented yet)
-        always degrades to flat target_region placement, unchanged.
+    def size_tiled(self, tree: dict) -> bool:
+        """The sizes only, for a tree arrange_tiled() returned False for.
+        Returns False if it is still too early."""
+        return True
+
+    def get_tiled_tree(self, region_id: str) -> dict | None:
+        """How the tiled windows on region_id are nested, see tiled_tree.py
+        for the shape. Optional, default None: a WM without such a tree,
+        or nothing tiled there. winrestore.py then saves which windows
+        there are, but not how they're arranged.
         """
         return None
 
@@ -252,9 +242,7 @@ class Provider(ABC):
     def move_window_to_group(self, window_id: str, container_id: str) -> bool:
         """Moves window_id to join container_id SPECIFICALLY — see
         tiled_tree.move_window_to_group()'s own docstring for the
-        mark-based mechanism and why set_container_layout() alone can't
-        do this (it only ever groups with whatever's already on a
-        workspace, no way to pick between two coexisting groups).
+        mark-based mechanism.
         Returns whether it actually worked; the caller (main.py's
         launcher confirm handling) falls back to plain `tiled`
         placement when this isn't supported or fails, same as every

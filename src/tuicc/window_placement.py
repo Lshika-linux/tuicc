@@ -1,12 +1,13 @@
 """Puts a freshly launched window where the launcher's placement picker
 said: a tile of its own, a new stack/tabs of its own, or floating at a
-given spot, and in line for the focus behind tuicc. Shared by
+given spot, and in line for the focus behind tuicc. And arranges the
+windows of a saved layout the way they were. Shared by
 providers/sway.py and providers/i3.py, which speak the same commands and
 hand out the same tree. (Joining an existing group is
 tiled_tree.move_window_to_group().)
 """
 
-from tuicc.tiled_tree import set_container_layout
+from tuicc.tiled_tree import move_window_to_group, set_container_layout, share_of
 from tuicc.wm_config_parser import bare_workspace_id
 
 
@@ -33,6 +34,121 @@ def place_tiled(conn, window_id: str, region_id: str, new_group: str | None = No
     if len(con.parent.nodes) > 1:
         conn.command(f"[con_id={window_id}] split vertical")
     return set_container_layout(conn, window_id, new_group)
+
+
+def arrange_tiled(conn, region_id: str, tree: dict) -> bool:
+    """Arranges open windows on workspace region_id as in tree, a
+    tiled_tree.py tree whose leaves have a window_id. Other windows there
+    stay as they are, next to all of it. The focus stays where it is.
+    Returns whether the sizes are right too, see size_tiled().
+
+    From the outside in: the first window of every branch stands in for
+    the whole branch, and once all of them are side by side, each one is
+    split up further. A container can't be empty, so there is no other
+    way to have one before its windows. See CLAUDE/NOTES/
+    design-decisions.md#session-restore-replay.
+    """
+    first = _first_window(tree)
+    if tree["type"] == "window":
+        place_tiled(conn, first, region_id)
+        return True
+    if place_tiled(conn, first, region_id, tree["layout"]) is None:
+        return False
+    _fill_container(conn, tree)
+    return size_tiled(conn, tree)
+
+
+def _first_window(tree: dict) -> str:
+    while tree["type"] == "split":
+        tree = tree["children"][0]
+    return tree["window_id"]
+
+
+def _fill_container(conn, tree: dict) -> None:
+    """tree's first window is in a container of its own already: puts the
+    other branches in after it, then makes each branch its container."""
+    children = tree["children"]
+    for before, child in zip(children, children[1:]):
+        move_window_to_group(conn, _first_window(child), _first_window(before))
+    for child in children:
+        if child["type"] == "split":
+            window_id = _first_window(child)
+            conn.command(f"[con_id={window_id}] split vertical")
+            set_container_layout(conn, window_id, child["layout"])
+            _fill_container(conn, child)
+
+
+# What a neighbour keeps, in percent, when a window grows at its cost.
+SMALLEST_SHARE = 10
+
+
+def size_tiled(conn, tree: dict) -> bool:
+    """Gives the windows arranged by arrange_tiled() the shares saved in
+    tree. Returns False if that has to wait: neither WM measures what is
+    under a fullscreen window, tuicc's own included, and sway even says
+    that resizing there worked. i3 doesn't measure a workspace before it
+    is shown either.
+    """
+    if tree["type"] == "window":
+        return True
+    container = _container_of(conn, tree)
+    if container is None:
+        return True  # its windows have gone somewhere else meanwhile
+    if container.rect.width == 0 or any(con.fullscreen_mode for con in container.workspace().descendants()):
+        return False
+    _size_container(conn, tree)
+    return all([size_tiled(conn, child) for child in tree["children"]])
+
+
+def _container_of(conn, tree: dict):
+    """The container that has exactly tree's children, None if there is
+    no such one any more."""
+    root = conn.get_tree()
+    con = root.find_by_id(int(_first_window(tree)))
+    last = root.find_by_id(int(_last_window(tree)))
+    if con is None or last is None:
+        return None
+    above_last = {node.id for node in _ancestors(last)}
+    con = next((node for node in _ancestors(con) if node.id in above_last), None)
+    return con if con is not None and len(con.nodes) == len(tree["children"]) else None
+
+
+def _last_window(tree: dict) -> str:
+    while tree["type"] == "split":
+        tree = tree["children"][-1]
+    return tree["window_id"]
+
+
+def _ancestors(con):
+    while con.parent is not None:
+        con = con.parent
+        yield con
+
+
+def _size_container(conn, tree: dict) -> None:
+    """A window grows and shrinks at the cost of the next one only, and
+    not beyond what that one has. So it goes along the row until nothing
+    changes, at most once for every window in it."""
+    wanted = [child.get("share") for child in tree["children"]]
+    if tree["layout"] not in ("splith", "splitv") or not all(wanted):
+        return
+    side = "right" if tree["layout"] == "splith" else "down"
+    for _ in wanted:
+        moved = False
+        for index in range(len(wanted) - 1):
+            con = _container_of(conn, tree)
+            if con is None:
+                return
+            now = [(share_of(node) or 0) * 100 for node in con.nodes]
+            step = round(sum(wanted[:index + 1]) / sum(wanted) * 100 - sum(now[:index + 1]))
+            step = max(min(step, round(now[index + 1]) - SMALLEST_SHARE), SMALLEST_SHARE - round(now[index]))
+            if step == 0:
+                continue
+            way = "grow" if step > 0 else "shrink"
+            reply = conn.command(f"[con_id={con.nodes[index].id}] resize {way} {side} {abs(step)} px or {abs(step)} ppt")
+            moved = moved or bool(reply and reply[0].success)
+        if not moved:
+            return
 
 
 # Upper bound on _leave_groups()'s steps: a window crosses at most every

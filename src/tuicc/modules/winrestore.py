@@ -40,24 +40,11 @@ import shlex
 from tuicc.navigation import NavItem
 from tuicc.render_utils import action_positions, draw_box_outline, draw_centered_lines, wc_truncate
 from tuicc.keybinds import key_label
-from tuicc.winrestore import capture_session, save_session, load_session, saved_apps, WINRESTORE_DIR
+from tuicc.winrestore import WINRESTORE_DIR, as_windows, capture_session, keep_open, load_session, save_session, saved_apps
 
 SLOT_COUNT = 3
 ACTIONS = ["load", "save", "del", "name"]
 NAME_COL_WIDTH = 9  # fixed so every row's actions line up, regardless of that row's own name length
-
-# TEMPORARILY DISABLED — see CLAUDE/NOTES/design-decisions.md
-# #launcher-placement-mode. The tree-reconstruction restore mechanism
-# (TiledRestoreState/advance_tree_build(), winrestore.py) doesn't
-# actually work on a real, repeated-app_id-across-groups layout — Rafi's
-# own call was to switch "load" off outright rather than ship it
-# broken, and rebuild restore later as a replay of the launcher's own
-# (separately built, reliable) placement-mode primitives instead —
-# nothing about that future work needs this flipped back on first.
-# "save" is untouched (still just writes a plain TOML file, no IPC side
-# effects, stays forward-compatible with whatever eventually replaces
-# this). One-line revert once restore is rebuilt for real.
-RESTORE_DISABLED = True
 
 def required_fh(cfg) -> int:
     """One row per slot (always SLOT_COUNT — not user-configurable
@@ -106,8 +93,8 @@ def collapse() -> int | None:
 
 
 def expanded_preview() -> dict | None:
-    """{target_region: [app_id, ...]} for the currently-expanded slot's
-    saved layout — None if nothing's expanded, or that slot has
+    """{target_region: [Window, ...]} for the currently-expanded slot's
+    saved layout, see as_windows() — None if nothing's expanded, or that slot has
     nothing saved yet. main.py reads this once per frame and threads it
     into RenderContext.winrestore_preview for sidebar.py to render —
     see that field's own docstring for why it goes through main.py
@@ -119,7 +106,7 @@ def expanded_preview() -> dict | None:
         entries = load_session(_session_path(_expanded_slot))
     except (OSError, ValueError):
         return None  # nothing saved, or handle_row() has said what is wrong
-    return {entry["target_region"]: apps for entry in entries if (apps := saved_apps(entry))}
+    return {entry["target_region"]: windows for entry in entries if (windows := as_windows(entry))}
 
 
 def is_naming() -> bool:
@@ -318,7 +305,18 @@ def handle_action(ctx, item, cfg):
         state = ctx.provider.get_state()
         entries = capture_session(state, ctx.provider)
         try:
+            keep_open(entries, load_session(path))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            # There may be something of the user's in it.
+            ctx.toast_message = f"Layout not saved, can't read {path.name}: {getattr(e, 'strerror', None) or e}"
+            ctx.toast_urgent = True
+            return False, None
+        try:
             save_session(entries, path)
+            count = sum(len(saved_apps(entry)) for entry in entries)
+            ctx.toast_message = f"Saved {count} window{'s' if count != 1 else ''}"
         except OSError as e:
             ctx.toast_message = f"Layout not saved: {e.strerror}"
             ctx.toast_urgent = True
@@ -333,42 +331,35 @@ def handle_action(ctx, item, cfg):
         return False, None
 
     if action == "load":
-        if RESTORE_DISABLED:
-            ctx.toast_message = "Session restore is temporarily disabled — see README"
-            ctx.toast_urgent = True
-            _expanded_slot = None
-            ctx.reselect_item_id = f"winrestore:{slot}:row"
+        if ctx.restore.loading:
+            ctx.toast_message = "Another layout is still loading"
             return False, None
         entries = _load_or_say_why_not(ctx, path)
-        if entries is None:
+        if not entries:
+            if ctx.toast_message is None:
+                ctx.toast_message = "Nothing is saved here"
             return False, None
 
         # Warn instead of silently piling new windows onto whatever's
         # already on a target region — but only when there's actually
         # something to overwrite, so the common case (loading onto an
         # empty desktop) doesn't need an extra confirm every time.
-        occupied = {r.id for r in ctx.provider.get_state().regions if r.windows}
+        occupied = {r.id: len(r.windows) for r in ctx.provider.get_state().regions if r.windows}
         targets = {e["target_region"] for e in entries}
-        overlap = targets & occupied
+        overlap = targets & occupied.keys()
         if overlap:
+            count = sum(occupied[region] for region in overlap)
             return False, {
                 "restore_entries": entries,
                 # Confirming clears these regions first — "load" means
                 # "this is the desktop now", not "add these on top".
                 "kill_regions": list(overlap),
-                "confirm_text": "Load? (overwrites your layout)",
+                "confirm_text": f"Load? Closes {count} window{'s' if count > 1 else ''}",
                 "dismiss_after_confirm": False,
                 "module": "winrestore",
             }
 
-        # Region-shaped, not spawn-ready yet — see
-        # ActionContext.pending_layout_regions' own docstring for why
-        # this can't go straight into ctx.restore_queue: frame_update.py
-        # drains this into tiled_restore.queued_regions once per frame,
-        # running the actual tree-build (real IPC side effects — see
-        # winrestore.TreeBuildState/advance_tree_build()) at that point,
-        # always past this exact "no confirm needed" decision.
-        ctx.pending_layout_regions.extend(entries)
+        ctx.restore.begin(entries)
         # See ActionContext.reselect_region_id's docstring — bounces
         # selection back to the sidebar's own-workspace item instead of
         # leaving it sitting in the Sessions module after a load.
@@ -378,6 +369,7 @@ def handle_action(ctx, item, cfg):
 
     if action == "del":
         if not path.exists():
+            ctx.toast_message = "Nothing is saved here"
             return False, None
         return False, {
             "command": f"rm {shlex.quote(str(path))}",

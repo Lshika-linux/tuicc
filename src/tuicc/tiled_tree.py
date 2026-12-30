@@ -15,49 +15,24 @@ directly, outside the generic Provider contract" precedent
 wm_config_parser.py already set for parsing config text.
 
     Con (raw IPC tree)  -> capture_tiled_tree()  -> plain nested dict
-                                                     (saved verbatim in
-                                                      winrestore.py's
-                                                      own TOML, [region.tiled])
+                                                     (winrestore.py saves
+                                                      it, [region.tiled])
 
-Restoring this tree is NOT this module's job any more (see
-CLAUDE/NOTES/design-decisions.md#append-layout-doesnt-exist-on-sway):
-an earlier version of this module also converted the saved dict into
-`append_layout`'s own JSON shape (layout_to_append_json()/
-_regex_escape()) — deleted outright once `append_layout` turned out to
-be a permanent, sway-maintainer-refused i3-only feature that never
-worked on sway at all. Restoring the tree now happens by issuing plain
-`move`/`layout` IPC commands directly, addressed by real con id, once
-each leaf has actually spawned and matched — see winrestore.py's
-TreeBuildState/advance_tree_build() and set_container_layout() below.
-
-set_container_layout() is a plain shared free function, not a method
-on capture_tiled_tree's own "walk a Con" shape, because it never reads
-a Con tree structurally the way capture does — it just issues one IPC
-command and re-reads a single con's own parent id afterward, identical
-between sway/i3 (both speak the exact same i3ipc `layout`/`con_id`
-vocabulary here — unlike mark_self()'s app_id=/class= criteria split,
-addressing by con_id needs no per-provider translation at all).
-list_container_groups()/move_window_to_group() below are a second,
-independent restore-adjacent pair added later (see CLAUDE/NOTES/
-design-decisions.md#launcher-placement-mode) for a different feature:
-launching a single new window into an EXISTING stacked/tabbed group,
-named (S1/T1/...) the way a real sway/i3 user would recognize from
-"mod4+S made this a stack". Unlike set_container_layout() (which always
-groups with whatever's currently on a workspace — correct for "make a
-NEW stack/tab here"), this needs to target one SPECIFIC group among
-several — `layout` has no such addressing, but sway/i3's own
-`move window to mark <mark>` does (confirmed live: precisely joins the
-marked container, zero focus disturbance, unaffected by how many other
-groups exist on the same workspace).
+window_placement.arrange_tiled() turns such a tree back into containers.
+list_container_groups()/move_window_to_group() are what the launcher's
+"into S1" is made of: one SPECIFIC group among several, which `layout`
+can't address but `move window to mark <mark>` can.
 """
 
 import os
 
 from tuicc.tab_groups import tab_info_by_leaf_id, windows_in_order
 
-# {"type": "window", "app_id": str}  -- a leaf, one real window
+# {"type": "window", "app_id": str, "window_id": str}  -- a leaf, one real window
 # {"type": "split", "layout": "splith"|"splitv"|"stacked"|"tabbed",
-#  "children": [Node, ...]}          -- a container, >=1 real child
+#  "children": [Node, ...]}          -- a container, >1 real child
+# The children of a splith/splitv also have "share": how much of it is
+# theirs, all together 1.
 
 # get_tree() reports a stacked container's own layout as "stacked", but
 # the SET command (`layout ...`) only accepts "stacking" for that same
@@ -91,9 +66,7 @@ def set_container_layout(conn, window_id: str, layout: str) -> str | None:
     after — also confirmed live: once a group already exists, a
     window moved onto its workspace auto-joins that same group,
     adopting its established layout, WITHOUT needing this function
-    called again — see winrestore.py's TreeBuildState, which only
-    calls this once per NEW group (going from 1 loose member to 2),
-    never for a 3rd+ member.
+    called again.
 
     Returns None on any failure (the command itself failed, or
     window_id no longer resolves to anything in a fresh tree) — the
@@ -122,62 +95,44 @@ def _leaf_app_id(con) -> str:
 
 
 def capture_tiled_tree(con) -> dict | None:
-    """con's own tiled subtree (con.nodes only — never con.floating_nodes,
-    floating windows stay on winrestore.py's existing flat/per-window
-    capture path entirely, this function never sees them) as a plain
-    nested dict, or None for a genuinely empty tiled area (an all-
-    floating or altogether empty workspace) — winrestore.py's own
-    "save" branch falls back to flat per-window capture for a region
-    when this comes back None, same as when the provider doesn't
-    implement get_tiled_tree() at all.
+    """con's tiled windows (con.nodes only, never con.floating_nodes) as a
+    plain nested dict, or None if it has none. Layouts are kept as they
+    are: a stack that came back as a plain split would be another layout.
 
-    con.layout carries through verbatim ("splith"/"splitv"/"stacked"/
-    "tabbed") — deliberately NOT collapsed to just splith/splitv the
-    way tileroot's own equivalent (ipc_i3.cpp::node_to_layout) does,
-    losing stacked/tabbed groups entirely. tuicc already tracks this
-    exact distinction elsewhere (Window.tab_group_layout, model.py —
-    GitHub issue #8), and restore needs it verbatim too:
-    set_container_layout() below issues the real `layout <type>` IPC
-    command with this exact value (translated stacked->stacking, its
-    one read-vs-set spelling quirk) — losing the distinction here would
-    mean every restored group came back as a plain split, never
-    stacked/tabbed.
-
-    A split with exactly one real child collapses to that child alone
-    — a lone window nested one level down under an otherwise-empty
-    "splith" is noise, not real structure (same simplification
-    tileroot's own node_to_layout makes).
+    A split with a single child collapses to that child, it looks like
+    nothing on the screen.
     """
-    return _walk(con)
-
-
-def _walk(con) -> dict | None:
-    children = [c for c in (_walk(child) for child in con.nodes) if c is not None]
+    children = []
+    for child in con.nodes:
+        node = capture_tiled_tree(child)
+        if node is not None:
+            children.append((node, share_of(child)))
     if not con.nodes:
-        # A leaf: a real window, no further nodes beneath it. A con
-        # with no nodes AND no identity (shouldn't happen for a real
-        # window leaf, but see the module's own "never guess" convention)
-        # is simply not captured.
         app_id = _leaf_app_id(con)
         if not app_id or app_id == "unknown":
             return None
-        return {"type": "window", "app_id": app_id}
+        return {"type": "window", "app_id": app_id, "window_id": str(con.id)}
     if not children:
         return None
     if len(children) == 1:
-        return children[0]
-    return {"type": "split", "layout": con.layout, "children": children}
+        return children[0][0]
+    total = sum(share or 0 for _, share in children)
+    if con.layout in ("splith", "splitv") and total and all(share for _, share in children):
+        for node, share in children:
+            node["share"] = round(share / total, 3)
+    return {"type": "split", "layout": con.layout, "children": [node for node, _ in children]}
+
+
+def share_of(con) -> float | None:
+    """How much of its parent con takes up. From the raw reply, because
+    i3ipc's own con.percent can hold another field's value."""
+    share = con.ipc_data.get("percent")
+    return share if isinstance(share, (int, float)) else None
 
 
 def flatten_leaves(tree: dict) -> list[str]:
     """Every window leaf's own app_id in tree, depth-first left-to-right
-    order. Used two ways: winrestore.py's flat fallback path for a
-    trivial single-window tree (nothing to group, so this is the whole
-    entry list), and, more generally, anywhere a tree needs reducing to
-    "just the set of apps in it" regardless of structure. Order doesn't
-    materially matter to either caller, but depth-first left-to-right
-    is a deterministic order tests can assert against.
-    """
+    order."""
     if tree["type"] == "window":
         return [tree["app_id"]]
     leaves = []

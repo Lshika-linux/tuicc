@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from functools import partial
 
 import apps
+import saved_layouts
 from isolated_wm import ROUTED_WORKSPACE, SECOND_SCREEN_WORKSPACE, SELF_APP_ID, WORKSPACES
 from session import (
     MODES, Problem, Session, arrangement, check_tuicc, check_window, groups_on, is_floating, is_visible_tuicc, name_of, picture,
@@ -637,6 +638,25 @@ CASES |= {
     "message/already-open-with-error": Case(partial(message, ["once-with-error", "once-with-error"], r"ZZGRUMPY is already open on III")),
     "message/fails": Case(partial(message, ["fails"], r"ZZFAILS exited \(code 3\) — see \S+\.log")),
 }
+
+
+CASES.update({
+    **{f"restore/load/{name}": Case(partial(saved_layouts.load_layout, name)) for name in saved_layouts.LAYOUTS},
+    **{f"restore/save-and-load/{name}": Case(partial(saved_layouts.save_and_load, name)) for name in saved_layouts.LAYOUTS},
+    "restore/plain-window": Case(partial(saved_layouts.load_layout, "one-of-each"), fullscreen=False),
+    "restore/terminal-folders": Case(saved_layouts.terminal_folders),
+    "restore/folder-gone": Case(saved_layouts.folder_gone),
+    "restore/open": Case(saved_layouts.open_something),
+    "restore/app-brings-back-windows": Case(saved_layouts.app_brings_back_windows),
+    "restore/already-open": Case(saved_layouts.already_open),
+    "restore/after-a-splash": Case(saved_layouts.after_a_splash),
+    "restore/one-missing": Case(saved_layouts.one_missing),
+    "restore/hidden-meanwhile": Case(saved_layouts.hidden_meanwhile),
+})
+
+
+def add_random_layouts(count: int) -> None:
+    CASES.update({f"restore/random/{seed}": Case(partial(saved_layouts.random_and_back, seed)) for seed in range(1, count + 1)})
 
 
 def describe(session: Session) -> str:

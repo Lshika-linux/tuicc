@@ -45,7 +45,7 @@ from tuicc.config import (
     save_new_theme_preset,
 )
 from tuicc.loop_state import LoopState, push_mode, pop_mode, show_toast
-from tuicc.wm_config_parser import resolve_workspace_target
+from tuicc.wm_config_parser import bare_workspace_id, resolve_workspace_target
 from tuicc.actions import spawn_detached, handle_pending_confirm, dispatch_action
 from tuicc.launch_trace import LAUNCH_ENV
 from tuicc.layout import ModuleBox
@@ -67,7 +67,7 @@ from tuicc.terminal import terminal_argv
 from tuicc.theme import resolve_color
 from tuicc.theme_setup import reassign_theme_pairs, apply_background, assign_control_toggle_pairs
 from tuicc.theme_presets import preset_cycle_list, next_preset
-from tuicc import app_setup, frame_update, resize_mode, help_mode, launch_counts, old_logs, pending_moves, winrestore
+from tuicc import app_setup, frame_update, resize_mode, help_mode, launch_counts, old_logs, pending_moves
 from tuicc.modules import launcher as launcher_mode
 from tuicc.modules import winrestore as winrestore_mode
 from tuicc.modules import media as media_mode
@@ -627,7 +627,8 @@ def do_apply_reselect(loop_state, action_ctx, ordered):
     if action_ctx.reselect_region_id is None:
         return
     region_item = next(
-        (it for it in ordered if it.target_kind == "region" and it.focus_target == action_ctx.reselect_region_id),
+        (it for it in ordered if it.target_kind == "region"
+         and bare_workspace_id(it.focus_target) == bare_workspace_id(action_ctx.reselect_region_id)),
         None,
     )
     if region_item is not None:
@@ -921,7 +922,6 @@ def main(stdscr):
         with file_errors_shown(loop_state, "Launches not read"):
             launcher.launches = launch_counts.load()
     moves = pending_moves.PendingMovesQueue()
-    tiled_restore = winrestore.TiledRestoreState()
 
     # Keyed by the same names as cfg.keybinds/resize_mode.EditKeyResult's
     # own handoff strings — one vocabulary, not two. Change resize_mode's
@@ -988,7 +988,7 @@ def main(stdscr):
     # unhandled exception (in practice Ctrl+C, caught at file bottom).
     try:
         while True:
-            frame = frame_update.update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, launcher, moves, tiled_restore)
+            frame = frame_update.update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, launcher, moves)
             ctx = frame.ctx
             boxes = frame.boxes
             term_width = frame.term_width

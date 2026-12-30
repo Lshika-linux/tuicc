@@ -18,8 +18,7 @@ Summon TUICC with a key-combo, and get modules that help you see and control the
   stack/tab, an existing named group, or floating — cycled with Tab/Shift+Tab)
   for exactly where and how the launched app lands (launcher.py);
 - which wifi/BT devices are connected, and connecting to new ones (connectivity.py);
-- saving a window layout across workspaces (winrestore.py) — **restore is
-  currently disabled**, see the SESSIONS note below;
+- saving a window layout across workspaces and bringing it back (winrestore.py);
 - system toggles — night light, power profiles, DND, whatever on/off-style
   shell commands your setup uses (control.py);
 - now-playing + transport controls for whatever's running over MPRIS, output
@@ -43,7 +42,17 @@ Summon TUICC with a key-combo, and get modules that help you see and control the
 ![Power menu's Y/N confirmation before shutting down](./screenshots/power-menu-confirm.png)
 
 ### SESSIONS
-**Restoring a saved layout is currently non-functional and disabled.** Saving still works — Sessions still writes a plain, forward-compatible TOML file — but LOAD is switched off outright rather than shipped broken (the previous mechanism, reconstructing tiled/stacked/tabbed structure across every workspace in one batch, turned out not to work reliably). The plan is to rebuild restore later as a simple replay of the launcher's own single-window placement-mode picker (tiled/stacked/tabbed/floating, see above) instead of a whole separate restore engine.
+**SAVE remembers which apps are open on which workspace and how they are arranged, LOAD brings that back.** Tiles, stacks, tabs, floating windows and their sizes included. While a slot is open, the sidebar shows in red what LOAD would open where. If those workspaces have windows on them, LOAD asks before it closes them.
+
+What comes back is the app, not what was open in it. Two exceptions: a terminal starts in the folder it was in, and you can add a file or an address to a window yourself, in `~/.config/tuicc/winrestore/1.toml`:
+
+```toml
+type = "window"
+app_id = "firefox"
+open = "https://example.org"
+```
+
+SAVE keeps what you added. An app that never opens a second window (Spotify) gets only one, and tuicc says so.
 
 ![Sessions module previewing incoming windows in red against each workspace's current contents](./screenshots/sessions-preview.png)
 
@@ -363,8 +372,8 @@ src/tuicc/
 ├── sensors.py                               # `sensors -j` wrapper — vendor-aware CPU temp + hottest-sensor reading
 ├── diagnostics.py                           # failed systemd units + OOM + deduped journal errors — sysmon.py's
 │                                          #   diagnostics line
-├── winrestore.py                          # capture/save/load a window layout by app_id, real tiled tree where
-│                                          #   the provider supports it (modules/winrestore.py's backend)
+├── winrestore.py                          # saves a window layout and brings it back, a number of ordinary launches
+│                                          #   (modules/winrestore.py's backend)
 ├── tiled_tree.py                             # tiled/stacked/tabbed tree capture + set_container_layout(), shared
 │                                          #   by providers/sway.py and providers/i3.py
 ├── pending_moves.py                         # PendingMovesQueue — recognizes the windows of a launched/restored
