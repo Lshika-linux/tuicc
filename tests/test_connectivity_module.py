@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tuicc.connectivity.model import WifiNetwork, BluetoothDevice, AdapterInfo, ConnectionDiagnostics, BluetoothAdapterInfo
+from tuicc.connectivity.model import WifiNetwork, BluetoothDevice, AdapterInfo, BluetoothAdapterInfo
 from tuicc.context import RenderContext
 from tuicc.model import WMState
 from tuicc.modules import connectivity as connectivity_module
@@ -24,25 +24,19 @@ from tuicc.modules.connectivity import (
     _power_progress_line,
     _adapter_info_table,
     _bt_header_status_segments,
-    _connection_diagnostics_table,
     _forget_hidden_hint_segments,
     _is_header_action_flashing,
     _preview_available,
     flash_header_action,
     guarantee_scan_blink,
     is_scan_blink_guaranteed,
-    _wifi_preview_tables,
     _bt_adapter_info_table,
-    _bt_preview_tables,
     _scanning_dot,
     _status_dot,
     _browsing_hint_footer,
     _bt_row_nav_item,
-    _empty_browsing_nav_item,
     _build_rows,
     connected_first,
-    _bt_discover_preview_text,
-    _bt_preview_text,
     _format_relative_ago,
     _format_timestamp,
     _header_enter_hint_footer,
@@ -51,10 +45,6 @@ from tuicc.modules.connectivity import (
     _selected_wifi_index,
     _signal_bars,
     _wifi_header_status_segments,
-    _wifi_preview_text,
-    _wifi_property_rows,
-    _wifi_row_nav_item,
-    _wifi_scan_preview_text,
     next_browsing_selection,
     toggle_wifi,
     toggle_bluetooth,
@@ -69,7 +59,6 @@ from tuicc.modules.connectivity import (
     apply_hidden_ssid,
     required_fh,
 )
-from tuicc.render_utils import display_width
 
 from _curses_stub import FakeStdscr
 from _fresh_install_helpers import FreshInstallStatus, load_packaged_default_config
@@ -548,8 +537,6 @@ def test_format_timestamp_falls_back_to_raw_string_on_unparseable_input():
     assert _format_timestamp("not a timestamp") == "not a timestamp"
 
 
-# ---------- _wifi_preview_text / _bt_preview_text ----------
-
 def _theme():
     return {"accent": 1, "text": 2, "urgent": 3}
 
@@ -564,141 +551,6 @@ def _cfg():
 
 def _text_of(lines):
     return [text for text, _color in lines]
-
-
-def test_wifi_preview_text_includes_core_fields():
-    network = WifiNetwork(ssid="Home", connected=True, signal=80, known=True, security="psk")
-
-    texts = _text_of(_wifi_preview_text(network, _theme(), None))
-
-    assert "Home" in texts
-    assert any(text.startswith("Signal:") and text.endswith("80%") for text in texts)
-    assert any(text.startswith("Security:") and text.endswith("WPA/WPA2-Personal") for text in texts)
-    assert any(text.startswith("Known:") and text.endswith("yes") for text in texts)
-    assert any(text.startswith("Connected:") and text.endswith("yes") for text in texts)
-
-
-def test_wifi_preview_text_omits_known_network_fields_when_unknown():
-    network = WifiNetwork(ssid="Stranger", connected=False, signal=40, known=False, security="open")
-
-    texts = _text_of(_wifi_preview_text(network, _theme(), None))
-
-    assert not any(text.startswith("Auto-connect:") for text in texts)
-    assert not any(text.startswith("Hidden:") for text in texts)
-    assert not any(text.startswith("Last connected:") for text in texts)
-
-
-def test_wifi_preview_text_includes_known_network_fields_when_known():
-    network = WifiNetwork(
-        ssid="Home", connected=True, signal=90, known=True, security="psk",
-        auto_connect=True, hidden=False, last_connected="2026-08-10T05:35:00Z",
-    )
-
-    texts = _text_of(_wifi_preview_text(network, _theme(), None))
-
-    assert any(text.startswith("Auto-connect:") and text.endswith("yes") for text in texts)
-    assert any(text.startswith("Hidden:") and text.endswith("no") for text in texts)
-    assert any(text.startswith("Last connected:") for text in texts)
-
-
-def test_wifi_preview_text_signal_unknown_when_none():
-    network = WifiNetwork(ssid="Home", connected=False, signal=None, known=True)
-
-    texts = _text_of(_wifi_preview_text(network, _theme(), None))
-
-    assert any(text.startswith("Signal:") and text.endswith("unknown") for text in texts)
-
-
-def test_wifi_preview_text_has_a_blank_line_between_every_row():
-    # "give it breathing room" — Rafi's own call, 2026-08-15.
-    network = WifiNetwork(ssid="Home", connected=True, signal=80, known=True, security="psk")
-
-    texts = _text_of(_wifi_preview_text(network, _theme(), None))
-
-    assert texts[0] == "Home"
-    assert texts[1] == ""
-    assert texts[2] != ""
-
-
-def test_wifi_preview_text_labels_are_padded_to_a_shared_width():
-    # The whole point: every value should start in the same column
-    # regardless of its own label's length ("Signal:" vs "Connected:").
-    network = WifiNetwork(ssid="Home", connected=True, signal=80, known=True, security="psk")
-
-    texts = [text for text in _text_of(_wifi_preview_text(network, _theme(), None)) if text]
-    value_columns = {m.start(1) for text in texts if (m := re.match(r"\S+:\s+(\S)", text))}
-
-    assert len(value_columns) == 1
-
-
-def test_bt_preview_text_includes_core_fields():
-    device = BluetoothDevice(
-        id="AA:BB:CC:DD:EE:FF", name="Speaker", connected=True, battery=55, paired=True,
-        trusted=True, blocked=False, icon="audio-headphones", address_type="public",
-    )
-
-    lines = _text_of(_bt_preview_text(device, _theme(), None))
-
-    assert "Speaker" in lines
-    assert "Address: AA:BB:CC:DD:EE:FF" in lines
-    assert "Address type: public" in lines
-    assert "Icon: audio-headphones" in lines
-    assert "Paired: yes" in lines
-    assert "Trusted: yes" in lines
-    assert "Blocked: no" in lines
-    assert "Connected: yes" in lines
-    assert "Battery: 55%" in lines
-
-
-def test_bt_preview_text_omits_optional_fields_when_absent():
-    device = BluetoothDevice(id="AA", name="Unknown Device", connected=False, paired=False)
-
-    lines = _text_of(_bt_preview_text(device, _theme(), None))
-
-    assert not any(line.startswith("Icon:") for line in lines)
-    assert not any(line.startswith("Address type:") for line in lines)
-    assert not any(line.startswith("Battery:") for line in lines)
-    assert not any(line.startswith("RSSI:") for line in lines)
-
-
-def test_bt_preview_text_blocked_uses_urgent_color():
-    device = BluetoothDevice(id="AA", name="Blocked One", connected=False, blocked=True)
-    theme = _theme()
-
-    lines = _bt_preview_text(device, theme, None)
-    blocked_line = next(line for line in lines if line[0] == "Blocked: yes")
-
-    assert blocked_line[1] == theme["urgent"]
-
-
-# ---------- _wifi_row_nav_item: browsing a row keeps the network list ----------
-# A side-by-side "Available networks | Selected" panel briefly lived
-# here (2026-08-16/17, _wifi_networks_side_panel) — reverted the same
-# session, Rafi's own call: it just duplicated the WiFi box's own row
-# list (dot/[new]/signal%) a second time, with no new information. The
-# row's own preview is back to plain per-network detail only.
-
-def test_wifi_row_nav_item_shows_plain_network_detail():
-    network = WifiNetwork(ssid="Home", connected=True, signal=80, known=True, security="psk")
-
-    item = _wifi_row_nav_item(
-        network, box=(0, 0, 40, 20), row=5, theme=_theme(), status=None, cfg=_cfg(),
-        adapter_info=None, scanning=False, diagnostics=None,
-    )
-
-    assert _text_of(item.preview_text)[0] == "Home"
-
-
-def test_wifi_property_rows_matches_wifi_preview_text_content():
-    # The extracted shared helper (_wifi_property_rows) should produce
-    # exactly the label:value pairs _wifi_preview_text's own padded
-    # display already showed — same data, two different presentations.
-    network = WifiNetwork(ssid="Home", connected=True, signal=80, known=True, security="psk")
-
-    rows = _wifi_property_rows(network, _theme())
-
-    labels = [label for label, _value, _color in rows]
-    assert labels == ["Signal:", "Security:", "Known:", "Auto-connect:", "Hidden:", "Connected:"]
 
 
 # ---------- _action_progress_line: connect/disconnect feedback ----------
@@ -772,35 +624,6 @@ def test_action_progress_line_pending_takes_priority_over_a_stale_error():
     assert text == "Connecting…"
 
 
-def test_wifi_preview_text_includes_progress_line_when_pending():
-    network = WifiNetwork(ssid="Home", connected=False, signal=50, known=True, security="psk")
-    status = _FakeStatus(pending_keys={("wifi", "Home")})
-
-    lines = _wifi_preview_text(network, _theme(), status)
-
-    assert "Connecting…" in _text_of(lines)
-
-
-def test_bt_preview_text_includes_error_when_settled_and_failed():
-    device = BluetoothDevice(id="AA:BB", name="Speaker", connected=False)
-    status = _FakeStatus(errors_for={("bluetooth", "AA:BB"): "org.bluez.Error.Failed"})
-
-    lines = _text_of(_bt_preview_text(device, _theme(), status))
-
-    assert "⚠ org.bluez.Error.Failed" in lines
-
-
-def test_wifi_preview_text_progress_scoped_to_the_right_key_only():
-    # The exact bug get_action_error_for() exists to prevent — a
-    # DIFFERENT network's stale error must never bleed onto this one.
-    network = WifiNetwork(ssid="Home", connected=False, signal=50, known=True, security="psk")
-    status = _FakeStatus(errors_for={("wifi", "Office"): "some other network's error"})
-
-    lines = _wifi_preview_text(network, _theme(), status)
-
-    assert not any(line.startswith("⚠") for line in _text_of(lines))
-
-
 # ---------- _power_progress_line: live radio power-toggle feedback ----------
 # Rafi's own follow-up ask, once the toggle itself was confirmed
 # working live: nothing on screen said "Powering on…" while the
@@ -860,196 +683,6 @@ def test_power_progress_line_only_checks_its_own_fixed_key():
     assert _power_progress_line(status, AdapterInfo(powered=True), _theme()) is None
 
 
-# ---------- _wifi_scan_preview_text / _bt_discover_preview_text ----------
-# Hovering the header row itself used to show the default (unrelated)
-# preview.py content; this is the full list at a glance, not just the
-# connectivity_visible_slots window the box's own scrollable section
-# shows. The "[Enter] Browse ..." discoverability hint lives in a
-# SEPARATE preview_footer (see NavItem.preview_footer's own docstring
-# and _header_enter_hint_footer's own tests below), not appended into
-# this list.
-
-def test_wifi_scan_preview_lists_every_network_not_just_the_window():
-    networks = [WifiNetwork(ssid=f"AP{i}", connected=False, signal=50) for i in range(10)]
-
-    texts = _text_of(_wifi_scan_preview_text(networks, None, _theme()))
-
-    assert "Available networks [10]" in texts
-    assert any("AP0" in text for text in texts)
-    assert any("AP9" in text for text in texts)
-
-
-def test_wifi_scan_preview_marks_new_networks():
-    networks = [WifiNetwork(ssid="Stranger", connected=False, signal=40, known=False)]
-
-    texts = _text_of(_wifi_scan_preview_text(networks, None, _theme()))
-
-    assert any("[new] Stranger" in text for text in texts)
-
-
-def test_wifi_scan_preview_has_a_blank_line_between_every_row():
-    networks = [WifiNetwork(ssid="Home", connected=False, signal=50)]
-
-    texts = _text_of(_wifi_scan_preview_text(networks, None, _theme()))
-
-    assert texts[0] == "Available networks [1]"
-    assert texts[1] == ""
-    assert texts[2] != ""
-
-
-def test_wifi_scan_preview_signal_lands_in_a_shared_column():
-    networks = [
-        WifiNetwork(ssid="A", connected=False, signal=50),
-        WifiNetwork(ssid="LongerNetworkName", connected=False, signal=90),
-    ]
-
-    texts = [text for text in _text_of(_wifi_scan_preview_text(networks, None, _theme())) if text and "[" not in text]
-
-    assert len({text.rindex(" ") for text in texts}) == 1
-
-
-def test_wifi_scan_preview_includes_power_progress_row():
-    networks = [WifiNetwork(ssid="Home", connected=False, signal=50)]
-    status = _FakeStatus(pending_keys={("wifi", "power")})
-
-    texts = _text_of(_wifi_scan_preview_text(networks, None, _theme(), status, AdapterInfo(powered=True)))
-
-    assert "Powering off…" in texts
-
-
-def test_wifi_scan_preview_empty_list_says_so():
-    lines = _text_of(_wifi_scan_preview_text([], None, _theme()))
-
-    assert lines == ["No networks found"]
-
-
-def test_wifi_scan_preview_shows_error_when_none_with_error():
-    lines = _text_of(_wifi_scan_preview_text(None, "D-Bus unreachable", _theme()))
-
-    assert lines == ["⚠ D-Bus unreachable"]
-
-
-def test_wifi_scan_preview_cold_start_none_no_error_is_empty_not_error():
-    lines = _text_of(_wifi_scan_preview_text(None, None, _theme()))
-
-    assert lines == ["No networks found"]
-
-
-def test_bt_discover_preview_idle_shows_the_full_list_not_just_paired():
-    # Reverted the idle-only paired-filter (2026-08-17, Rafi's own
-    # report) — this preview's own count must always match the
-    # sidebar's honest full count, scan or not. Unpaired devices still
-    # get "[new]" (a persisted bluez fact, not scan-dependent); paired,
-    # not-connected devices get no status word (nothing honest to say
-    # about range without an active scan).
-    devices = [
-        BluetoothDevice(id="AA", name="Speaker", connected=False, paired=True),
-        BluetoothDevice(id="BB", name="Stranger", connected=False, paired=False),
-    ]
-
-    lines = _text_of(_bt_discover_preview_text(devices, None, _theme()))
-
-    assert "Devices [2]" in lines
-    assert any("Speaker" in line for line in lines)
-    assert any("Stranger" in line and "[new]" in line for line in lines)
-    assert not any("Speaker" in line and "[" in line for line in lines)
-
-
-def test_bt_discover_preview_discovering_adds_range_status_for_known_devices():
-    devices = [
-        BluetoothDevice(id="AA", name="Speaker", connected=False, paired=True, rssi=-60),
-        BluetoothDevice(id="BB", name="Stranger", connected=False, paired=False),
-    ]
-
-    lines = _text_of(_bt_discover_preview_text(devices, None, _theme(), discovering=True))
-
-    assert "Devices [2]" in lines
-    assert any("Speaker" in line and "[known; detected]" in line for line in lines)
-    assert any("Stranger" in line and "[new]" in line for line in lines)
-
-
-def test_bt_discover_preview_discovering_paired_not_recently_seen_is_undetected():
-    devices = [BluetoothDevice(id="AA", name="Speaker", connected=False, paired=True, rssi=None)]
-
-    lines = _text_of(_bt_discover_preview_text(devices, None, _theme(), discovering=True))
-
-    assert any("[known; undetected]" in line for line in lines)
-
-
-def test_bt_discover_preview_connected_device_gets_its_own_status_even_when_idle():
-    # "Connected" is a real-time D-Bus fact, not scan-result-dependent
-    # — unlike detected/undetected, it stays honest to show whether or
-    # not a scan is currently running. A real, live-found case: MAJOR
-    # IV, connected and playing audio, still rssi=None since a
-    # classic-BT connection doesn't keep advertising the way an
-    # idle-but-nearby device does. Checked before rssi, so it wins
-    # regardless of discovering.
-    devices = [BluetoothDevice(id="AA", name="MAJOR IV", connected=True, paired=True, rssi=None)]
-
-    lines = _text_of(_bt_discover_preview_text(devices, None, _theme(), discovering=False))
-
-    assert any("[known; connected]" in line for line in lines)
-    assert not any("[known; detected]" in line for line in lines)
-
-
-def test_bt_discover_preview_shows_error_when_none_with_error():
-    lines = _text_of(_bt_discover_preview_text(None, "bluez unreachable", _theme()))
-
-    assert lines == ["⚠ bluez unreachable"]
-
-
-def test_bt_discover_preview_has_a_blank_line_between_every_row():
-    devices = [BluetoothDevice(id="AA", name="Speaker", connected=False, paired=True)]
-
-    lines = _text_of(_bt_discover_preview_text(devices, None, _theme()))
-
-    assert lines[0] == "Devices [1]"
-    assert lines[1] == ""
-    assert lines[2] != ""
-
-
-def test_bt_discover_preview_rows_are_all_the_same_length():
-    # The actual bug this whole redesign was found fixing: draw_
-    # centered_lines() centers each row INDEPENDENTLY, so rows of
-    # differing length end up staggered at different x offsets once
-    # rendered — confirmed live via screenshots. Every row must come
-    # out exactly the same character count regardless of how long its
-    # own name/status happen to be, so independent per-row centering
-    # can't tell them apart.
-    devices = [
-        BluetoothDevice(id="AA", name="A", connected=False, paired=False),
-        BluetoothDevice(id="BB", name="LongerDeviceName", connected=True, paired=True, rssi=-50),
-    ]
-
-    texts = _text_of(_bt_discover_preview_text(devices, None, _theme(), discovering=True))[1:]  # skip the title line
-    texts = [t for t in texts if t]  # drop blank spacer lines
-
-    assert len({len(text) for text in texts}) == 1
-
-
-def test_bt_discover_preview_rows_are_as_wide_with_an_emoji_in_a_name():
-    devices = [
-        BluetoothDevice(id="AA", name="🎧 Rafi", connected=False, paired=False),
-        BluetoothDevice(id="BB", name="LongerDeviceName", connected=True, paired=True, rssi=-50),
-    ]
-
-    texts = _text_of(_bt_discover_preview_text(devices, None, _theme(), discovering=True))[1:]
-
-    assert len({display_width(text) for text in texts if text}) == 1
-
-
-def test_wifi_scan_preview_rows_are_all_as_wide():
-    networks = [
-        WifiNetwork(ssid="Café ☕ 無線", connected=True, signal=100),
-        WifiNetwork(ssid="LongerNetworkName", connected=False, signal=9),
-        WifiNetwork(ssid="Unknown strength", connected=False, signal=None),
-    ]
-
-    texts = _text_of(_wifi_scan_preview_text(networks, None, _theme()))[1:]
-
-    assert len({display_width(text) for text in texts if text}) == 1
-
-
 # ---------- _header_enter_hint_footer / _browsing_hint_footer ----------
 # The level-1/level-2 discoverability hints, each their own separate
 # preview_footer (a boxed-off strip preview.py draws across the bottom
@@ -1073,21 +706,16 @@ def test_browsing_hint_footer_bluetooth_is_connect_scan_pairable_power_and_back(
     # (see connectivity.py's own module docstring on scope) — the hint
     # must not claim keys that do nothing there. Power/Pairable DO have
     # real bluetooth equivalents (bt_power_toggle/bt_pairable_toggle,
-    # added 2026-08-16) — same two-line shape wifi's own "on" hint has,
-    # Power on line 2 alongside Pairable (found live, Rafi's own
-    # report: the "on" hint had no way to turn the radio back off).
+    # added 2026-08-16).
     footer = _browsing_hint_footer(_theme(), _cfg(), "bluetooth", connected=False)
 
-    assert footer == [
-        ("[Enter] Connect   [S] Scan", _theme()["urgent"]),
-        ("[A] Pairable   [P] Power   [Esc] Back", _theme()["urgent"]),
-    ]
+    assert footer == [("[Enter] Connect   [S] Scan   [A] Pairable   [P] Power   [Esc] Back", _theme()["urgent"])]
 
 
 def test_browsing_hint_footer_bluetooth_says_disconnect_when_already_connected():
     footer = _browsing_hint_footer(_theme(), _cfg(), "bluetooth", connected=True)
 
-    assert footer[0] == ("[Enter] Disconnect   [S] Scan", _theme()["urgent"])
+    assert footer[0][0].startswith("[Enter] Disconnect   [S] Scan")
 
 
 def test_browsing_hint_footer_wifi_lists_every_active_wifi_only_key_when_known():
@@ -1148,21 +776,22 @@ def test_browsing_hint_footer_bluetooth_device_keeps_connect_when_off():
     assert footer == [("[Enter] Connect   [P] Power   [Esc] Back", _theme()["urgent"])]
 
 
-@pytest.mark.parametrize("device, powered, first_line", [
-    ({}, True, "[Enter] Connect   [S] Scan   [T] Trust"),
-    ({"trusted": True, "connected": True}, True, "[Enter] Disconnect   [S] Scan   [T] Untrust"),
-    ({"paired": False}, True, "[Enter] Connect   [S] Scan"),
+@pytest.mark.parametrize("device, powered, keys", [
+    ({}, True, "[Enter] Connect   [S] Scan   [T] Trust   [A] Pairable   [P] Power   [Esc] Back"),
+    ({"trusted": True, "connected": True}, True, "[Enter] Disconnect   [S] Scan   [T] Untrust   [A] Pairable   [P] Power   [Esc] Back"),
+    ({"paired": False}, True, "[Enter] Connect   [S] Scan   [A] Pairable   [P] Power   [Esc] Back"),
     # A flag like any other, the radio isn't needed for it.
     ({}, False, "[Enter] Connect   [T] Trust   [P] Power   [Esc] Back"),
     ({"paired": False}, False, "[Enter] Connect   [P] Power   [Esc] Back"),
 ])
-def test_trust_is_offered_for_paired_devices(device, powered, first_line):
+def test_trust_is_offered_for_paired_devices(device, powered, keys):
     device = BluetoothDevice(**{"id": "AA", "name": "Headphones", "connected": False, **device})
 
-    item = _bt_row_nav_item(
-        device, (0, 0, 40, 12), 1, _theme(), None, _cfg(), BluetoothAdapterInfo(powered=powered), discovering=False)
+    ctx = SimpleNamespace(config=_cfg(), status=None, bluetooth_error=None)
 
-    assert item.preview_footer[0] == (first_line, _theme()["urgent"])
+    item = _bt_row_nav_item(device, (0, 0, 40, 12), 1, _theme(), ctx, [device], powered)
+
+    assert item.preview_footer == [(keys, _theme()["urgent"])]
 
 
 @pytest.mark.parametrize("device, on_the_border", [
@@ -1214,123 +843,8 @@ def test_browsing_hint_footer_wifi_says_disconnect_when_already_connected():
     assert not any(line == "Connect" for line in text)
 
 
-# ---------- _empty_browsing_nav_item ----------
-# The synthetic placeholder browsing returns when the section has zero
-# real items — found live, the missing piece behind an apparent
-# "freeze" that turned out to be a stale-selection loop, not a hang.
-
-def test_empty_browsing_nav_item_wifi_id_and_target_kind():
-    item = _empty_browsing_nav_item("wifi", row=5, box=(0, 0, 40, 12), theme=_theme(), cfg=_cfg(), status=None,
-                                     adapter_info=None, scanning=False)
-
-    assert item.id == "connectivity:wifi:empty"
-    assert item.target_kind == "wifi_empty"
-
-
-def test_empty_browsing_nav_item_bluetooth_id_and_target_kind():
-    item = _empty_browsing_nav_item("bluetooth", row=5, box=(0, 0, 40, 12), theme=_theme(), cfg=_cfg(), status=None,
-                                     adapter_info=None, scanning=False)
-
-    assert item.id == "connectivity:bt:empty"
-    assert item.target_kind == "bt_empty"
-
-
-def test_empty_browsing_nav_item_says_nothing_in_range():
-    wifi_item = _empty_browsing_nav_item("wifi", row=5, box=(0, 0, 40, 12), theme=_theme(), cfg=_cfg(), status=None,
-                                          adapter_info=None, scanning=False)
-    bt_item = _empty_browsing_nav_item("bluetooth", row=5, box=(0, 0, 40, 12), theme=_theme(), cfg=_cfg(), status=None,
-                                        adapter_info=None, scanning=False)
-
-    assert _text_of(wifi_item.preview_text) == ["No networks in range"]
-    assert _text_of(bt_item.preview_text) == ["No devices in range"]
-
-
-def test_empty_browsing_nav_item_footer_has_no_connect_or_forget():
-    item = _empty_browsing_nav_item("wifi", row=5, box=(0, 0, 40, 12), theme=_theme(), cfg=_cfg(), status=None,
-                                     adapter_info=None, scanning=False)
-    text = _text_of(item.preview_footer)
-
-    assert not any("Connect" in line or "Forget" in line for line in text)
-    assert any("Power" in line for line in text)
-
-
-def test_empty_browsing_nav_item_wifi_carries_the_device_table():
-    adapter = AdapterInfo(name="wlan0", powered=False)
-
-    item = _empty_browsing_nav_item("wifi", row=5, box=(0, 0, 40, 12), theme=_theme(), cfg=_cfg(), status=None,
-                                     adapter_info=adapter, scanning=False)
-
-    assert [title for title, _rows in item.preview_data] == ["Device"]
-    assert dict(item.preview_data[0][1][0])["Powered"] == "no"
-
-
-def test_empty_browsing_nav_item_bluetooth_carries_the_device_table():
-    # BluetoothAdapterInfo, added 2026-08-16 — bluetooth's own Device
-    # table now survives into the empty-section placeholder exactly
-    # like wifi's already does.
-    adapter = BluetoothAdapterInfo(name="hci0", powered=False)
-
-    item = _empty_browsing_nav_item("bluetooth", row=5, box=(0, 0, 40, 12), theme=_theme(), cfg=_cfg(), status=None,
-                                     adapter_info=adapter, scanning=False)
-
-    assert [title for title, _rows in item.preview_data] == ["Device"]
-    assert dict(item.preview_data[0][1][0])["Powered"] == "no"
-
-
-def test_empty_browsing_nav_item_shows_power_progress_when_pending():
-    status = _FakeStatus(pending_keys={("wifi", "power")})
-
-    item = _empty_browsing_nav_item("wifi", row=5, box=(0, 0, 40, 12), theme=_theme(), cfg=_cfg(), status=status,
-                                     adapter_info=AdapterInfo(powered=False), scanning=False)
-
-    assert "Powering on…" in _text_of(item.preview_text)
-
-
-def test_empty_browsing_nav_item_bluetooth_power_progress_scoped_to_its_own_domain():
-    # A wifi-scoped pending key must not leak into bluetooth's own
-    # progress line — each section's power toggle is a separate
-    # StatusWorker domain ("wifi" vs "bluetooth"), same pending_key
-    # ("power") in both, so this is the one real place they could
-    # bleed into each other if domain scoping were ever dropped.
-    status = _FakeStatus(pending_keys={("wifi", "power")})
-
-    item = _empty_browsing_nav_item("bluetooth", row=5, box=(0, 0, 40, 12), theme=_theme(), cfg=_cfg(), status=status,
-                                     adapter_info=None, scanning=False)
-
-    assert _text_of(item.preview_text) == ["No devices in range"]
-
-
-def test_empty_browsing_nav_item_bluetooth_shows_its_own_power_progress():
-    status = _FakeStatus(pending_keys={("bluetooth", "power")})
-
-    item = _empty_browsing_nav_item("bluetooth", row=5, box=(0, 0, 40, 12), theme=_theme(), cfg=_cfg(), status=status,
-                                     adapter_info=BluetoothAdapterInfo(powered=False), scanning=False)
-
-    assert "Powering on…" in _text_of(item.preview_text)
-
-
-def test_empty_browsing_nav_item_footer_narrows_when_radio_off():
-    item = _empty_browsing_nav_item("wifi", row=5, box=(0, 0, 40, 12), theme=_theme(), cfg=_cfg(), status=None,
-                                     adapter_info=AdapterInfo(powered=False), scanning=False)
-
-    assert item.preview_footer == [("[P] Power   [Esc] Back", _theme()["urgent"])]
-
-
-def test_empty_browsing_nav_item_bluetooth_footer_narrows_when_radio_off():
-    item = _empty_browsing_nav_item("bluetooth", row=5, box=(0, 0, 40, 12), theme=_theme(), cfg=_cfg(), status=None,
-                                     adapter_info=BluetoothAdapterInfo(powered=False), scanning=False)
-
-    assert item.preview_footer == [("[P] Power   [Esc] Back", _theme()["urgent"])]
-
-
-# ---------- _bt_adapter_info_table / _bt_preview_tables ----------
-# Bluetooth's own mirror of _adapter_info_table/_wifi_preview_tables
-# below (2026-08-16) — scoped to exactly what has a real action behind
-# it (Powered/Pairable, both toggleable; Discovering, toggleable via
-# the existing shared `scan` key) — see BluetoothAdapterInfo's own
-# docstring for why Discoverable isn't included despite bluez exposing
-# it, and _bt_preview_tables' own docstring for why there's no second
-# "Connection" table the way WiFi has.
+# ---------- _bt_adapter_info_table ----------
+# Only what has a key behind it, see BluetoothAdapterInfo.
 
 def test_bt_adapter_info_table_none_adapter_is_none():
     assert _bt_adapter_info_table(None, discovering=False) is None
@@ -1355,17 +869,7 @@ def test_bt_adapter_info_table_always_includes_discovering():
     assert columns["Discovering"] == "yes"
 
 
-def test_bt_preview_tables_is_device_only_no_connection_table():
-    tables = _bt_preview_tables(BluetoothAdapterInfo(name="hci0"), discovering=False)
-
-    assert [title for title, _rows in tables] == ["Device"]
-
-
 # ---------- _adapter_info_table ----------
-# impala's own separate, bordered "Device" panel — a NavItem.
-# preview_table now (preview.py draws it as a real table box), not
-# folded into preview_text as plain lines (a first pass did that,
-# replaced after Rafi asked for impala's own boxed look specifically).
 
 def test_adapter_info_table_none_adapter_is_none():
     assert _adapter_info_table(None, scanning=False) is None
@@ -1449,120 +953,6 @@ def test_format_relative_ago_days():
 
 def test_format_relative_ago_invalid_string_falls_back_to_raw():
     assert _format_relative_ago("not a timestamp") == "not a timestamp"
-
-
-def test_wifi_scan_preview_no_longer_carries_adapter_info():
-    # Adapter info moved to its own preview_table (see above) —
-    # preview_text stays plain networks-list content only now.
-    lines = _text_of(_wifi_scan_preview_text([], None, _theme()))
-
-    assert lines == ["No networks found"]
-
-
-# ---------- _connection_diagnostics_table / _wifi_preview_tables ----------
-# The second, stacked "Connection" table — live, negotiated details for
-# whichever row is actually connected. Found live: a real AP in WPA2/
-# WPA3 transition mode reports security="psk" on WifiNetwork (iwd's own
-# Network.Type) but "WPA3-Personal" here (what actually got negotiated
-# this session) — genuinely different information, not a duplicate.
-
-def _flatten_table_rows(rows):
-    return dict(item for row in rows for item in row)
-
-
-def test_connection_diagnostics_table_includes_every_present_field():
-    diagnostics = ConnectionDiagnostics(
-        frequency=2427, channel=4, security="WPA3-Personal", rssi=-67, cipher="CCMP-128",
-        tx_bitrate=144.4, rx_bitrate=130.0, ip_address="192.168.0.2",
-    )
-
-    columns = _flatten_table_rows(_connection_diagnostics_table(diagnostics))
-
-    assert columns["Frequency"] == "2.43 GHz"
-    assert columns["Channel"] == "4"
-    assert columns["Live Security"] == "WPA3-Personal"
-    assert columns["RSSI"] == "-67 dBm"
-    assert columns["Cipher"] == "CCMP-128"
-    assert columns["Tx Rate ↑"] == "144.4 Mb/s"
-    assert columns["Rx Rate ↓"] == "130.0 Mb/s"
-    assert columns["IP Address"] == "192.168.0.2"
-
-
-def test_connection_diagnostics_table_is_a_single_row():
-    diagnostics = ConnectionDiagnostics(frequency=2427, tx_bitrate=144.4, ip_address="192.168.0.2")
-
-    rows = _connection_diagnostics_table(diagnostics)
-
-    assert len(rows) == 1
-    assert [label for label, _value in rows[0]] == ["Frequency", "Tx Rate ↑", "IP Address"]
-
-
-def test_connection_diagnostics_table_normalizes_a_raw_backend_security_token():
-    # NetworkManager's own get_connection_diagnostics() reports the
-    # short classify_security() token ("sae"), not iwd's already-human
-    # "WPA3-Personal" — both must read the same once displayed.
-    diagnostics = ConnectionDiagnostics(security="sae")
-
-    columns = _flatten_table_rows(_connection_diagnostics_table(diagnostics))
-
-    assert columns["Live Security"] == "WPA3-Personal (SAE)"
-
-
-def test_connection_diagnostics_table_omits_absent_fields():
-    diagnostics = ConnectionDiagnostics(frequency=2427)
-
-    rows = _connection_diagnostics_table(diagnostics)
-
-    assert [label for row in rows for label, _value in row] == ["Frequency"]
-
-
-def test_connection_diagnostics_table_omits_the_row_entirely_when_nothing_available():
-    rows = _connection_diagnostics_table(ConnectionDiagnostics())
-
-    assert rows == []
-
-
-def test_wifi_preview_tables_always_includes_device():
-    tables = _wifi_preview_tables(AdapterInfo(name="wlan0"), scanning=False)
-
-    assert [title for title, _columns in tables] == ["Device"]
-
-
-def test_wifi_preview_tables_adds_connection_when_connected_and_available():
-    diagnostics = ConnectionDiagnostics(frequency=2427)
-
-    tables = _wifi_preview_tables(AdapterInfo(name="wlan0"), scanning=False, diagnostics=diagnostics, connected=True)
-
-    assert [title for title, _columns in tables] == ["Device", "Connection"]
-
-
-def test_wifi_preview_tables_connection_title_names_the_ssid():
-    # Found live, Rafi's own report: "Connection" alone, directly under
-    # "Device", read as more device info at a glance rather than "here's
-    # what's happening on THIS specific network."
-    diagnostics = ConnectionDiagnostics(frequency=2427)
-
-    tables = _wifi_preview_tables(
-        AdapterInfo(name="wlan0"), scanning=False, diagnostics=diagnostics, connected=True, ssid="LSHK-WLAN",
-    )
-
-    assert tables[1][0] == "Connection - LSHK-WLAN"
-
-
-def test_wifi_preview_tables_omits_connection_when_not_connected():
-    # diagnostics is Station-wide, not per-network — only meaningful on
-    # the row that's ACTUALLY connected, even if diagnostics data exists.
-    diagnostics = ConnectionDiagnostics(frequency=2427)
-
-    tables = _wifi_preview_tables(AdapterInfo(name="wlan0"), scanning=False, diagnostics=diagnostics, connected=False)
-
-    assert [title for title, _columns in tables] == ["Device"]
-
-
-def test_wifi_preview_tables_omits_connection_when_diagnostics_unavailable():
-    tables = _wifi_preview_tables(AdapterInfo(name="wlan0"), scanning=False, diagnostics=None, connected=True)
-
-    assert [title for title, _columns in tables] == ["Device"]
 
 
 # ---------- forget-confirm: a Y/N sub-state of browsing, not its own mode_stack tier ----------

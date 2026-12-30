@@ -71,6 +71,24 @@ def _focused_region(ctx):
     return None
 
 
+def _broken_to_fit(footer, width):
+    """The footer's lines, those too long for the box broken between two
+    keys (three spaces apart)."""
+    if not footer:
+        return footer
+    lines = []
+    for text, color in footer:
+        line = ""
+        for key in text.split("   "):
+            longer = f"{line}   {key}" if line else key
+            if line and display_width(longer) > width:
+                lines.append((line, color))
+                longer = key
+            line = longer
+        lines.append((line, color))
+    return lines
+
+
 def draw(stdscr, box, ctx, module_name):
     x, y, w, h = box
     theme = ctx.theme or {}
@@ -119,7 +137,7 @@ def draw(stdscr, box, ctx, module_name):
     draw_corner_marks(stdscr, y, x, h, w, outer_color, arm=2)
 
     if showing_preview:
-        footer = ctx.selected_item.preview_footer
+        footer = _broken_to_fit(ctx.selected_item.preview_footer, w - 4)
 
         # Three kinds of stacked areas, top to bottom: an optional
         # module-owned content area (NavItem.preview_data, drawn by
@@ -136,11 +154,13 @@ def draw(stdscr, box, ctx, module_name):
         # gets exactly that, no reserved blank gaps.
         content_y = y
         content_h = h
+        # At most half of a small box, the keys are not all there is to say.
+        footer_h = min(len(footer) + 2, max(h // 2, 3), h) if footer else 0
         if ctx.selected_item.preview_data is not None:
             owner = module_of_item(ctx.selected_item)
             renderer = ctx.preview_renderers.get(owner)
             if renderer is not None:
-                used_h = renderer(stdscr, (x, content_y, w, content_h), ctx.selected_item.preview_data, theme)
+                used_h = renderer(stdscr, (x, content_y, w, content_h - footer_h), ctx.selected_item.preview_data, theme)
                 content_y += used_h
                 content_h -= used_h
 
@@ -154,7 +174,6 @@ def draw(stdscr, box, ctx, module_name):
             # preview_urgent's whole-border treatment above) — a module
             # asking for this separate strip at all already means "pay
             # attention here", independent of what the text itself says.
-            footer_h = min(len(footer) + 2, content_h)
             text_h = content_h - footer_h
             if text_h > 0:
                 draw_centered_lines(stdscr, (x, content_y, w, text_h), ctx.selected_item.preview_text)

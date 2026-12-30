@@ -33,11 +33,13 @@ single source of truth both functions iterate over.
 
 import curses
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from tuicc.navigation import NavItem
 from tuicc.render_utils import (
-    draw_box_outline, draw_centered_lines, draw_table_box, display_width, wc_ljust, wc_truncate,
+    draw_box_outline, draw_centered_lines, draw_width_safe, display_width, wc_ljust, wc_truncate,
+    wrap_text,
 )
 from tuicc.keybinds import key_label
 from tuicc.windowed_list import section_nav_indices as _section_nav_indices
@@ -493,6 +495,10 @@ def selected_browsing_item(section: str, items: list, selected_id: str | None):
     isn't one of items: an empty section's placeholder, a network that
     has just gone out of range."""
     return next((item for item in items if _item_id(section, item) == selected_id), None)
+
+
+def header_id(section: str) -> str:
+    return f"connectivity:{'wifi' if section == 'wifi' else 'bt'}:header"
 
 
 def browsing_selection(section: str, items: list, selected_id: str | None) -> str:
@@ -1342,24 +1348,10 @@ def _header_enter_hint_footer(theme, cfg, section_label):
 
 
 def _adapter_info_table(adapter, scanning):
-    """The WiFi header's own device-info table (NavItem.preview_table)
-    — impala's own bordered "Device" panel, drawn as a real table box
-    by preview.py rather than dumped as plain preview_text lines (a
-    first pass did exactly that; found live it read as just more text,
-    not the distinct "info panel" impala's own screenshot shows — this
-    replaced it). `adapter` is the raw ctx.status.get("wifi_adapter")
-    value; None (no wifi adapter found at all) means no table at all,
-    same "genuinely nothing there" tolerance WifiBackend.
-    get_adapter_info()'s own contract documents. `scanning` folds in
-    the existing "wifi_scanning" domain (Station.Scanning, real ground
-    truth — see draw()'s own scanning-blink comment) rather than
-    duplicating it as a new AdapterInfo field. Every column is
-    independently optional (see AdapterInfo's own docstring for why
-    model/vendor/supported_modes are None on NetworkManager
-    specifically) — only fields that actually have something to say
-    become a column, so the table narrows to whatever's real instead
-    of showing empty cells.
-    """
+    """What is known about the wifi adapter, as (label, value), None
+    without one. model, vendor and supported_modes are None with
+    NetworkManager. scanning comes from its own domain, polled more
+    often than the adapter."""
     if adapter is None:
         return None
     columns = []
@@ -1385,89 +1377,33 @@ def _adapter_info_table(adapter, scanning):
     return columns
 
 
-def _connection_diagnostics_table(diagnostics):
-    """impala's own bordered panel worth of live, negotiated details
-    for the CURRENTLY connected network — a second table entry,
-    stacked under "Device" (see draw_preview()'s own docstring), not
-    folded into the Device table itself since it's a per-connection
-    concept, not a per-device one — see
-    ConnectionDiagnostics' own docstring for the live-confirmed reason
-    this is genuinely different information from WifiNetwork.security,
-    not a duplicate. Every column is independently optional, same
-    "only show what's real" discipline _adapter_info_table() already
-    has. Live Security goes through the existing _security_label() —
-    the SAME normalization WifiNetwork.security already gets — so
-    iwd's own already-human "WPA3-Personal" and NetworkManager's raw
-    "sae" token both end up in the identical display vocabulary
-    regardless of which backend produced them (a "WPA3-Personal"-
-    shaped string isn't a key in _WIFI_SECURITY_LABELS, so it passes
-    through that lookup completely unchanged — no double-translation
-    risk). Labeled "Live Security", not plain "Security" — found live,
-    Rafi's own report: sitting right below the network's own preview_
-    text "Security: ..." line (WifiNetwork.security, the network's
-    static configured type), an identically-labeled second value read
-    as a contradiction/duplicate rather than two genuinely different,
-    both-true answers.
-
-    One row: briefly split into two (2026-08-15, same session) once
-    Tx/Rx Rate and IP Address joined Frequency/Channel/Live Security/
-    RSSI/Cipher — reverted back to one the same day, Rafi's own call,
-    once it turned out to comfortably fit as a single line after all.
-    """
-    columns = []
+def _connection_rows(diagnostics) -> list:
+    """What was negotiated for the current connection, as (label, value).
+    Only what the backend knows. "Live security" can differ from the
+    network's own "Security", see ConnectionDiagnostics."""
+    rows = []
     if diagnostics.frequency is not None:
-        columns.append(("Frequency", f"{diagnostics.frequency / 1000:.2f} GHz"))
-    if diagnostics.channel is not None:
-        columns.append(("Channel", str(diagnostics.channel)))
-    if diagnostics.security is not None:
-        columns.append(("Live Security", _security_label(diagnostics.security)))
+        channel = f", channel {diagnostics.channel}" if diagnostics.channel is not None else ""
+        rows.append(("Frequency", f"{diagnostics.frequency / 1000:.2f} GHz{channel}"))
+    elif diagnostics.channel is not None:
+        rows.append(("Channel", str(diagnostics.channel)))
     if diagnostics.rssi is not None:
-        columns.append(("RSSI", f"{diagnostics.rssi} dBm"))
+        rows.append(("RSSI", f"{diagnostics.rssi} dBm"))
+    if diagnostics.security is not None:
+        rows.append(("Live security", _security_label(diagnostics.security)))
     if diagnostics.cipher is not None:
-        columns.append(("Cipher", diagnostics.cipher))
-    if diagnostics.tx_bitrate is not None:
-        # Arrow suffix matches sysmon.py's own swap in/out convention
-        # (↓/↑) — ↑ = leaving this machine (upload/transmit), ↓ =
-        # arriving at it (download/receive), same direction both
-        # readers already know from any real network UI.
-        columns.append(("Tx Rate ↑", f"{diagnostics.tx_bitrate:.1f} Mb/s"))
-    if diagnostics.rx_bitrate is not None:
-        columns.append(("Rx Rate ↓", f"{diagnostics.rx_bitrate:.1f} Mb/s"))
+        rows.append(("Cipher", diagnostics.cipher))
+    rates = [f"{arrow} {rate:.1f}" for arrow, rate in (("↑", diagnostics.tx_bitrate), ("↓", diagnostics.rx_bitrate)) if rate is not None]
+    if rates:
+        rows.append(("Rate", f"{'  '.join(rates)} Mb/s"))
     if diagnostics.ip_address is not None:
-        columns.append(("IP Address", diagnostics.ip_address))
-
-    return [columns] if columns else []
-
-
-def _wifi_preview_tables(adapter_info, scanning, diagnostics=None, connected=False, ssid=None):
-    """The stacked "Device" (+ "Connection - <ssid>", only when
-    connected and diagnostics are actually available) tables every
-    WiFi-section NavItem's preview_data carries — one shared builder
-    so the
-    header, real network rows, and the empty-section placeholder can't
-    drift out of sync with each other on what gets shown where. The
-    ssid in the second table's own title exists so it can't be
-    mistaken for yet another property of the DEVICE above it — found
-    live, Rafi's own report: "Connection" alone, directly under
-    "Device", read as more device info at a glance, not "here's what's
-    happening on THIS specific network."
-    """
-    device_columns = _adapter_info_table(adapter_info, scanning)
-    tables = [("Device", [device_columns] if device_columns else [])]
-    if connected and diagnostics is not None:
-        title = f"Connection - {ssid}" if ssid else "Connection"
-        tables.append((title, _connection_diagnostics_table(diagnostics)))
-    return tables
+        rows.append(("IP address", diagnostics.ip_address))
+    return rows
 
 
 def _bt_adapter_info_table(adapter, discovering):
-    """Bluetooth's own "Device" table — mirrors _adapter_info_table()
-    above exactly, scoped to what has a real action behind it (see
-    BluetoothAdapterInfo's own docstring for why Discoverable isn't
-    here): Name/Powered/Pairable each independently optional, Discovering
-    always shown (same "fold in the tighter-polled live domain instead
-    of a stale duplicate field" reasoning Scanning already has).
-    """
+    """Same as _adapter_info_table(), for Bluetooth. Discoverable isn't
+    here because there is no key for it, see BluetoothAdapterInfo."""
     if adapter is None:
         return None
     columns = []
@@ -1483,192 +1419,218 @@ def _bt_adapter_info_table(adapter, discovering):
     return columns
 
 
-def _bt_preview_tables(adapter_info, discovering):
-    """The stacked "Device" table every Bluetooth-section NavItem's
-    preview_data carries — mirrors _wifi_preview_tables()'s own role
-    (one shared builder so the header, real device rows, and the
-    empty-section placeholder can't drift out of sync), minus a
-    "Connection" second table: BlueZ has no live post-connection
-    diagnostic equivalent to iwd's StationDiagnostic (confirmed live,
-    2026-08-16, against a real connected device — org.bluez.Device1
-    carries no live RSSI once connected, only during discovery), so
-    there's nothing genuine to show there.
-    """
-    device_columns = _bt_adapter_info_table(adapter_info, discovering)
-    return [("Device", [device_columns] if device_columns else [])]
+@dataclass
+class SectionPreview:
+    """A section in the preview: all its items on the left, details on
+    the right. The header, every row and the placeholder of an empty
+    section show the same one, so entering a section moves nothing."""
+    title: str
+    items: list  # of (dot and name, status, color)
+    selected: int | None  # which item has the bar, None while the section isn't entered
+    message: tuple | None  # (text, color) in place of the items when there are none
+    notes: list  # of (text, color): what is under way or has failed
+    groups: list  # of (heading, [(label, value, color)]), the most important first
 
 
-def draw_preview(stdscr, box, preview_data, theme) -> int:
-    """Registered into render.py's PREVIEW_RENDERERS (keyed "connectivity")
-    — draws the WiFi Device/Connection table stack a NavItem's own
-    preview_data carries (_wifi_preview_tables()'s return value, [(title,
-    rows), ...]) and returns how much height it used, so preview.py can
-    keep stacking preview_text/preview_footer below it. This whole
-    indirection exists so preview.py never has to know this module's
-    content shape at all; see CLAUDE/NOTES/design-decisions.md
-    #module-self-sufficiency-vs-preview for the full reasoning. A table
-    that doesn't fit in whatever height is left is simply skipped, not
-    partially drawn — same "degrade, don't corrupt" tolerance every
-    other primitive here has for a too-small box.
+# The preview is split once both parts get at least this much.
+MIN_LIST_WIDTH = 30
+MAX_LIST_WIDTH = 48
+MIN_DETAIL_WIDTH = 36
+# Always the same, so that the values stay in place from one item to the next.
+LABEL_WIDTH = 14
 
-    A 2026-08-16/17 side-by-side "Available networks | Selected: <ssid>"
-    panel briefly lived here (see git history if reviving this idea) —
-    reverted the same session, Rafi's own call: it duplicated the exact
-    list the WiFi box's own rows already show (dot/[new]/signal%), just
-    in a second place, with no new information — the sidebar's whole
-    job IS that list; preview's job is detail on the one thing browsed,
-    not a second copy of what sidebar already shows.
-    """
+
+def _shorten(text, width) -> str:
+    if width < 1:
+        return ""
+    return text if display_width(text) <= width else wc_truncate(text, width - 1) + "…"
+
+
+def _draw_items(stdscr, box, preview, theme) -> None:
+    """The list, scrolled so that the selected item is in it."""
     x, y, w, h = box
-    content_y, content_h = y, h
-    for table_title, table_rows in (preview_data or []):
-        needed_h = 2 + 2 * len(table_rows)  # top+bottom border + a header+value pair per row
-        table_h = min(needed_h, content_h)
-        if table_h < needed_h:
-            break
-        draw_table_box(
-            stdscr, content_y, x, table_h, w, table_title, table_rows,
-            header_color=theme.get("text", 0), value_color=theme.get("text", 0) | curses.A_DIM,
-            border_color=theme.get("text", 0),
-        )
-        content_y += table_h
-        content_h -= table_h
-    return h - content_h
-
-
-def _wifi_scan_preview_text(networks, error, theme, status=None, adapter_info=None):
-    """The hover-preview for the WiFi header row itself (name kept from
-    when Enter here triggered a scan directly — it now enters browsing
-    instead, see this module's own "level-2 browsing" section) — the
-    FULL list of currently available networks, not just the
-    connectivity_visible_slots window the box's scrollable section
-    shows. Adapter/device info lives in a separate preview_table now
-    (see _adapter_info_table above), not folded in here — only the
-    live power-toggle progress line (_power_progress_line) is, since
-    "Powering on…" is exactly as relevant here as anywhere else
-    wifi's own preview shows. Same None-vs-[] error handling as
-    _build_rows' own — `networks` is the raw ctx.wifi_networks (may be
-    None), not the "or []"-normalized local nav_items() otherwise
-    uses, so a real poll failure still shows as an error here too, not
-    "no networks".
-
-    Each network's own name is left-padded to a shared width before
-    its signal % (same "label padded, value follows" convention
-    _wifi_preview_text() below uses, just with no literal label text —
-    there's nothing to pad but the name itself), so every percentage
-    lands in the same column — plus a blank line between every row
-    (Rafi's own call, 2026-08-15, after a boxed version was tried and
-    rejected as unnecessary: "give it breathing room" was the actual
-    ask, not a border).
-    """
-    power_progress = _power_progress_line(status, adapter_info, theme)
-    trailer = [power_progress] if power_progress is not None else []
-    if networks is None and error:
-        return [(f"⚠ {error}", theme.get("urgent", 0))] + trailer
-    if not networks:
-        return [("No networks found", theme.get("text", 0) | curses.A_DIM)] + trailer
-    rows = []
-    for network in networks:
-        dot = "●" if network.connected else "○"
-        prefix = "[new] " if not network.known else ""
-        color = theme.get("accent", 0) if network.connected else theme.get("text", 0)
-        signal = f"{network.signal}%" if network.signal is not None else ""
-        rows.append((f"{dot} {prefix}{network.ssid}", signal, color))
-    name_width = max(display_width(name) for name, _signal, _color in rows)
-    signal_width = max(len(signal) for _name, signal, _color in rows)
-    lines = [(f"Available networks [{len(networks)}]", theme.get("accent", 0))]
-    for name, signal, color in rows:
-        lines.append(("", 0))
-        # As wide as the others, see _bt_discover_preview_text() for why.
-        lines.append((f"{wc_ljust(name, name_width)} {signal.rjust(signal_width)}", color))
-    if trailer:
-        lines.append(("", 0))
-        lines.extend(trailer)
-    return lines
-
-
-def _bt_discover_preview_text(devices, error, theme, discovering=False):
-    """Same reasoning as _wifi_scan_preview_text above, for the
-    Bluetooth header row and ctx.bluetooth_devices — name left, a
-    bracketed status word right, blank line between rows.
-
-    ALWAYS shows the FULL current device list (paired and not) —
-    title is always "Devices [N]", the same N the sidebar's own header
-    count and row list already show. An earlier version (2026-08-16)
-    filtered this down to paired-only devices while idle ("Known
-    devices [N]"), reasoning that an unqualified list would
-    misrepresent recently-discovered unpaired devices as "known" — a
-    real point about the TITLE, but it meant this preview's own count
-    silently disagreed with the sidebar's honest full count the moment
-    a scan ended. Reverted, 2026-08-17, Rafi's own report: two
-    different numbers for the same box read as a bug, not two
-    deliberately different definitions. `paired` is itself a
-    persisted bluez fact, not something that goes stale outside a scan
-    the way rssi does — showing it via the same "[new]" tag the
-    sidebar's own rows already use is honest regardless of
-    `discovering`.
-
-    Per-row status, in order of priority:
-    - "[new]" — not paired. Always shown, scan or not (paired-ness
-      never goes stale).
-    - "[known; connected]" — paired AND currently connected. Checked
-      before the rssi-based statuses below and shown regardless of
-      `discovering` too — device.connected is a real-time D-Bus fact,
-      not scan-result-dependent, so it's just as honest to say outside
-      a scan as during one. Found live, Rafi's own follow-up question:
-      "detected" claims something about the scan's own advertisement
-      results, which isn't actually true for a connected device (an
-      active classic-BT connection often doesn't keep advertising the
-      way an idle-but-nearby device does) — "connected" is the
-      stronger, more specific fact, so it's said directly.
-    - "[known; detected]" / "[known; undetected]" — paired, not
-      connected: ONLY shown while `discovering`, since device.rssi
-      reverts to None the moment discovery stops (see BluetoothDevice's
-      own docstring) — claiming detected/undetected outside a scan
-      would be a fabrication, not a stale-but-still-true fact.
-    - "" (nothing) — paired, not connected, not discovering. There's
-      genuinely nothing honest to say about range without an active
-      scan.
-
-    Every row is padded to the SAME total width (name_width + gap +
-    status_width), deliberately NOT .rstrip()'d down to its own
-    shorter natural length — draw_centered_lines() centers each row
-    INDEPENDENTLY, so rows of differing length end up centered at
-    different x offsets, a real bug found live (screenshots showing
-    device rows staggered diagonally, one x position per row, once
-    status words of visibly different lengths made the effect
-    obvious).
-    Keeping every row's own total character count identical sidesteps
-    it without touching draw_centered_lines() itself — trailing
-    padding renders as plain background, not a visible cost.
-    """
-    if devices is None and error:
-        return [(f"⚠ {error}", theme.get("urgent", 0))]
-    visible = devices or []
-    if not visible:
-        return [("No devices found", theme.get("text", 0) | curses.A_DIM)]
-    rows = []
-    for device in visible:
-        if not device.paired:
-            status = "[new]"
-        elif device.connected:
-            status = "[known; connected]"
-        elif discovering:
-            status = "[known; detected]" if device.rssi is not None else "[known; undetected]"
+    dim = theme.get("text", 0) | curses.A_DIM
+    draw_width_safe(stdscr, y, x, _shorten(preview.title, w), theme.get("accent", 0))
+    if not preview.items:
+        text, color = preview.message
+        for i, line in enumerate(wrap_text(text, max(w, 1))[:max(h - 2, 0)]):
+            draw_width_safe(stdscr, y + 2 + i, x, wc_truncate(line, w), color)
+        return
+    count, rows = len(preview.items), h - 2
+    if count > rows > 1:
+        rows -= 1  # for "↓ N more"
+    if rows < 1:
+        return
+    step = 2 if 2 * count - 1 <= rows else 1
+    first = min(max((preview.selected or 0) - rows // 2, 0), max(count - rows, 0))
+    status_w = min(max(display_width(status) for _name, status, _color in preview.items), w // 2)
+    for i, (name, status, color) in enumerate(preview.items[first:first + rows]):
+        row = y + 2 + i * step
+        name_w = max(w - status_w - 1, 0) if status_w else w
+        text = wc_ljust(_shorten(name, name_w), name_w)
+        if status_w:
+            status = _shorten(status, status_w)
+            text += " " * (status_w - display_width(status) + 1) + status
+        if first + i == preview.selected:
+            color = theme.get("selected", 0) | curses.A_REVERSE | curses.A_BOLD
+            text = f" {text} "
+            draw_width_safe(stdscr, row, x - 1, text, color)
         else:
-            status = ""
-        dot = "●" if device.connected else "○"
-        color = theme.get("accent", 0) if device.connected else theme.get("text", 0)
-        rows.append((f"{dot} {device.name}", status, color))
-    name_width = max(display_width(name) for name, _status, _color in rows)
-    status_width = max((len(status) for _name, status, _color in rows), default=0)
-    title = f"Devices [{len(visible)}]"
-    lines = [(title, theme.get("accent", 0))]
-    for name, status, color in rows:
-        lines.append(("", 0))
-        text = wc_ljust(name, name_width) + (f" {status.rjust(status_width)}" if status_width > 0 else "")
-        lines.append((text, color))
-    return lines
+            draw_width_safe(stdscr, row, x, text, color)
+    if first > 0:
+        draw_width_safe(stdscr, y + 1, x, f"↑ {first} more", dim)
+    if count - first - rows > 0 and rows + 2 < h:
+        draw_width_safe(stdscr, y + h - 1, x, f"↓ {count - first - rows} more", dim)
+
+
+def _detail_lines(preview, width, theme) -> list:
+    """The details as rows of [(text, color)]. The notes come right
+    below the first heading, where a small box still has room for them."""
+    dim, accent = theme.get("text", 0) | curses.A_DIM, theme.get("accent", 0)
+    label_w = LABEL_WIDTH
+    notes = [[(line, color)] for text, color in preview.notes for line in wrap_text(text, max(width, 1))]
+    lines = []
+    for i, (heading, rows) in enumerate(preview.groups):
+        if i:
+            lines.append([])
+        lines.append([(_shorten(heading, width), accent)])
+        if i == 0:
+            lines += notes or [[]]  # an empty row, so that a note moves nothing
+        for label, value, color in rows:
+            lines.append([(wc_ljust(label, label_w) + "  ", dim), (_shorten(value, max(width - label_w - 2, 0)), color)])
+    return lines or notes
+
+
+def draw_preview(stdscr, box, preview: SectionPreview, theme) -> int:
+    """List left, details right. In a box too narrow for both, the list
+    comes first and the start of the details below it."""
+    x, y, w, h = box
+    inner_x, inner_y, inner_w, inner_h = x + 3, y + 1, w - 6, h - 1
+    if inner_w < 8 or inner_h < 3:
+        return h
+    list_w = min(max(inner_w * 2 // 5, MIN_LIST_WIDTH), MAX_LIST_WIDTH)
+    detail_x = inner_x + list_w + 5
+    detail_w = inner_x + inner_w - detail_x
+    if detail_w >= MIN_DETAIL_WIDTH:
+        _draw_items(stdscr, (inner_x, inner_y, list_w, inner_h), preview, theme)
+        for row in range(inner_y, inner_y + inner_h):
+            draw_width_safe(stdscr, row, inner_x + list_w + 2, "│", theme.get("border", 0) | curses.A_DIM)
+        detail_y, detail_h = inner_y, inner_h
+    else:
+        detail_x, detail_w = inner_x, inner_w
+        detail_h = min(inner_h // 3, 6) if inner_h >= 9 else min(len(preview.notes), inner_h - 3)
+        detail_y = inner_y + inner_h - detail_h
+        _draw_items(stdscr, (inner_x, inner_y, inner_w, inner_h - detail_h - (1 if detail_h > 1 else 0)), preview, theme)
+    lines = _detail_lines(preview, detail_w, theme)
+    if detail_h == 1 and preview.notes:
+        lines = lines[1:]
+    for i, line in enumerate(lines[:detail_h]):
+        col = detail_x
+        for text, color in line:
+            draw_width_safe(stdscr, detail_y + i, col, wc_truncate(text, detail_x + detail_w - col), color)
+            col += display_width(text)
+    return h
+
+
+def _device_group(columns, theme) -> list:
+    """[] without an adapter, otherwise one group named after it."""
+    if not columns:
+        return []
+    text = theme.get("text", 0)
+    values = dict(columns)
+    name = values.pop("Name", None)
+    return [(f"Device {name}" if name else "Device", [(label, value, text) for label, value in values.items()])]
+
+
+def _wifi_section_preview(ctx, theme, networks, selected=None) -> SectionPreview:
+    """networks: connected first, None if they couldn't be read.
+    selected: the network the bar is on. Without one, the details are
+    those of the connected network."""
+    status = ctx.status
+    adapter, scanning, diagnostics = (
+        (status.get("wifi_adapter"), bool(status.get("wifi_scanning")), status.get("wifi_diagnostics"))
+        if status is not None else (None, False, None)
+    )
+    text, accent = theme.get("text", 0), theme.get("accent", 0)
+    items = [
+        (
+            f"{'●' if network.connected else '○'} {'' if network.known else '[new] '}{network.ssid}",
+            f"{network.signal}%" if network.signal is not None else "",
+            accent if network.connected else text,
+        )
+        for network in networks or []
+    ]
+    shown = selected or next((network for network in networks or [] if network.connected), None)
+    notes, groups = [], []
+    if shown is not None:
+        groups.append((shown.ssid, _wifi_property_rows(shown, theme)))
+        notes.append(_action_progress_line(status, "wifi", shown.ssid, shown.connected, theme))
+        if shown.connected and diagnostics is not None:
+            rows = _connection_rows(diagnostics)
+            if rows:
+                groups.append(("Connection", [(label, value, text) for label, value in rows]))
+    elif networks:
+        groups.append(("Not connected", []))
+    notes.append(_power_progress_line(status, adapter, theme))
+    return SectionPreview(
+        title=_header_with_count("Available networks", networks),
+        items=items,
+        selected=networks.index(selected) if selected is not None else None,
+        message=_no_items_message(networks, ctx.wifi_error, "networks", theme),
+        notes=[note for note in notes if note is not None],
+        groups=groups + _device_group(_adapter_info_table(adapter, scanning), theme),
+    )
+
+
+def _bt_section_preview(ctx, theme, devices, selected=None) -> SectionPreview:
+    """Same as _wifi_section_preview(), for Bluetooth."""
+    status = ctx.status
+    adapter, discovering = (
+        (status.get("bluetooth_adapter"), bool(status.get("bluetooth_discovering")))
+        if status is not None else (None, False)
+    )
+    text, accent = theme.get("text", 0), theme.get("accent", 0)
+    items = [
+        (f"{'●' if device.connected else '○'} {device.name}", _bt_status_word(device, discovering), accent if device.connected else text)
+        for device in devices or []
+    ]
+    shown = selected or next((device for device in devices or [] if device.connected), None)
+    notes, groups = [], []
+    if shown is not None:
+        groups.append((shown.name, _bt_property_rows(shown, theme)))
+        notes.append(_action_progress_line(status, "bluetooth", shown.id, shown.connected, theme))
+    elif devices:
+        groups.append(("Not connected", []))
+    notes.append(_power_progress_line(status, adapter, theme, "bluetooth"))
+    return SectionPreview(
+        title=_header_with_count("Devices", devices),
+        items=items,
+        selected=devices.index(selected) if selected is not None else None,
+        message=_no_items_message(devices, ctx.bluetooth_error, "devices", theme),
+        notes=[note for note in notes if note is not None],
+        groups=groups + _device_group(_bt_adapter_info_table(adapter, discovering), theme),
+    )
+
+
+def _no_items_message(items, error, noun, theme):
+    """None (couldn't be read) is not the same as [] (nothing there)."""
+    if items:
+        return None
+    if items is None and error:
+        return (f"⚠ {error}", theme.get("urgent", 0))
+    return (f"No {noun} in range", theme.get("text", 0) | curses.A_DIM)
+
+
+def _bt_status_word(device, discovering) -> str:
+    """In or out of range is only known while discovering: rssi is None
+    the rest of the time."""
+    if not device.paired:
+        return "[new]"
+    if device.connected:
+        return "[known; connected]"
+    if discovering:
+        return "[known; detected]" if device.rssi is not None else "[known; undetected]"
+    return ""
 
 
 def _browsing_hint_footer(theme, cfg, section, connected, known=True, has_item=True, powered=True, trusted=None):
@@ -1735,98 +1697,57 @@ def _browsing_hint_footer(theme, cfg, section, connected, known=True, has_item=T
         return [(f"{connect_hint}[{key_label(power_key)}] Power   [Esc] Back", urgent)]
     connect_hint = f"[{key_label(cfg.keybinds['confirm'])}] {'Disconnect' if connected else 'Connect'}   " if has_item else ""
     if section != "wifi":
-        # Same two-line shape wifi's own "on" hint below has — line 1
-        # connect/scan, line 2 the section's own extra keys ending in
-        # Power/Esc. Power belongs here too (not just the powered=False
+        # Power belongs here too (not just the powered=False
         # branch above) — found live, Rafi's own report: the "radio is
         # on" hint had no way to turn it back OFF.
         return [
-            (f"{connect_hint}[{key_label(cfg.keybinds['scan'])}] Scan{trust_hint}", urgent),
-            (f"[{key_label(cfg.keybinds['bt_pairable_toggle'])}] Pairable   [{key_label(cfg.keybinds['bt_power_toggle'])}] Power   [Esc] Back", urgent),
+            (f"{connect_hint}[{key_label(cfg.keybinds['scan'])}] Scan{trust_hint}   "
+             f"[{key_label(cfg.keybinds['bt_pairable_toggle'])}] Pairable   [{key_label(cfg.keybinds['bt_power_toggle'])}] Power   [Esc] Back", urgent),
         ]
     forget_hint = f"   [{key_label(cfg.keybinds['wifi_forget'])}] Forget" if (has_item and known) else ""
     return [
-        (f"{connect_hint}[{key_label(cfg.keybinds['scan'])}] Scan{forget_hint}", urgent),
-        (f"[{key_label(cfg.keybinds['wifi_connect_hidden'])}] Hidden   [{key_label(cfg.keybinds['wifi_power_toggle'])}] Power   [Esc] Back", urgent),
+        (f"{connect_hint}[{key_label(cfg.keybinds['scan'])}] Scan{forget_hint}   "
+         f"[{key_label(cfg.keybinds['wifi_connect_hidden'])}] Hidden   [{key_label(cfg.keybinds['wifi_power_toggle'])}] Power   [Esc] Back", urgent),
     ]
 
 
 def _wifi_property_rows(network, theme):
-    """(label, value, color) triples for a network's own property list
-    — Signal:/Security:/Known:/Auto-connect:/Hidden:/Last connected:/
-    Connected:, each independently optional per network.known. Extracted
-    out of _wifi_preview_text() below so a future second consumer of the
-    same rows (a side-by-side detail panel was tried and reverted the
-    same session — see draw_preview's own docstring) doesn't have to
-    re-derive them by hand. Deliberately excludes the live connect/
-    disconnect progress line — that's not a real label:value pair, and
-    including it here would skew label_width padding calculations for
-    callers that pad these rows themselves.
-    """
+    """(label, value, color) for what is known about a network."""
     text = theme.get("text", 0)
-    connected_color = theme.get("accent", 0) if network.connected else text
-    signal_text = f"{network.signal}%" if network.signal is not None else "unknown"
     rows = [
-        ("Signal:", signal_text, text),
-        ("Security:", _security_label(network.security), text),
-        ("Known:", _yes_no(network.known), text),
+        ("Signal", f"{network.signal}%" if network.signal is not None else "unknown", text),
+        ("Security", _security_label(network.security), text),
+        ("Known", _yes_no(network.known), text),
     ]
     if network.known:
-        rows.append(("Auto-connect:", _yes_no(network.auto_connect), text))
-        rows.append(("Hidden:", _yes_no(network.hidden), text))
+        rows.append(("Auto-connect", _yes_no(network.auto_connect), text))
+        rows.append(("Hidden", _yes_no(network.hidden), text))
         if network.last_connected:
-            rows.append(("Last connected:", _format_timestamp(network.last_connected), text))
-    rows.append(("Connected:", _yes_no(network.connected), connected_color))
+            rows.append(("Last connected", _format_timestamp(network.last_connected), text))
+    rows.append(("Connected", _yes_no(network.connected), theme.get("accent", 0) if network.connected else text))
     return rows
 
 
-def _wifi_preview_text(network, theme, status):
-    """SSID first, then Signal:/Security:/Known:/... — each label
-    padded to a shared width first so every value lands in the same
-    column, one blank line between every row so the block has some
-    breathing room instead of reading as a packed wall of text (Rafi's
-    own call, 2026-08-15, after a boxed version was tried and rejected
-    as unnecessary — plain, aligned, spaced-out centered text was the
-    actual ask, not a border). A live connect/disconnect attempt's own
-    progress/error line (_action_progress_line) rides along as one
-    more (unpadded) row — genuinely just one more fact about this same
-    network, not a separate concept needing its own alignment.
-    """
-    rows = _wifi_property_rows(network, theme)
-    label_width = max(len(label) for label, _value, _color in rows)
-    lines = [(network.ssid, theme.get("accent", 0))]
-    for label, value, color in rows:
-        lines.append(("", 0))
-        lines.append((f"{label.ljust(label_width)} {value}", color))
-    progress = _action_progress_line(status, "wifi", network.ssid, network.connected, theme)
-    if progress is not None:
-        lines.append(("", 0))
-        lines.append(progress)
-    return lines
-
-
-def _bt_preview_text(device, theme, status):
-    lines = [(device.name, theme.get("accent", 0))]
-    lines.append((f"Address: {device.id}", theme.get("text", 0)))
-    if device.address_type:
-        lines.append((f"Address type: {device.address_type}", theme.get("text", 0)))
-    if device.icon:
-        lines.append((f"Icon: {device.icon}", theme.get("text", 0)))
-    lines.append((f"Paired: {_yes_no(device.paired)}", theme.get("text", 0)))
-    lines.append((f"Trusted: {_yes_no(device.trusted)}", theme.get("text", 0)))
-    lines.append((f"Blocked: {_yes_no(device.blocked)}", theme.get("urgent", 0) if device.blocked else theme.get("text", 0)))
-    lines.append((f"Connected: {_yes_no(device.connected)}", theme.get("accent", 0) if device.connected else theme.get("text", 0)))
+def _bt_property_rows(device, theme):
+    """(label, value, color) for what is known about a device."""
+    text = theme.get("text", 0)
+    rows = [("Connected", _yes_no(device.connected), theme.get("accent", 0) if device.connected else text)]
     if device.battery is not None:
-        lines.append((f"Battery: {device.battery}%", theme.get("text", 0)))
+        rows.append(("Battery", f"{device.battery}%", text))
+    rows += [
+        ("Paired", _yes_no(device.paired), text),
+        ("Trusted", _yes_no(device.trusted), text),
+        ("Blocked", _yes_no(device.blocked), theme.get("urgent", 0) if device.blocked else text),
+    ]
     if device.rssi is not None:
-        lines.append((f"RSSI: {device.rssi} dBm", theme.get("text", 0)))
-    progress = _action_progress_line(status, "bluetooth", device.id, device.connected, theme)
-    if progress is not None:
-        lines.append(progress)
-    return lines
+        rows.append(("RSSI", f"{device.rssi} dBm", text))
+    if device.icon:
+        rows.append(("Type", device.icon, text))
+    rows.append(("Address", f"{device.id} ({device.address_type})" if device.address_type else device.id, text))
+    return rows
 
 
-def _empty_browsing_nav_item(section, row, box, theme, cfg, status, adapter_info, scanning) -> NavItem:
+def _empty_browsing_nav_item(section, row, box, theme, cfg, preview, powered) -> NavItem:
     """The synthetic placeholder nav_items() returns when browsing
     (mode_stack "connectivity_browsing") a section that currently has
     zero real items — WiFi radio just turned off, Bluetooth discovery
@@ -1847,89 +1768,52 @@ def _empty_browsing_nav_item(section, row, box, theme, cfg, status, adapter_info
     a real, stable NavItem to select, so the stale-selection recovery
     never has a reason to fire.
 
-    Still carries the same Device table + hint footer real rows get
-    (minus Connect/Disconnect/Forget, which need a real item — see
-    _browsing_hint_footer's own has_item=False) — "Powered: no" right
-    here is exactly what explains why the list is empty and that the
-    same power key fixes it, for either section (both wifi and
-    bluetooth have their own adapter power toggle — see
-    defaults/config.toml's own wifi_power_toggle/bt_power_toggle
-    comments). Also carries the live power-toggle progress line
-    (_power_progress_line) and narrows the hint to just Power/Back
-    while the radio is actually off (_browsing_hint_footer's own
-    powered=False) — Scan/Hidden/Forget (wifi) or Scan/Pairable
-    (bluetooth) can't do anything without a radio, so offering them
-    here would be actively confusing, not just unhelpful. `adapter_info`
-    is whichever section's own adapter snapshot the caller passed in
-    (AdapterInfo for wifi, BluetoothAdapterInfo for bluetooth — both
-    share a `.powered` attribute, which is all this function itself
-    ever reads directly); `scanning` is that section's own live
-    scanning/discovering domain value.
+    powered=False narrows the keys in the footer, see
+    _browsing_hint_footer().
     """
     x, y, w, h = box
     id_prefix = "wifi" if section == "wifi" else "bt"
-    noun = "networks" if section == "wifi" else "devices"
-    domain_name = "wifi" if section == "wifi" else "bluetooth"
-    powered = adapter_info.powered if adapter_info is not None else True
-    power_progress = _power_progress_line(status, adapter_info, theme, domain_name)
-    preview_text = [(f"No {noun} in range", theme.get("text", 0) | curses.A_DIM)]
-    if power_progress is not None:
-        preview_text.append(power_progress)
-    tables = _wifi_preview_tables(adapter_info, scanning) if section == "wifi" else _bt_preview_tables(adapter_info, scanning)
     return NavItem(
         id=f"connectivity:{id_prefix}:empty",
         rect=(x + 1, row, w - 2, 1),
         target_kind=f"{id_prefix}_empty",
-        preview_text=preview_text,
         preview_footer=_browsing_hint_footer(
             theme, cfg, section, connected=False, known=False, has_item=False, powered=powered,
         ),
-        preview_data=tables,
+        preview_data=preview,
     )
 
 
-def _wifi_row_nav_item(network, box, row, theme, status, cfg, adapter_info, scanning, diagnostics) -> NavItem:
+def _wifi_row_nav_item(network, box, row, theme, ctx, networks) -> NavItem:
     x, y, w, h = box
     return NavItem(
         id=f"connectivity:wifi:{network.ssid}",
         rect=(x + 1, row, w - 2, 1),
         focus_target=network.ssid,
         target_kind="wifi_network",
-        preview_text=_wifi_preview_text(network, theme, status),
-        preview_footer=_browsing_hint_footer(theme, cfg, "wifi", network.connected, network.known),
-        # Same Device table the header shows at level 1 — d/n/o
-        # (forget/hidden/power) are only ever usable from INSIDE
-        # browsing (see this module's own "level-2 browsing" section),
-        # so seeing the device's own current state (Powered/Scanning
-        # especially) right where those controls actually live matters
-        # more here than at the header, not less. Plus a second
-        # "Connection" table (_wifi_preview_tables' own connected=
-        # param) — only ever meaningful for whichever row IS the
-        # currently connected one, diagnostics is Station-wide, not
-        # per-network, so it wouldn't mean anything on any other row.
-        preview_data=_wifi_preview_tables(adapter_info, scanning, diagnostics, network.connected, network.ssid),
+        preview_footer=_browsing_hint_footer(theme, ctx.config, "wifi", network.connected, network.known),
+        preview_data=_wifi_section_preview(ctx, theme, networks, network),
     )
 
 
-def _bt_row_nav_item(device, box, row, theme, status, cfg, adapter_info, discovering) -> NavItem:
+def _bt_row_nav_item(device, box, row, theme, ctx, devices, powered) -> NavItem:
     x, y, w, h = box
     return NavItem(
         id=f"connectivity:bt:{device.id}",
         rect=(x + 1, row, w - 2, 1),
         focus_target=device.id,
         target_kind="bluetooth_device",
-        preview_text=_bt_preview_text(device, theme, status),
         preview_footer=_browsing_hint_footer(
-            theme, cfg, "bluetooth", device.connected,
-            powered=adapter_info.powered if adapter_info is not None and adapter_info.powered is not None else True,
+            theme, ctx.config, "bluetooth", device.connected, powered=powered,
             trusted=device.trusted if device.paired else None,
         ),
-        # Same reasoning _wifi_row_nav_item's own comment gives — d/n/o
-        # (here: p/a) only ever usable from INSIDE browsing, so the
-        # adapter's own current state belongs right where those
-        # controls actually live, on every row, not just the header.
-        preview_data=_bt_preview_tables(adapter_info, discovering),
+        preview_data=_bt_section_preview(ctx, theme, devices, device),
     )
+
+
+def _is_powered(adapter) -> bool:
+    """Not known counts as on: no key is hidden for a guess."""
+    return adapter is None or adapter.powered is not False
 
 
 def nav_items(box, ctx, module_name) -> list[NavItem]:
@@ -1955,22 +1839,8 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
     cfg = ctx.config
     wifi_networks = connected_first(ctx.wifi_networks) or []
     bluetooth_devices = connected_first(ctx.bluetooth_devices) or []
-    # Computed once here, not per-row inside the loop below — needed by
-    # every wifi row (level 2, see _wifi_row_nav_item's own comment on
-    # why the Device/Connection tables need to survive into browsing)
-    # for the exact same preview_table content; adapter_info alone is
-    # also read by the header's own preview_text below (the live
-    # power-toggle progress line — see _wifi_scan_preview_text), even
-    # though the header no longer carries the tables themselves (see
-    # wifi_header_item's own comment, 2026-08-17).
     adapter_info = ctx.status.get("wifi_adapter") if ctx.status is not None else None
-    scanning = bool(ctx.status.get("wifi_scanning")) if ctx.status is not None else False
-    diagnostics = ctx.status.get("wifi_diagnostics") if ctx.status is not None else None
-    # Bluetooth's own equivalents — same "wifi_adapter"/"wifi_scanning"
-    # split (see _bt_preview_tables' own docstring for why there's no
-    # "Connection" table on this side).
-    bt_adapter_info = ctx.status.get("bluetooth_adapter") if ctx.status is not None else None
-    bt_discovering = bool(ctx.status.get("bluetooth_discovering")) if ctx.status is not None else False
+    bt_powered = _is_powered(ctx.status.get("bluetooth_adapter") if ctx.status is not None else None)
 
     wifi_header_item = None
     bt_header_item = None
@@ -1997,44 +1867,22 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
             in_wifi_section = True
             wifi_header_item = NavItem(
                 id="connectivity:wifi:header", rect=(x + 1, row, w - 2, 1), target_kind="wifi_browse",
-                # ctx.wifi_networks via connected_first (which preserves
-                # None unchanged), not the local wifi_networks variable
-                # above — that one's already "or []"-normalized, which
-                # would silently turn a real poll failure into "no
-                # networks found" here instead of the real error, same
-                # None-vs-[] distinction the bt_header_item right below
-                # already protects the identical way.
-                preview_text=_wifi_scan_preview_text(connected_first(ctx.wifi_networks), ctx.wifi_error, theme, ctx.status, adapter_info),
+                # Straight from ctx: None there means it couldn't be read.
                 preview_footer=_header_enter_hint_footer(theme, cfg, "networks"),
-                # No preview_data (Device/Connection tables) at level 1
-                # — Rafi's own call, 2026-08-17: those tables are about
-                # ONE thing you're browsing/connected to, and belong
-                # once you're actually inside browsing (every real row,
-                # plus the empty-section placeholder), not stacked
-                # above the header's own "what's out there" overview,
-                # which already has plenty to show on its own.
+                preview_data=_wifi_section_preview(ctx, theme, connected_first(ctx.wifi_networks)),
             )
         elif kind == "bt_header":
             in_wifi_section = False
             bt_header_item = NavItem(
                 id="connectivity:bt:header", rect=(x + 1, row, w - 2, 1), target_kind="bluetooth_browse",
-                # ctx.bluetooth_devices directly (via connected_first,
-                # which preserves None unchanged), not the local
-                # bluetooth_devices variable above — that one's already
-                # "or []"-normalized, which would silently turn a real
-                # poll failure into "no devices found" here instead of
-                # the real error, same None-vs-[] distinction
-                # _wifi_scan_preview_text's own callers already protect.
-                preview_text=_bt_discover_preview_text(connected_first(ctx.bluetooth_devices), ctx.bluetooth_error, theme, bt_discovering),
                 preview_footer=_header_enter_hint_footer(theme, cfg, "devices"),
-                # Same reasoning as wifi_header_item above — no Device
-                # table at level 1.
+                preview_data=_bt_section_preview(ctx, theme, connected_first(ctx.bluetooth_devices)),
             )
         elif kind == "wifi_item":
-            wifi_items.append(_wifi_row_nav_item(payload, box, row, theme, ctx.status, cfg, adapter_info, scanning, diagnostics))
+            wifi_items.append(_wifi_row_nav_item(payload, box, row, theme, ctx, wifi_networks))
             wifi_rows.append(row)
         elif kind == "bt_item":
-            bt_items.append(_bt_row_nav_item(payload, box, row, theme, ctx.status, cfg, bt_adapter_info, bt_discovering))
+            bt_items.append(_bt_row_nav_item(payload, box, row, theme, ctx, bluetooth_devices, bt_powered))
             bt_rows.append(row)
         elif kind == "empty_slot":
             if in_wifi_section and wifi_empty_row is None:
@@ -2047,28 +1895,34 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
     selected_wifi_index = _selected_wifi_index(wifi_networks, ctx.selected_id)
     before_i, after_i = _section_nav_indices(len(wifi_networks), selected_wifi_index, visible_slots=visible_slots)
     if before_i is not None and wifi_rows:
-        wifi_items = [_wifi_row_nav_item(wifi_networks[before_i], box, wifi_rows[0], theme, ctx.status, cfg, adapter_info, scanning, diagnostics)] + wifi_items
+        wifi_items = [_wifi_row_nav_item(wifi_networks[before_i], box, wifi_rows[0], theme, ctx, wifi_networks)] + wifi_items
     if after_i is not None and wifi_rows:
-        wifi_items = wifi_items + [_wifi_row_nav_item(wifi_networks[after_i], box, wifi_rows[-1], theme, ctx.status, cfg, adapter_info, scanning, diagnostics)]
+        wifi_items = wifi_items + [_wifi_row_nav_item(wifi_networks[after_i], box, wifi_rows[-1], theme, ctx, wifi_networks)]
 
     selected_bt_index = _selected_bt_index(bluetooth_devices, ctx.selected_id)
     before_i, after_i = _section_nav_indices(len(bluetooth_devices), selected_bt_index, visible_slots=visible_slots)
     if before_i is not None and bt_rows:
-        bt_items = [_bt_row_nav_item(bluetooth_devices[before_i], box, bt_rows[0], theme, ctx.status, cfg, bt_adapter_info, bt_discovering)] + bt_items
+        bt_items = [_bt_row_nav_item(bluetooth_devices[before_i], box, bt_rows[0], theme, ctx, bluetooth_devices, bt_powered)] + bt_items
     if after_i is not None and bt_rows:
-        bt_items = bt_items + [_bt_row_nav_item(bluetooth_devices[after_i], box, bt_rows[-1], theme, ctx.status, cfg, bt_adapter_info, bt_discovering)]
+        bt_items = bt_items + [_bt_row_nav_item(bluetooth_devices[after_i], box, bt_rows[-1], theme, ctx, bluetooth_devices, bt_powered)]
 
     if _browsing_section == "wifi":
         if wifi_items:
             return wifi_items
         if wifi_empty_row is not None:
-            return [_empty_browsing_nav_item("wifi", wifi_empty_row, box, theme, cfg, ctx.status, adapter_info, scanning)]
+            return [_empty_browsing_nav_item(
+                "wifi", wifi_empty_row, box, theme, cfg,
+                _wifi_section_preview(ctx, theme, connected_first(ctx.wifi_networks)), _is_powered(adapter_info),
+            )]
         return []
     if _browsing_section == "bluetooth":
         if bt_items:
             return bt_items
         if bt_empty_row is not None:
-            return [_empty_browsing_nav_item("bluetooth", bt_empty_row, box, theme, cfg, ctx.status, bt_adapter_info, bt_discovering)]
+            return [_empty_browsing_nav_item(
+                "bluetooth", bt_empty_row, box, theme, cfg,
+                _bt_section_preview(ctx, theme, connected_first(ctx.bluetooth_devices)), bt_powered,
+            )]
         return []
 
     items = []

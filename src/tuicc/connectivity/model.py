@@ -91,8 +91,8 @@ class ConnectionDiagnostics:
     that exact same live session — what actually got negotiated during
     the handshake, not the network's own generic configured type. impala
     shows this live value in its own "Device" panel; tuicc shows it as
-    a separate "Connection" preview_table instead (see modules/
-    connectivity.py's own _connection_diagnostics_table()) — only ever
+    "Live security" under "Connection" instead (see modules/
+    connectivity.py's own _connection_rows()) — only ever
     meaningful for whichever row is actually connected right now, so
     unlike AdapterInfo this isn't device-wide.
 

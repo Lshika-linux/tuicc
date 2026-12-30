@@ -174,7 +174,7 @@ A wifi passphrase overlay's "waiting" state must stay open until the real connec
 
 An unknown wifi network shows a "[new] " *prefix*, not a " (new)" suffix — a prefix reads as a real label attached to the name ("this row is new"), where a suffix could get pushed out of view entirely by a long SSID. Signal bars get their own color independent of the row's selection/dim styling (accent when connected, plain text color otherwise, never dimmed) so signal strength stays legible to scan regardless of which row is currently selected.
 
-`_action_progress_line()` (a hover-preview line reflecting a live connect/disconnect attempt for one specific item) exists because pressing Enter on a network/device previously gave no feedback beyond the row's own blink, and no way to tell *why* it failed. It uses `get_action_error_for()`, not the plain per-domain `get_action_error()`, because many networks/devices share one "wifi"/"bluetooth" domain — without the per-item key, an old network's stale error would bleed onto whatever's selected now. `_wifi_scan_preview_text()` similarly shows the *full* network list on hover, not just the visible-slots window the scrollable section itself shows, since the box's own row budget can't show everything at once.
+`_action_progress_line()` (a hover-preview line reflecting a live connect/disconnect attempt for one specific item) exists because pressing Enter on a network/device previously gave no feedback beyond the row's own blink, and no way to tell *why* it failed. It uses `get_action_error_for()`, not the plain per-domain `get_action_error()`, because many networks/devices share one "wifi"/"bluetooth" domain — without the per-item key, an old network's stale error would bleed onto whatever's selected now. The preview shows the *full* network list, not just the visible-slots window of the box, see [one preview for both states](#connectivity-one-preview).
 
 ## sysmon's compact stats grid: layout, formatting, and per-metric choices {#sysmon-stats-grid}
 
@@ -541,6 +541,20 @@ Follow-on to the preview_data/PREVIEW_RENDERERS registry above, and the very fir
 
 Unlike WiFi (two backends, iwd + NetworkManager — everything doubled), Bluetooth has exactly one backend (`bluez.py`), so this landed with no duplication burden.
 
+## Connectivity's preview is the same before and after Enter {#connectivity-one-preview}
+
+**What:** the list of all networks (or devices) on the left, details on the right, for the header, every row and the empty section alike (`SectionPreview`, drawn by `connectivity.draw_preview()`). Entering a section adds the bar and changes the keys in the footer. Nothing moves. Before that the details are those of the connected network.
+
+**Why:** Enter used to replace the list with the details of one network, two pictures that had nothing in common (2026-12-30). A side-by-side panel had been taken out again in August because it repeats the rows of the module's own box. It still does, but the box has room for `connectivity_visible_slots` of them, three by default, and the preview for all.
+
+**What keeps things in place:** the width of the list depends on the box only, not on the names in it; the labels have a fixed width; the row below the first heading is always there and holds "Connecting…" or the error; the footer is one line, which `preview.py` breaks between two keys where the box is too narrow.
+
+**Too narrow for both** (`MIN_DETAIL_WIDTH`): the list comes first, the start of the details goes below it.
+
+**When the backend stops answering** while a section is entered, tuicc leaves it and selects its header, whose preview shows the error. It used to end up on a workspace.
+
+This replaces the "Device" and "Connection" tables the sections above mention.
+
 ## A Bluetooth device connects by itself only once the user trusts it {#bluetooth-trust}
 
 **Why:** bluez lets a paired device connect by itself only when it is `Trusted`. About any other it asks the default agent, which is tuicc (`AuthorizeService`, one call for each service), and tuicc always refused without a word. On the maintainer's laptop a pair of headphones was turned away on 34 days before anybody knew why (bluetoothd's journal, August to December 2026).
@@ -557,7 +571,7 @@ Unlike WiFi (two backends, iwd + NetworkManager — everything doubled), Bluetoo
 
 ## Connectivity header Scan/Browse: level-1.5 expand, not a keybind, not simultaneous {#connectivity-header-expand}
 
-Same session as the Bluetooth adapter table above, later on: Rafi's own report — the header's own preview (`_wifi_scan_preview_text`/`_bt_discover_preview_text`) shows the full "Available networks/devices" overview, genuinely useful for finding one entry among many, but there was no way to trigger a scan from level 1 (before browsing) without first committing to Enter (which replaces that same overview with the cramped windowed row list). This used to just work (Enter on the header directly triggered a scan, pre-level-2-browsing) — level-2 browsing repurposed Enter to mean "browse" instead, losing the level-1 scan trigger as a side effect nobody had actually decided to give up.
+Same session as the Bluetooth adapter table above, later on: Rafi's own report — the header's own preview shows the full "Available networks/devices" overview, genuinely useful for finding one entry among many, but there was no way to trigger a scan from level 1 (before browsing) without first committing to Enter (which replaces that same overview with the cramped windowed row list). This used to just work (Enter on the header directly triggered a scan, pre-level-2-browsing) — level-2 browsing repurposed Enter to mean "browse" instead, losing the level-1 scan trigger as a side effect nobody had actually decided to give up.
 
 **A plain keybind (`s`, reusing browsing's own `scan` key) was tried and reverted the same session.** It works fine INSIDE browsing (a genuine mode_stack claim there — the whole reason that tier exists at all, per this module's own "level-2 browsing" docstring, is to make a dedicated key safe to bind without colliding with anything). At level 1 it's a different story: nothing claims input there, so VISION.md's "launcher owns unclaimed typing" identity commitment means ANY plain printable key belongs to the launcher's own ambient "start typing anywhere" claim — intercepting `s` specifically while the header is selected silently broke that promise for exactly that one key. Found live by Rafi, not theorized.
 

@@ -957,6 +957,21 @@ def test_connectivity_browsing_stays_in_the_list_when_the_selected_network_goes_
         connectivity_mode.stop_browsing()
 
 
+@pytest.mark.parametrize("section, header", [("wifi", "connectivity:wifi:header"), ("bluetooth", "connectivity:bt:header")])
+def test_connectivity_shows_why_it_stopped_browsing(tmp_path, monkeypatch, section, header):
+    # The generic recovery would select a workspace, and the error be gone.
+    app = _app(tmp_path, monkeypatch, status=_FakeStatusWorker(errors={section: "iwd is gone"}))
+    connectivity_mode.start_browsing(section)
+    try:
+        loop_state = LoopState(mode_stack=["normal", "connectivity_browsing"], active_module="connectivity",
+                               selected_id=header.replace("header", "empty"))
+        frame = _frame(app, loop_state)
+        assert not connectivity_mode.is_browsing()
+        assert (loop_state.active_module, frame.selected_item.id) == ("connectivity", header)
+    finally:
+        connectivity_mode.stop_browsing()
+
+
 @pytest.mark.parametrize("focus_id", ["2", None])  # None: whichever has the focus
 def test_launcher_placement_options_reflect_live_existing_groups(tmp_path, monkeypatch, focus_id):
     provider = _FakeProvider(state=WMState(focused_region_id="2"))

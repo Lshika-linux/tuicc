@@ -242,79 +242,6 @@ def draw_box_outline(stdscr, y, x, h, w, color_pair=0, title=None):
         pass
 
 
-def draw_table_box(stdscr, y, x, h, w, title, rows, header_color=0, value_color=0, border_color=0):
-    """A bordered box (draw_box_outline, with `title` cut into the top
-    border) holding one or more header+value row pairs, column-aligned
-    within each row — for a boxed "info panel" table (modules/
-    connectivity.py's own WiFi device/connection info is the first
-    consumer, modeled on impala's own bordered "Device" panel rather
-    than plain stacked preview_text lines). `rows` is
-    [[(label, value), ...], ...] — a list of rows, each row itself a
-    list of columns drawn side by side; each column's own width is
-    max(len(label), len(value)), rows stacked top to bottom. Originally
-    single-row only; generalized (2026-08-15) once the WiFi "Connection"
-    table grew past one row's comfortable width — a single-row table is
-    just rows=[columns], the only shape every caller used before that.
-    A row that doesn't fit the box's own height is skipped entirely,
-    not partially drawn — same "degrade, don't corrupt" tolerance every
-    other primitive here has for a too-small box.
-
-    A stretched-gap version of this (columns spread evenly across the
-    row's own full width) was tried live, 2026-08-16, and reverted the
-    same day — Rafi's own call, back to the plain fixed gap WiFi's own
-    tables already used. That same live round DID find and fix a real,
-    separate bug though: header_line/value_line used to be centered
-    INDEPENDENTLY of each other, each via its own centered_x() call —
-    fine as long as both lines end up the same length after their own
-    .rstrip(), which silently stops holding the moment one column's
-    header and value differ a lot in length (Bluetooth's own "Address"
-    column: label "Address" is 7 chars, a real MAC address is 17 —
-    .rstrip() left header_line shorter than value_line by exactly that
-    difference), producing two rows centered at two DIFFERENT x
-    offsets — the header and value visibly not starting at the same
-    place, the bug that motivated the stretched-gap experiment in the
-    first place even though the real cause had nothing to do with gap
-    width. Fixed by centering ONCE, before either line's own trailing
-    whitespace is stripped (both lines share the identical un-stripped
-    length by construction — same col_widths, same gap), and drawing
-    both lines at that one shared x.
-
-    Padding uses plain str.ljust (character count, not display_width)
-    deliberately, unlike wc_truncate elsewhere in this codebase: every
-    realistic column here (interface name, MAC address, "station",
-    vendor string) is effectively ASCII, not user-typed/uncontrolled
-    text the way an SSID or window title is — the extra wide-character-
-    aware padding machinery those need would be unexercised complexity
-    here.
-    """
-    draw_box_outline(stdscr, y, x, h, w, border_color, title=title)
-    if h < 3 or w < 3 or not rows:
-        return
-    inner_w = max(w - 2, 0)
-    for i, columns in enumerate(rows):
-        if not columns:
-            continue
-        header_y = y + 1 + i * 2
-        value_y = y + 2 + i * 2
-        if value_y > y + h - 2:
-            break
-        col_widths = [max(len(label), len(value)) for label, value in columns]
-        gap = "   "
-        header_line = gap.join(label.ljust(width) for (label, _value), width in zip(columns, col_widths))
-        value_line = gap.join(value.ljust(width) for (_label, value), width in zip(columns, col_widths))
-        # Same un-stripped length by construction — one shared x for
-        # both lines, computed before either one's own trailing
-        # whitespace is trimmed (see this function's own docstring for
-        # the misalignment this avoids).
-        shared_x = centered_x(x + 1, inner_w, header_line)
-        header_line = wc_truncate(header_line.rstrip(), inner_w)
-        value_line = wc_truncate(value_line.rstrip(), inner_w)
-        try:
-            stdscr.addstr(header_y, shared_x, header_line, header_color | curses.A_BOLD)
-            stdscr.addstr(value_y, shared_x, value_line, value_color)
-        except curses.error:
-            pass
-
 
 def draw_corner_marks(stdscr, y, x, h, w, color_pair=0, arm=1):
     """Open corner brackets — a short horizontal + vertical arm at each
@@ -389,16 +316,8 @@ def draw_centered_lines(stdscr, box, lines):
     Once the 2-column path triggers, the FIRST line is drawn as a
     standalone header — centered across the FULL inner width, on its
     own row, exempt from the column split — rather than becoming just
-    another entry in whichever column it happens to land in. Found
-    live, 2026-08-16: WiFi's own "Available networks [16]" title
-    (deliberately lines[0] — see _wifi_scan_preview_text's own
-    docstring) landed inside the narrower LEFT column once enough
-    networks triggered the overflow path, left-aligned there instead
-    of centered across the whole box — the single-column path above
-    already centers a first line correctly; this closes the identical
-    gap for the overflow path. A first line is a reasonable thing to
-    treat as a header for ANY caller whose content overflows this far,
-    not just WiFi's — the single-column (common) case is completely
+    another entry in whichever column it happens to land in: the first line of
+    a text this long is its title. The single-column (common) case is completely
     unaffected.
     """
     x, y, w, h = box

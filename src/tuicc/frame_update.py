@@ -422,6 +422,9 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     # pops on its own, same load-bearing-else safety net resize_mode.
     # handle_editing_key's own fallback already relies on.
     if connectivity_mode.is_browsing() and status_worker.get_error(connectivity_mode.browsing_section()):
+        # Its header, which says what is wrong. The item is gone, and
+        # the recovery below would select a workspace.
+        loop_state.selected_id = connectivity_mode.header_id(connectivity_mode.browsing_section())
         connectivity_mode.stop_browsing()
 
     # Read once for the whole frame: another thread replaces these lists,
