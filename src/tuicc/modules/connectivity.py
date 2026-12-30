@@ -1194,7 +1194,8 @@ def draw(stdscr, box, ctx, module_name):
             # that's obvious at a glance, not just discoverable by
             # trying to Tab onto one and nothing happening.
             browsable = _browsing_section == "wifi"
-            bars = _signal_bars(network.signal)
+            # In a tiny box the name is worth more than the signal.
+            bars = _signal_bars(network.signal) if inner_w >= 3 + SIGNAL_SEGMENTS + 4 else ""
             # "[new] " prefix, not a " (new)" suffix — see
             # CLAUDE/NOTES/design-decisions.md#connectivity-module-design.
             display_name = ("[new] " if not network.known else "") + network.ssid

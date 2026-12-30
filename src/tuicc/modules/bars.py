@@ -193,6 +193,7 @@ def draw(stdscr, box, ctx, module_name):
         return
 
     inner_w = max(w - 2, 0)
+    specs = specs[:(inner_w + BAR_GAP) // (BAR_W + BAR_GAP)]  # as many as fit
     total_w = len(specs) * BAR_W + (len(specs) - 1) * BAR_GAP
     start_x = x + 1 + max((inner_w - total_w) // 2, 0)
 

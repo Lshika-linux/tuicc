@@ -111,6 +111,25 @@ def test_draw_all_populated_state_small_terminal(tmp_path, monkeypatch):
     _draw_all_does_not_crash(cfg, state, term_width=80, term_height=24, focus_id=state.focused_region_id)
 
 
+@pytest.mark.parametrize("module", render.MODULES)
+def test_a_module_stays_inside_even_a_tiny_box(tmp_path, monkeypatch, module):
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    state = _sway_fixture_state()
+    layout, outside = SimpleNamespace(boxes=[SimpleNamespace(name=module)]), set()
+    for w in range(1, 45):
+        for h in range(1, 13):
+            ctx = _ctx(cfg, state=state, focus_id=state.focused_region_id)
+            ctx.wifi_networks = [WifiNetwork("Home", True, 80, True), WifiNetwork("Cafe", False, 30, False)]
+            ctx.bluetooth_devices = [BluetoothDevice("AA", "Headphones", True, 80, True, True)]
+            stdscr = _FakeStdscr()
+            render.draw_all(stdscr, layout, {module: (50, 50, w, h)}, ctx)
+            outside |= {
+                (w, text) for row, col, text, _color in stdscr.calls
+                if text and not (50 <= row < 50 + h and 50 <= col and col + render_utils.display_width(text) <= 50 + w)
+            }
+    assert outside == set()
+
+
 # ---------- targeted pass: one test per non-default UI state ----------
 # draw_all() above only ever reaches each module's default/browsing-
 # level render. These hit the mode_stack tiers and two-level

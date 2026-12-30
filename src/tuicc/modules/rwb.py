@@ -157,9 +157,12 @@ def draw(stdscr, box, ctx, module_name):
 
     try:
         stdscr.addstr(y + 1, time_x, time_str, theme.get("accent", 0))
-        stdscr.addstr(y + 2, date_x, date_str, theme.get("text", 0))
+        if h >= 4:
+            stdscr.addstr(y + 2, date_x, date_str, theme.get("text", 0))
     except curses.error:
         pass
+    if h < 5:
+        return
 
     weather_line, weather_color = _weather_line(ctx)
     if weather_line is not None:

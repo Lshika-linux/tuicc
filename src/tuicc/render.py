@@ -49,7 +49,7 @@ from tuicc.modules import (
     sysmon,
 )
 from tuicc.actions import BASE_HANDLERS
-from tuicc.render_utils import turned_down
+from tuicc.render_utils import draw_box_outline, turned_down
 
 
 MODULES = {
@@ -113,6 +113,10 @@ ACTION_HANDLERS.update(media.HANDLERS)
 ACTION_HANDLERS.update(sysmon.HANDLERS)
 
 
+# A smaller box has no room for anything but its frame.
+MIN_WIDTH, MIN_HEIGHT = 5, 3
+
+
 def draw_all(stdscr, layout, boxes, ctx):
     others_ctx, lit = ctx, ()
     if ctx.question_has_keys or ctx.search_has_keys:
@@ -131,6 +135,9 @@ def draw_all(stdscr, layout, boxes, ctx):
             # would otherwise need to defend against individually.
             continue
         module_ctx = ctx if module_box.name in lit else others_ctx
+        if w < MIN_WIDTH or h < MIN_HEIGHT:
+            draw_box_outline(stdscr, y, x, h, w, (module_ctx.theme or {}).get("border", 0))
+            continue
         draw_fn(stdscr, boxes[module_box.name], module_ctx, module_box.name)
 
 

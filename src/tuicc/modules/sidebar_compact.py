@@ -28,7 +28,7 @@ focusable items are — the core never guesses a module's internal layout.
 import curses
 
 from tuicc.navigation import NavItem
-from tuicc.render_utils import draw_box_outline, centered_x, turned_down
+from tuicc.render_utils import draw_box_outline, centered_x, turned_down, wc_truncate
 from tuicc.modules.sidebar import shown_as_selected, slot_ids
 from tuicc.wm_config_parser import resolve_workspace_target, workspace_display_label
 
@@ -93,8 +93,8 @@ def draw(stdscr, box, ctx, module_name):
         cx = centered_x(x + 1, inner_w, content)
 
         try:
-            stdscr.addstr(row, cx, dot, dot_color)
-            stdscr.addstr(row, cx + 2, display_id, num_color | curses.A_BOLD)
+            stdscr.addstr(row, cx, dot[:inner_w], dot_color)
+            stdscr.addstr(row, cx + 2, wc_truncate(display_id, max(inner_w - 2, 0)), num_color | curses.A_BOLD)
         except curses.error:
             pass
 

@@ -321,7 +321,7 @@ def _draw_workspace(stdscr, box, ctx):
         # Bottom-right of the WHOLE outer preview box, near its own
         # corner marks — one aggregate count, not one label per group.
         total_count = sum(len(members) for _gx, _gy, _gw, _gh, members in too_small_groups)
-        message = f"+{total_count} window{'s' if total_count != 1 else ''}, too small"
+        message = wc_truncate(f"+{total_count} window{'s' if total_count != 1 else ''}, too small", w - 4)
         try:
             stdscr.addstr(y + h - 1, x + w - display_width(message) - 2, message, urgent_color)
         except curses.error:
