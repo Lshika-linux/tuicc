@@ -1,12 +1,18 @@
-"""Tests for layout_engine.py — pure per-box ratio -> absolute cell
-math. No coordination between boxes: what a box specifies is exactly
-what it gets, regardless of what its neighbors do.
+"""Tests for layout_engine.py: ratios to cells.
+
+The first part is for layouts without a size of their own, where each box
+gets what it asks for. The last part is for layouts that know the terminal
+they were made for.
 """
+
+import tomllib
+from collections import Counter
 
 import pytest
 
-from tuicc.layout import Layout, ModuleBox
-from tuicc.layout_engine import compute_boxes
+from tuicc import config
+from tuicc.layout import Layout, ModuleBox, boxes_to_toml_data
+from tuicc.layout_engine import compute_boxes, use_size_on_screen
 
 
 def test_ratio_w_h_scale_with_terminal_size():
@@ -388,3 +394,107 @@ def test_real_preset_1_loads_and_every_box_is_within_bounds(tmp_path, monkeypatc
         assert 0 <= y <= 40
         assert w > 0
         assert h > 0
+
+
+# ---------- a layout that knows its terminal: touching boxes stay together ----------
+
+def _packaged_layout(number, control_rows=None):
+    data = tomllib.loads((config.PACKAGED_PRESETS_DIR / f"{number}.toml").read_text())
+    layout = config._build_layout(data, number)
+    for box in layout.boxes:
+        if box.name == "control" and control_rows is not None:
+            box.fh = control_rows
+    return layout
+
+
+def _covered(boxes, width, height):
+    """How many boxes there are on each cell, as {number of boxes: cells}."""
+    cells = Counter()
+    for x, y, w, h in boxes.values():
+        assert 0 <= x and 0 <= y and x + w <= width and y + h <= height
+        cells.update((row, col) for row in range(y, y + h) for col in range(x, x + w))
+    counts = Counter(cells.values())
+    counts[0] = width * height - len(cells)
+    return {number: cells for number, cells in counts.items() if cells}
+
+
+@pytest.mark.parametrize("control_rows", [3, 5, 8])
+def test_packaged_layout_at_its_own_size(control_rows):
+    boxes = compute_boxes(_packaged_layout(1, control_rows), 192, 51)
+
+    assert boxes == {
+        "winrestore": (0, 0, 36, 5), "sidebar": (0, 5, 36, 40 - control_rows),
+        "control": (0, 45 - control_rows, 36, control_rows), "power_menu": (0, 45, 36, 6),
+        "launcher": (36, 0, 141, 5), "preview": (36, 5, 141, 35), "rwb": (177, 0, 15, 5), "bars": (177, 5, 15, 35),
+        "connectivity": (36, 40, 40, 11), "media": (76, 40, 58, 11), "sysmon": (134, 40, 58, 11),
+    }
+
+
+@pytest.mark.parametrize("control_rows", [3, 8])
+@pytest.mark.parametrize("number", [1, 2])
+@pytest.mark.parametrize("size", [
+    (80, 24), (100, 30), (120, 40), (160, 45), (177, 55), (191, 51), (193, 52), (213, 60), (240, 67), (284, 84), (384, 108),
+])
+def test_packaged_layouts_fill_every_terminal(number, size, control_rows):
+    assert _covered(compute_boxes(_packaged_layout(number, control_rows), *size), *size) == {1: size[0] * size[1]}
+
+
+def _two_columns(**size):
+    return Layout(boxes=[
+        ModuleBox(name="list", x=0.0, y=0.0, w=0.3, h=0.8),
+        ModuleBox(name="toggles", x=0.0, y=0.8, w=0.3, fh=8),
+        ModuleBox(name="preview", x=0.4, y=0.0, w=0.6, h=0.5),
+    ], **size)
+
+
+def test_a_space_that_was_left_on_purpose_stays():
+    boxes = compute_boxes(_two_columns(cols=100, rows=40), 200, 80)
+
+    assert boxes == {"list": (0, 0, 60, 72), "toggles": (0, 72, 60, 8), "preview": (80, 0, 120, 45)}
+
+
+def test_a_layout_without_a_size_is_only_scaled():
+    boxes = compute_boxes(_two_columns(), 200, 80)
+
+    assert boxes["list"] == (0, 0, 60, 64)
+    assert boxes["toggles"] == (0, 64, 60, 8)
+
+
+def test_the_simple_rules_apply_if_the_boxes_do_not_fit():
+    # The two fixed boxes need all 20 rows, thus nothing remains for the list.
+    boxes = [ModuleBox(name="list", x=0.0, y=0.0, w=1.0, h=0.5),
+             ModuleBox(name="a", x=0.0, y=0.5, w=1.0, fh=10), ModuleBox(name="b", x=0.0, y=0.75, w=1.0, fh=10)]
+
+    assert compute_boxes(Layout(boxes=boxes, cols=80, rows=40), 80, 20) == compute_boxes(Layout(boxes=boxes), 80, 20)
+
+
+def test_fixed_boxes_over_the_full_height_keep_their_size():
+    boxes = [ModuleBox(name="a", x=0.0, y=0.0, w=1.0, fh=10), ModuleBox(name="b", x=0.0, y=0.5, w=1.0, fh=10)]
+
+    result = compute_boxes(Layout(boxes=boxes, cols=80, rows=20), 80, 30)
+
+    assert [rect[3] for rect in result.values()] == [10, 10]
+
+
+@pytest.mark.parametrize("size", [(120, 40), (213, 60), (240, 67)])
+def test_use_size_on_screen_changes_nothing_on_the_screen(size):
+    layout = _packaged_layout(1, 8)
+    before = compute_boxes(layout, *size)
+
+    use_size_on_screen(layout, *size)
+
+    assert (layout.cols, layout.rows) == size
+    assert compute_boxes(layout, *size) == before
+    # Saved and loaded again, it is still the same.
+    data = {"preset": {"cols": size[0], "rows": size[1]}, **boxes_to_toml_data(layout.boxes)}
+    assert compute_boxes(config._build_layout(data, 1), *size) == before
+
+
+def test_use_size_on_screen_keeps_a_box_that_has_no_room():
+    layout = Layout(boxes=[ModuleBox(name="list", x=0.0, y=0.0, w=1.0, h=0.5),
+                           ModuleBox(name="table", x=0.0, y=0.5, w=1.0, fh=20)], cols=80, rows=40)
+    assert compute_boxes(layout, 80, 20)["list"][3] == 0
+
+    use_size_on_screen(layout, 80, 20)
+
+    assert layout.boxes[0].h == 0.5

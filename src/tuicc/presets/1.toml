@@ -13,6 +13,10 @@
 # Use fh for lists, which need a number of rows. Use h for boxes that
 # can have any size, such as the sidebar and the preview.
 #
+# cols and rows in [preset] are the terminal size that the layout was made
+# for. In a larger or smaller terminal, boxes that touch at this size
+# continue to touch. F3 and F5 write the size of your terminal here.
+#
 # If the terminal is too small, boxes with fw or fh keep their size, and
 # the others become smaller or disappear.
 #
@@ -20,15 +24,18 @@
 # saves it and F5 saves it as a new preset.
 #
 # tuicc can select a preset by the size of the terminal, for example if
-# you use the same config on two computers. Add this to each preset that
-# it can select:
+# you use the same config on two computers. Add this to [preset] in each
+# preset that it can select:
 #
-#   [preset]
 #   min_cols = 200
 #   min_rows = 50
 #
 # tuicc then uses the largest one that fits. If none fits, it uses the
 # preset from config.toml.
+
+[preset]
+cols = 192
+rows = 51
 
 [[box]]
 name = "winrestore"

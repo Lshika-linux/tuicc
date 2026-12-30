@@ -13,6 +13,11 @@ Each axis has two possible units, and a box must use one of them:
 If the terminal is too small, layout_engine.py moves or shrinks boxes on the
 screen. The values here do not change.
 
+cols, rows: the terminal size that the layout was made for. At a different
+size, boxes that touch at that size continue to touch, see
+layout_engine.py. A preset without them has None, and its boxes are only
+scaled.
+
 fh_auto: fh is calculated from the content of the module at each load, see
 render.apply_auto_fh() and the required_fh() of the modules. Thus the box
 also fits when the user adds a toggle. When the user changes the height in
@@ -32,12 +37,15 @@ class ModuleBox:
     fw: int | None = None  # fixed number of columns
     fh: int | None = None  # fixed number of rows
     fh_auto: bool = False  # calculate fh from the content
+    made_with_fh: int | None = None  # fh in the preset file, if fh_auto changed it
     clickable: bool = True
 
 
 @dataclass
 class Layout:
     boxes: list[ModuleBox] = field(default_factory=list)
+    cols: int | None = None  # the terminal size the layout was made for
+    rows: int | None = None
 
 
 def boxes_to_toml_data(boxes: list[ModuleBox]) -> dict:

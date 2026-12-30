@@ -1247,3 +1247,33 @@ def test_set_theme_colors_rewrites_every_given_role(tmp_path, monkeypatch):
     assert values["accent"] == "magenta"
     assert values["border"] == "#111111"
     assert values["text"] == "white"  # untouched — not in the given dict
+
+
+# ---------- the terminal size that a preset was made for ----------
+
+BOX = {"box": [{"name": "sidebar", "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}]}
+
+
+def test_a_preset_can_have_no_size():
+    layout = config_module._build_layout({**BOX, "preset": {"min_cols": 80, "min_rows": 20}}, 1)
+
+    assert (layout.cols, layout.rows) == (None, None)
+
+
+@pytest.mark.parametrize("meta", [{"cols": 80}, {"rows": 20}, {"cols": 0, "rows": 20}, {"cols": "80", "rows": 20}, {"cols": True, "rows": 1}])
+def test_a_wrong_size_is_an_error(meta):
+    with pytest.raises(ValueError, match="cols and rows"):
+        config_module._build_layout({**BOX, "preset": meta}, 1)
+
+
+def test_saving_writes_the_size_and_keeps_the_rest_of_the_table(tmp_path, monkeypatch):
+    monkeypatch.setattr(config_module, "USER_PRESETS_DIR", tmp_path)
+    (tmp_path / "1.toml").write_text("[preset]\nmin_cols = 80\nmin_rows = 20\ncols = 90\nrows = 30\n")
+    layout = config_module._build_layout(BOX, 1)
+    layout.cols, layout.rows = 192, 51
+
+    config_module.save_layout_to_preset(layout, 1)
+
+    saved = config_module.load_toml(tmp_path / "1.toml")
+    assert saved["preset"] == {"min_cols": 80, "min_rows": 20, "cols": 192, "rows": 51}
+    assert config_module._build_layout(saved, 1).rows == 51

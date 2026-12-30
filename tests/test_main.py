@@ -213,7 +213,7 @@ def test_do_save_layout_writes_and_shows_a_toast(tmp_path, monkeypatch):
     resize = ResizeState()
     main.do_enter_resize(resize)
 
-    main.do_save_layout(loop_state, cfg, resize)
+    main.do_save_layout(loop_state, cfg, resize, 192, 51)
 
     assert loop_state.resize_message == f"Saved preset {cfg.preset_number}"
     assert resize.active is False  # exit_edit_mode() ends the whole session
@@ -225,7 +225,7 @@ def test_do_new_preset_forks_a_new_preset_number(tmp_path, monkeypatch):
     loop_state = LoopState()
     resize = ResizeState()
 
-    main.do_new_preset(loop_state, cfg, resize)
+    main.do_new_preset(loop_state, cfg, resize, 192, 51)
 
     assert cfg.preset_number != original_number
     assert loop_state.resize_message == f"Saved as new preset {cfg.preset_number}"
@@ -235,7 +235,7 @@ def test_do_cycle_preset_switches_to_the_next_available_preset(tmp_path, monkeyp
     cfg = load_packaged_default_config(tmp_path, monkeypatch)
     loop_state = LoopState()
     resize = ResizeState()
-    main.do_new_preset(loop_state, cfg, resize)  # now there are 2 presets to cycle between
+    main.do_new_preset(loop_state, cfg, resize, 192, 51)  # now there are 2 presets to cycle between
     first_after_fork = cfg.preset_number
 
     main.do_cycle_preset(loop_state, cfg, resize)
@@ -279,8 +279,8 @@ def _rename_slot(loop_state, cfg, resize, help_state):
 
 
 @pytest.mark.parametrize("do, message", [
-    (lambda state, cfg, resize, help_state: main.do_save_layout(state, cfg, resize), "Layout not saved: 1.toml"),
-    (lambda state, cfg, resize, help_state: main.do_new_preset(state, cfg, resize), "Preset not saved: 3.toml"),
+    (lambda state, cfg, resize, help_state: main.do_save_layout(state, cfg, resize, 192, 51), "Layout not saved: 1.toml"),
+    (lambda state, cfg, resize, help_state: main.do_new_preset(state, cfg, resize, 192, 51), "Preset not saved: 3.toml"),
     (lambda state, cfg, resize, help_state: main.do_cycle_preset(state, cfg, resize), "preset 2, but tuicc will start with the old one: config.toml"),
     (_cycle_theme, "Applied Dracula, but not saved: config.toml"),
     (_edit_color, "Color not saved: config.toml"),
@@ -304,7 +304,7 @@ def test_new_preset_is_there_even_if_config_toml_cant_be_changed(tmp_path, monke
     _config_dir_is_read_only(monkeypatch, only="config.toml")
     loop_state = LoopState()
 
-    main.do_new_preset(loop_state, cfg, ResizeState())
+    main.do_new_preset(loop_state, cfg, ResizeState(), 192, 51)
 
     assert cfg.preset_number == 3
     assert (tmp_path / "presets" / "3.toml").exists()
@@ -322,7 +322,7 @@ def test_new_preset_is_there_even_if_config_toml_cant_be_changed(tmp_path, monke
 ])
 def test_cycling_presets_gets_past_a_broken_one(tmp_path, monkeypatch, broken, reason):
     cfg = load_packaged_default_config(tmp_path, monkeypatch)
-    main.do_new_preset(LoopState(), cfg, ResizeState())
+    main.do_new_preset(LoopState(), cfg, ResizeState(), 192, 51)
     assert cfg.preset_number == 3
     main.do_cycle_preset(LoopState(), cfg, ResizeState())
     assert cfg.preset_number == 1
@@ -1315,7 +1315,7 @@ def test_handle_spawn_picker_choosing_a_module_hands_off_to_box_editing(tmp_path
 
     # resize_mode.choose() picks by digit position ("1" == choices[0]),
     # not Enter — see its own docstring.
-    still_claiming = main.handle_spawn_picker(ord("1"), loop_state, cfg, spawn_picker, resize)
+    still_claiming = main.handle_spawn_picker(ord("1"), loop_state, cfg, spawn_picker, resize, 192, 51)
 
     assert still_claiming is True
     assert loop_state.mode_stack[-1] == "resize_editing"

@@ -47,6 +47,7 @@ from tuicc.wm_config_parser import bare_workspace_id, resolve_workspace_target
 from tuicc.actions import spawn_detached, handle_pending_confirm, dispatch_action
 from tuicc.launch_trace import LAUNCH_ENV
 from tuicc.layout import ModuleBox
+from tuicc.layout_engine import use_size_on_screen
 from tuicc.navigation import (
     resolve_selection,
     global_shortcut_item,
@@ -460,7 +461,8 @@ def handle_help(key, loop_state, cfg, help_state, stdscr, app):
 
 # resize_message and resize_message_until always change together.
 
-def do_save_layout(loop_state, cfg, resize):
+def do_save_layout(loop_state, cfg, resize, term_width, term_height):
+    use_size_on_screen(cfg.layout, term_width, term_height)
     with file_errors_shown(loop_state, "Layout not saved"):
         save_layout_to_preset(cfg.layout, cfg.preset_number)
         show_toast(loop_state, f"Saved preset {cfg.preset_number}", 3.0)
@@ -492,9 +494,10 @@ def handle_help_colors(key, loop_state, cfg, help_state, stdscr, app):
     return True
 
 
-def do_new_preset(loop_state, cfg, resize):
+def do_new_preset(loop_state, cfg, resize, term_width, term_height):
     # Save the layout as a new preset. The layout does not change, so
     # active_module stays correct.
+    use_size_on_screen(cfg.layout, term_width, term_height)
     with file_errors_shown(loop_state, "Preset not saved"):
         new_number = save_new_preset(cfg.layout)
         cfg.preset_number = new_number
@@ -702,7 +705,7 @@ def handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app)
     return True
 
 
-def handle_spawn_picker(key, loop_state, cfg, spawn_picker, resize):
+def handle_spawn_picker(key, loop_state, cfg, spawn_picker, resize, term_width, term_height):
     choice = resize_mode.choose(spawn_picker, key)
     if choice is not None:
         # If the module can calculate its height, use that in place of the
@@ -712,6 +715,8 @@ def handle_spawn_picker(key, loop_state, cfg, spawn_picker, resize):
                                  fh=AUTO_FH_PROVIDERS[choice](cfg), fh_auto=True)
         else:
             new_box = ModuleBox(name=choice, x=0.4, y=0.4, w=0.2, h=0.2)
+        if cfg.layout.cols is not None:
+            use_size_on_screen(cfg.layout, term_width, term_height)
         cfg.layout.boxes.append(new_box)
         loop_state.active_module = choice
         # Remove "spawn_picker" before "resize_editing" is added. The code
@@ -824,9 +829,9 @@ def main(stdscr):
     HANDOFF_TARGETS = {
         "spawn_box": lambda: do_spawn_picker(loop_state, cfg, spawn_picker),
         "resize": lambda: do_enter_resize(resize),
-        "save_layout": lambda: do_save_layout(loop_state, cfg, resize),
+        "save_layout": lambda: do_save_layout(loop_state, cfg, resize, term_width, term_height),
         "cycle_preset": lambda: do_cycle_preset(loop_state, cfg, resize),
-        "new_preset": lambda: do_new_preset(loop_state, cfg, resize),
+        "new_preset": lambda: do_new_preset(loop_state, cfg, resize, term_width, term_height),
         "help": lambda: do_enter_help(loop_state, help_state),
     }
 
@@ -857,7 +862,7 @@ def main(stdscr):
         "help": lambda key: handle_help(key, loop_state, cfg, help_state, stdscr, app),
         "help_colors": lambda key: handle_help_colors(key, loop_state, cfg, help_state, stdscr, app),
         "launcher": lambda key: handle_launcher(key, loop_state, cfg, state, launcher, provider, moves, app),
-        "spawn_picker": lambda key: handle_spawn_picker(key, loop_state, cfg, spawn_picker, resize),
+        "spawn_picker": lambda key: handle_spawn_picker(key, loop_state, cfg, spawn_picker, resize, term_width, term_height),
         "resize_editing": lambda key: handle_resize_editing(
             key, loop_state, resize, cfg, direction_keys, boxes, term_width, term_height, HANDOFF_TARGETS
         ),
@@ -975,6 +980,9 @@ def main(stdscr):
                 if key == cfg.keybinds["confirm"] and loop_state.active_module is not None:
                     box = next((b for b in cfg.layout.boxes if b.name == loop_state.active_module), None)
                     if box is not None:
+                        # A layout without a size stays so until it is saved.
+                        if cfg.layout.cols is not None:
+                            use_size_on_screen(cfg.layout, term_width, term_height)
                         do_enter_box_editing(loop_state, resize, box)
                     continue
                 elif key == cfg.keybinds["delete_box"] and loop_state.active_module is not None:

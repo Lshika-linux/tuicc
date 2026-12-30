@@ -199,10 +199,26 @@ def _build_layout(data: dict, preset_number: int) -> Layout:
             h=h,
             fh=fh,
             fh_auto=fh_auto,
+            made_with_fh=fh if fh_auto else None,
         )
         boxes.append(box)
 
-    return Layout(boxes=boxes)
+    cols, rows = _preset_size(data, preset_number)
+    return Layout(boxes=boxes, cols=cols, rows=rows)
+
+
+def _preset_size(data: dict, preset_number: int) -> tuple[int | None, int | None]:
+    """The terminal size that the preset was made for, or (None, None)."""
+    meta = data.get("preset", {})
+    cols, rows = meta.get("cols"), meta.get("rows")
+    if cols is None and rows is None:
+        return None, None
+    if not all(type(value) is int and value > 0 for value in (cols, rows)):
+        raise ValueError(
+            f"preset {preset_number}: cols and rows in [preset] must both be whole numbers "
+            f"above 0, not {cols!r} and {rows!r}"
+        )
+    return cols, rows
 
 
 def write_atomically(path: Path, text: str) -> None:
@@ -304,12 +320,14 @@ def set_theme_colors(values: dict) -> None:
 def save_layout_to_preset(layout: Layout, preset_number: int) -> None:
     """Replace the layout in an existing preset. F3 in resize mode uses this.
 
-    tomli_w removes the comments from the file. The [preset] table
-    (min_cols/min_rows) stays.
+    tomli_w removes the comments from the file. The [preset] table stays,
+    only cols and rows in it change.
     """
     USER_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
     path = USER_PRESETS_DIR / f"{preset_number}.toml"
     others = load_toml(path) if path.exists() else {}
+    if layout.cols is not None:
+        others["preset"] = {**others.get("preset", {}), "cols": layout.cols, "rows": layout.rows}
     write_atomically(path, tomli_w.dumps({**others, **boxes_to_toml_data(layout.boxes)}))
 
 

@@ -16,12 +16,19 @@ work the same way for heights (h/fh) and widths (w/fw):
 They run in this sequence, so that a flexible box uses the last position of
 the fixed ones. Two flexible boxes do not change each other.
 
+If the layout contains the terminal size it was made for, a different size
+uses _keep_touching(). It finds which edges touch at the original size and
+keeps them together. A space between boxes at the original size stays a
+space. If this is not possible, the three rules above apply.
+
 The functions work for both axes. pos_i/size_i are the indexes of the axis
 that is calculated: 0/2 for x/w, 1/3 for y/h. cross_pos_i/cross_size_i are
 the other axis. Two boxes can only overlap if they share cells on that axis.
 
 For the reasons, see CLAUDE/NOTES/design-decisions.md#layout-engine-passes.
 """
+
+from dataclasses import replace
 
 from tuicc.layout import Layout
 
@@ -128,7 +135,150 @@ def _squeeze_one_axis(rect: list, other_rects: list, *,
     return new_rect
 
 
+def _scaled(coord: int, known: dict) -> int:
+    """Calculate the new position of an edge from the nearest known edges
+    before and after it. known is {original position: new position}.
+    """
+    if coord in known:
+        return known[coord]
+    before = max(c for c in known if c < coord)
+    after = min(c for c in known if c > coord)
+    part = (coord - before) / (after - before)
+    return round(known[before] + part * (known[after] - known[before]))
+
+
+def _keep_touching_one_axis(original: dict, lengths: dict, original_size: int, size: int, *,
+                            pos_i: int, size_i: int, cross_pos_i: int, cross_size_i: int) -> dict | None:
+    """Calculate {name: (start, end)} for the new terminal size.
+
+    Edges that touch are in one group and get one position. A group at the
+    edge of the terminal stays there. A fixed box then gives the position
+    of its other edge. lengths contains only the fixed boxes. The other
+    groups are scaled between the known ones.
+
+    The result is None if a fixed box cannot keep its length.
+    """
+    starts = {name: r[pos_i] for name, r in original.items()}
+    ends = {name: r[pos_i] + r[size_i] for name, r in original.items()}
+    coords = {("start", n): c for n, c in starts.items()} | {("end", n): c for n, c in ends.items()}
+    group = {edge: edge for edge in coords}
+
+    def join(a, b):
+        old, new = group[a], group[b]
+        for edge, g in group.items():
+            if g == old:
+                group[edge] = new
+
+    for a, ra in original.items():
+        for b, rb in original.items():
+            shared = (min(ra[cross_pos_i] + ra[cross_size_i], rb[cross_pos_i] + rb[cross_size_i])
+                      - max(ra[cross_pos_i], rb[cross_pos_i]))
+            if a != b and ends[a] == starts[b] and shared > MIN_MEANINGFUL_OVERLAP_CELLS:
+                join(("end", a), ("start", b))
+
+    new = {group[e]: 0 if c == 0 else size for e, c in coords.items() if c in (0, original_size)}
+    known = {0: 0, original_size: size}
+    waiting = sorted(coords, key=coords.get)
+    while True:
+        changed = True
+        while changed:
+            changed = False
+            for name, length in lengths.items():
+                start, end = group["start", name], group["end", name]
+                if start in new and end not in new:
+                    new[end] = new[start] + length
+                    changed = True
+                elif end in new and start not in new:
+                    new[start] = new[end] - length
+                    changed = True
+        for edge, coord in coords.items():
+            if group[edge] in new:
+                known.setdefault(coord, new[group[edge]])
+        waiting = [edge for edge in waiting if group[edge] not in new]
+        if not waiting:
+            break
+        new[group[waiting[0]]] = _scaled(coords[waiting[0]], known)
+
+    result = {name: (new[group["start", name]], new[group["end", name]]) for name in original}
+    if any(result[name][1] - result[name][0] != length for name, length in lengths.items()):
+        return None
+    return result
+
+
+def _overlap(a: tuple, b: tuple) -> bool:
+    return (min(a[0] + a[2], b[0] + b[2]) > max(a[0], b[0])
+            and min(a[1] + a[3], b[1] + b[3]) > max(a[1], b[1]))
+
+
+def _keep_touching(layout: Layout, term_width: int, term_height: int) -> dict | None:
+    """Calculate the boxes for a terminal that has a different size from the
+    original one, see the start of this file.
+
+    The result is None if the boxes do not fit: a box would have no size,
+    go over an edge of the terminal, or overlap a box that it did not
+    overlap before.
+    """
+    made_with = [replace(b, fh=b.made_with_fh) if b.made_with_fh is not None else b for b in layout.boxes]
+    original = _boxes_by_rules(Layout(boxes=made_with), layout.cols, layout.rows)
+    columns = _keep_touching_one_axis(
+        original, {b.name: b.fw for b in layout.boxes if b.fw is not None}, layout.cols, term_width,
+        pos_i=0, size_i=2, cross_pos_i=1, cross_size_i=3)
+    rows = _keep_touching_one_axis(
+        original, {b.name: b.fh for b in layout.boxes if b.fh is not None}, layout.rows, term_height,
+        pos_i=1, size_i=3, cross_pos_i=0, cross_size_i=2)
+    if columns is None or rows is None:
+        return None
+
+    result = {name: (columns[name][0], rows[name][0], columns[name][1] - columns[name][0], rows[name][1] - rows[name][0])
+              for name in original}
+    for name, (x, y, w, h) in result.items():
+        if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > term_width or y + h > term_height:
+            return None
+    names = list(result)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if _overlap(result[a], result[b]) and not _overlap(original[a], original[b]):
+                return None
+    return result
+
+
 def compute_boxes(layout: Layout, term_width: int, term_height: int) -> dict[str, tuple[int, int, int, int]]:
+    if layout.cols is not None:
+        same = (layout.cols, layout.rows) == (term_width, term_height)
+        if not same or any(b.made_with_fh not in (None, b.fh) for b in layout.boxes):
+            boxes = _keep_touching(layout, term_width, term_height)
+            if boxes is not None:
+                return boxes
+    return _boxes_by_rules(layout, term_width, term_height)
+
+
+def use_size_on_screen(layout: Layout, term_width: int, term_height: int) -> None:
+    """Store the boxes as they are on the screen now.
+
+    This runs before the user changes a box or saves the layout. The change
+    then starts from what the user sees. A box without a size on the screen
+    keeps its values, because they would be lost.
+
+    A layout without a size only gets the size. Its values are already the
+    ones that are used.
+    """
+    if layout.cols is not None:
+        on_screen = compute_boxes(layout, term_width, term_height)
+        for box in layout.boxes:
+            x, y, w, h = on_screen[box.name]
+            box.made_with_fh = None
+            if w <= 0 or h <= 0:
+                continue
+            # Round, for the same reason as in resize_mode.resize_step().
+            box.x, box.y = round(x / term_width, 9), round(y / term_height, 9)
+            if box.w is not None:
+                box.w = round(w / term_width, 9)
+            if box.h is not None:
+                box.h = round(h / term_height, 9)
+    layout.cols, layout.rows = term_width, term_height
+
+
+def _boxes_by_rules(layout: Layout, term_width: int, term_height: int) -> dict[str, tuple[int, int, int, int]]:
     natural = {box.name: _natural_rect(box, term_width, term_height) for box in layout.boxes}
 
     resolved = dict(natural)
