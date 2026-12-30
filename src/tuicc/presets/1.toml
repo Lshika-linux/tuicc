@@ -1,93 +1,34 @@
-# Layout preset — defines where each panel sits on screen.
+# A layout: the position and size of each module.
 #
-# Every box needs a name, x/y (always a 0.0-1.0 ratio of the terminal's
-# width/height — top-left corner position), EXACTLY ONE of w or fw for
-# width, and EXACTLY ONE of h or fh for height — the two axes are
-# entirely independent, a box can mix ratio on one and fixed on the
-# other freely:
+# Each box has:
+# - name: the module.
+# - x, y: the top left corner, 0.0 to 1.0 of the terminal.
+# - w or fw: the width. w is a part of the terminal (0.0 to 1.0), fw is
+#   a number of columns.
+# - h or fh: the height. h is a part of the terminal, fh is a number of
+#   rows.
+# - fh_auto = true: tuicc calculates fh from the content. If you change
+#   the height with F2, tuicc keeps your height.
 #
-#   w/h   = ratio (0.0-1.0), scales with the terminal
-#   fw/fh = fixed columns/rows — an absolute terminal-cell count, never scaled
+# Use fh for lists, which need a number of rows. Use h for boxes that
+# can have any size, such as the sidebar and the preview.
 #
-# Most boxes below use fh: a module with a specific row count of real
-# content (control's toggle list, connectivity/media/sysmon's tables,
-# winrestore/power_menu/launcher/rwb's own compact strips) needs THAT
-# MANY rows to look right — fewer and content gets clipped/unusable,
-# more and it's just wasted empty space, so scaling it proportionally
-# with the terminal is actively wrong. bars is the fw case: its
-# vertical gauges are meant to grow/shrink with the screen (stays ratio
-# height), but want an exact, unchanging COLUMN count to look right
-# regardless of terminal size — same reasoning as fh, just the other
-# axis. sidebar/preview stay ratio on both axes — they're the genuinely
-# elastic boxes, meant to grow/shrink with the screen entirely.
+# If the terminal is too small, boxes with fw or fh keep their size, and
+# the others become smaller or disappear.
 #
-# Boxes are mostly independent, with three deliberate exceptions worked
-# out live (see layout_engine.py's own module docstring for the exact
-# algorithms): a fixed (fh/fw) box holds its own edge against the
-# terminal rather than getting clipped; a ratio box shrinks just enough
-# to stop intruding into a neighbor rather than overlapping it (down to
-# 0 size — simply not drawn — if truly squeezed out); and two fixed
-# boxes stacked directly against each other (like control/power_menu)
-# chain so the upper one sits flush above the lower rather than both
-# independently claiming the terminal's own edge. None of this changes
-# what you configure — it only affects what actually renders on a
-# terminal size different from the one a box was set up on.
+# You do not need to edit this file. In tuicc, F2 changes the layout, F3
+# saves it and F5 saves it as a new preset.
 #
-# If a box looks wrong on a terminal size very different from the one
-# you set it up on, that's expected, not a bug — use tuicc's own
-# interactive resize mode (F2 on the module you want to adjust, arrows
-# to resize/move, F3 to save as a new preset) rather than
-# hand-computing ratios here.
-#
-# Same pixel resolution across two machines does NOT mean the same
-# terminal grid (font size, DPI/output scale all affect how many
-# columns/rows actually fit) — if you keep separate presets per
-# machine, an optional [preset] table lets tuicc auto-pick the right
-# one at startup instead of you switching manually every time (F4):
+# tuicc can select a preset by the size of the terminal, for example if
+# you use the same config on two computers. Add this to each preset that
+# it can select:
 #
 #   [preset]
 #   min_cols = 200
 #   min_rows = 50
 #
-# Opt-in, per preset — a preset with no [preset] table (like this one)
-# never participates; nothing changes unless you add this yourself.
-# Among presets that DO declare it and still fit the current grid,
-# tuicc picks the one with the largest min_cols*min_rows (the most
-# space this preset was actually designed to use, not just the first
-# one that technically fits). If none fit, config.toml's own [layout]
-# preset value is used, unchanged — never a guess, never persisted
-# back to config.toml either way (F4/F5 remain the only things that
-# actually change what's saved there).
-#
-# This is tuicc's own "thesis screen" (see CLAUDE/VISION.md's R7
-# section) — captured from live use, F2/F3'd into shape rather than
-# hand-derived: left column stacks winrestore/sidebar/control/power_menu,
-# launcher fills the top strip with rwb in the corner, preview
-# dominates the center, bars runs the full height on the right edge,
-# and connectivity/media/sysmon share the bottom row.
-#
-# Every fh value below is that box's own real row count, and bars' fw
-# is its own real column count, on Rafi's own daily terminal (51 rows,
-# 192 cols).
-#
-# control/connectivity/media/winrestore/rwb additionally set fh_auto —
-# their fh gets RECOMPUTED from each module's own real content every
-# launch (how many [[control.toggle]] entries are enabled, connectivity/
-# media's own visible_slots, rwb's always-reserved-either-way row 3),
-# instead of staying a number hand-tuned to Rafi's own config
-# specifically. See layout.py's own ModuleBox.fh_auto docstring for the
-# full model — in short, auto until F2 actually resizes that box's
-# height, at which point it freezes as a plain manual fh, same as any
-# other box. The fh values below are still real (recomputed to match
-# on load with the 3 example control.toggle entries defaults/config.toml
-# ships active — see that file's own comments), not placeholders —
-# useful if you're reading this file by hand. sidebar/control/launcher/
-# bars' current numbers reflect Rafi's own live F2 session (control
-# manually shrunk, sidebar grew to fill the space that freed up via
-# its own squeeze — see layout_engine.py's exception 2) more than the
-# original hand-derived "thesis screen" layout above — still the same
-# overall arrangement, just control/power_menu given less room and
-# sidebar/preview a bit more.
+# tuicc then uses the largest one that fits. If none fits, it uses the
+# preset from config.toml.
 
 [[box]]
 name = "winrestore"

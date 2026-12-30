@@ -1,11 +1,5 @@
-# Layout preset — minimal, preview-focused: a compact workspace picker,
-# launcher across the top, preview filling the rest. No full sidebar
-# (no window listing) and none of the power_menu/connectivity/winrestore
-# panels preset 1 has — for anyone who mostly just wants to look at
-# their windows and jump between workspaces without much else on screen.
-#
-# See preset 1.toml's header for the full x/y/w/h field reference —
-# same rules apply here, just fewer boxes.
+# A small layout: a narrow sidebar, the launcher and a large preview.
+# For the settings, see 1.toml.
 
 [[box]]
 name = "sidebar_compact"
