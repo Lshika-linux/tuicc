@@ -945,11 +945,10 @@ def draw(stdscr, box, ctx, module_name):
         cx += 4 + display_width(label) + 2
 
     if shown and shown[-1] < len(results) - 1:
-        remaining = len(results) - 1 - shown[-1]
-        try:
-            stdscr.addstr(items_row, cx, f"+{remaining}", theme.get("text", 0) | curses.A_DIM)
-        except curses.error:
-            pass
+        remaining = f"+{len(results) - 1 - shown[-1]}"
+        # Without the last digits it would be a wrong number, so it is not cut.
+        if cx + len(remaining) < x + w:
+            draw_width_safe(stdscr, items_row, cx, remaining, dim)
 
 
 def nav_items(box, ctx, module_name) -> list[NavItem]:
