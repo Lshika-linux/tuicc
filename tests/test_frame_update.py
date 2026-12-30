@@ -501,7 +501,8 @@ def test_typing_goes_on_when_a_launched_window_steals_the_focus(tmp_path, monkey
     # Frame 1: it has the focus, tuicc takes it back. Frame 2: tuicc has
     # it again, which must not count as being summoned.
     region = Region(id="1", name="1", windows=[_launched_window(focused=True)], focused=True)
-    provider = _FakeProvider(state=WMState(regions=[region], focused_region_id="1"), self_focused_value=False)
+    state = WMState(regions=[region], focused_region_id="1", self_region_id="1")
+    provider = _FakeProvider(state=state, self_focused_value=False)
     app = _app(tmp_path, monkeypatch, provider=provider)
     loop_state = LoopState(mode_stack=["normal", "launcher"], active_module="launcher", focus_id="3",
                            last_focused_region_id="1", self_was_focused=True)

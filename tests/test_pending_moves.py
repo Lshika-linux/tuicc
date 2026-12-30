@@ -750,6 +750,16 @@ def test_tuicc_takes_the_focus_back_even_if_a_second_window_is_recognized_later(
     assert result.reclaimed_focus is True
 
 
+def test_tuicc_stays_hidden_if_a_window_opens_as_the_user_hides_it(procs):
+    provider, queue = _FakeProvider(), _launch(pid=100)
+    _frame(queue, provider)
+
+    _frame(queue, provider, _window("1", pid=100, focused=True), now=1.1, tuicc_on=None, has_focus=False, had_focus=True)
+
+    assert not provider.asked("focus_self")
+    assert provider.asked("tile") == [("1", "3", None)]
+
+
 def test_window_the_user_opened_keeps_the_focus_when_nothing_is_waited_for(procs):
     provider = _FakeProvider()
     queue, first, own = _launch_with_a_window(procs, provider), _window("1", pid=100), _window("2", "foot", pid=500, focused=True)

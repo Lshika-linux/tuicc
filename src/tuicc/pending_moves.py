@@ -512,7 +512,10 @@ def process(
     _enrich_pids(queue, provider, windows)
     under_tuicc = {w.id for region in state.regions if region.id == state.self_region_id for w in region.windows}
     covers_all = fullscreen_only and state.self_region_id == state.focused_region_id
-    _note_focus_loss(queue, windows, had_focus, covers_all)
+    # If tuicc is hidden, the user did that. A window that opens at the same
+    # moment gets the focus, but it did not take it.
+    is_shown = state.self_region_id is not None
+    _note_focus_loss(queue, windows, had_focus and is_shown, covers_all)
     for entry in queue.entries:
         _track_exit(entry, now)
         _keep_floating_rects(entry, [w for w in windows if w.id not in parked], provider, now)
