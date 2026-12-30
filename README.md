@@ -7,7 +7,7 @@ Controlled with Tab/Shift+Tab, arrows and Enter
 
 Every box you see can be moved, resized, deleted. Most are configurable somehow in .config
 
-![tuicc's packaged default layout — sidebar, sessions, launcher, preview, connectivity, power menu, media, system, bars and control all on screen at once](./screenshot.png)
+![tuicc with its default layout: workspaces, a preview of the current one, the launcher, sessions, toggles, WiFi and Bluetooth, media and system info on one screen](./screenshot.png)
 
 Summon TUICC with a key-combo, and get modules that help you see and control the system/wm —
 
@@ -30,6 +30,11 @@ Summon TUICC with a key-combo, and get modules that help you see and control the
 - a clock, plus a compact weather readout when `[weather]` is configured (rwb.py, weather.py).
 
 ## A closer look
+
+### LAUNCHER
+**Start typing, anywhere.** The preview lists the apps that fit, arrows pick one. Tab picks how it opens: tiled, stacked, tabbed or floating. PgUp/PgDn picks the workspace.
+
+![Launcher with the search "te", the preview lists four apps with a description](./screenshots/launcher-search.png)
 
 ### CONTROL
 **Control shows you the exact command before it runs.** Hover any toggle and the preview shows what will actually execute — including whether it goes through a real shell (`shell_true`), not just the friendly label.
@@ -57,14 +62,22 @@ SAVE keeps what you added. An app that never opens a second window (Spotify) get
 ![Sessions module previewing incoming windows in red against each workspace's current contents](./screenshots/sessions-preview.png)
 
 ### CONNECTIVITY
-**Hover the WiFi header for the full scan list.** The list itself only shows a few rows at a time, but hovering "WiFi" shows every network tuicc currently sees.
+**Enter on WiFi or Bluetooth opens the full list in the preview**, with the details of the selected one next to it.
 
-![Hovering WiFi's header to preview all available networks at once](./screenshots/wifi-available-networks.png)
+![WiFi networks in the preview, with details of the selected one](./screenshots/wifi-networks.png)
+
+**A new network asks for its password right there.** Nothing else on the screen matters at that moment, so it dims.
+
+![tuicc asking for a WiFi password](./screenshots/wifi-password.png)
+
+**Pairing shows the code big enough to compare from the couch.**
+
+![tuicc asking whether to pair with a TV, with the code in large digits](./screenshots/bluetooth-pairing.png)
 
 ### MEDIA
-**Media's lists scroll too.** Now Playing and Output both use the same fixed-slot-plus-scroll list every scrollable module here shares — 3 visible rows by default, independently configurable per module via `visible_slots` in `config.toml`.
+**What's playing, on which output, and buttons for both.** The bars on the right are your music, if you have `cava` installed.
 
-![Media module's Now Playing and Output lists](./screenshots/media-scrollable.png)
+![Media with two players, two outputs and a visualizer](./screenshots/media.png)
 
 ### SYSTEM MONITOR
 **System gives you a live per-window resource readout, plus what's actually wrong on the machine.** CPU/RAM per open window (with CLOSE/KILL/NICE actions), a compact CPU/RAM/DISK/LOAD/temperature/swap stats grid, and a one-line diagnostics summary — failed systemd units, OOM kills, and deduped journal errors — that expands on hover into the real detail behind each issue.
@@ -75,9 +88,15 @@ I like this because I appreciate when my PC tells me what broke :D
 ### PREVIEW
 **Stacked and tabbed containers show every member** Each one gets its own row (stacked) or tab (tabbed) — the active member gets a real box, the rest get a thin bar. If that active slot is itself a split (a terminal opened next to an editor mid-stack, say), the whole thing renders exactly as tiled, nested right inside the group.
 
-![Preview showing a stacked group (firefox/Obsidian/code) and a tabbed group of kitty terminals, one of them a nested split](./screenshots/preview-stacked-tabbed.png)
+![Preview of a workspace with a stack of three windows next to three tabs](./screenshots/preview-stacked-tabbed.png)
 
-(That active tab's own title is literally the screenshot command mid-run — the preview doing its work... :D)
+**Floating windows are where they really are**, over the tiled ones.
+
+![Preview with three floating windows over a tiled one](./screenshots/preview-floating.png)
+
+**A window that got out of the screen gets a hatched edge**, so you know where to look for it.
+
+![Preview with three windows that reach over the edges of the screen](./screenshots/preview-offscreen.png)
 
 Not yet built:
 
