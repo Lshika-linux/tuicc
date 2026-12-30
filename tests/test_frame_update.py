@@ -1003,7 +1003,7 @@ def test_the_arrows_know_the_list_as_it_is_on_the_screen(tmp_path, monkeypatch, 
 
     frame = _frame(app, LoopState(focus_id="2"), launcher=launcher)
 
-    assert launcher.list_rows == frame.ctx.launcher_list_rows == (launcher_mode.list_rows(frame.boxes["preview"]) if with_preview else 0)
+    assert launcher.list_rows == frame.ctx.launcher_list_rows == (launcher_mode.list_rows(launcher, frame.boxes["preview"]) if with_preview else 0)
 
 
 @pytest.mark.parametrize("focus_id, with_number, name", [("2", False, "II"), ("2:II", False, "II"), (None, False, "III"), ("2", True, "2:II")])

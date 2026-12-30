@@ -1,5 +1,5 @@
-"""Tests for the launcher's fuzzy matching (_fuzzy_score/filter_apps,
-pure functions over strings/lists, no .desktop file scanning involved)
+"""Tests for what a search finds (_loose_letters/filter_apps, pure
+functions over strings/lists, no .desktop file scanning involved)
 and LauncherState (the typing-mode session layer main.py's loop
 drives) — no curses, no I/O.
 """
@@ -11,7 +11,7 @@ import pytest
 
 import tuicc.modules.launcher as launcher
 from tuicc.modules.launcher import (
-    _fuzzy_score,
+    _loose_letters,
     filter_apps,
     LauncherState,
     handle_typing_key,
@@ -38,51 +38,18 @@ class _FakeConfig:
 _cfg = _FakeConfig()
 
 
-# ---------- _fuzzy_score ----------
+# ---------- _loose_letters ----------
 
-def test_fuzzy_score_exact_match():
-    assert _fuzzy_score("firefox", "firefox") is not None
-
-
-def test_fuzzy_score_subsequence_match():
-    # "ffx" matches "firefox": f-i-r-e-f-o-x, letters in order but not contiguous
-    assert _fuzzy_score("ffx", "firefox") is not None
-
-
-def test_fuzzy_score_no_match_returns_none():
-    assert _fuzzy_score("xyz", "firefox") is None
-
-
-def test_fuzzy_score_out_of_order_returns_none():
-    # "xf" would need an 'x' before an 'f' in "firefox" — it doesn't exist in that order
-    assert _fuzzy_score("xf", "firefox") is None
-
-
-def test_fuzzy_score_case_insensitive():
-    assert _fuzzy_score("FIREFOX", "firefox") is not None
-    assert _fuzzy_score("firefox", "FIREFOX") is not None
-
-
-def test_fuzzy_score_empty_query_scores_zero():
-    assert _fuzzy_score("", "firefox") == 0
-
-
-def test_fuzzy_score_tighter_match_scores_lower():
-    # "fire" is a contiguous prefix of "firefox" — tightest possible match
-    tight = _fuzzy_score("fire", "firefox")
-    # "ffx" is spread across the whole word — loosest match
-    loose = _fuzzy_score("ffx", "firefox")
-
-    assert tight < loose
-
-
-def test_fuzzy_score_earlier_match_scores_lower():
-    # same letters, but "fire" appears at the very start of "firefox"
-    # vs. buried inside "wildfire" — earlier start should score better
-    early = _fuzzy_score("fire", "firefox")
-    late = _fuzzy_score("fire", "wildfire")
-
-    assert early < late
+@pytest.mark.parametrize("query, text, letters", [
+    ("firefox", "firefox", [0, 1, 2, 3, 4, 5, 6]),
+    ("ffx", "Firefox", [0, 4, 6]),
+    ("FFX", "firefox", [0, 4, 6]),
+    ("xyz", "firefox", None),
+    ("xf", "firefox", None),  # both are in it, but not in that order
+    ("", "firefox", []),
+])
+def test_the_letters_of_a_search_scattered_over_a_name(query, text, letters):
+    assert _loose_letters(query, text) == letters
 
 
 # ---------- filter_apps ----------
@@ -172,6 +139,10 @@ def test_what_a_name_is_found_by(query, found):
 ])
 def test_a_looser_match_is_shown_if_there_is_no_better_one(query, found):
     assert _found(query, _apps("Document Viewer", "Firefox", "Visual Studio Code")) == found
+
+
+def test_scattered_letters_count_for_more_when_they_are_together_and_in_front():
+    assert _found("vc", _apps("Advanced Config", "Visual Code", "Vi Code")) == ["Vi Code", "Advanced Config", "Visual Code"]
 
 
 def test_every_app_is_found_by_the_start_of_each_word_in_its_name():

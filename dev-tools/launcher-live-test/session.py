@@ -142,6 +142,14 @@ class Session:
     def screen(self) -> str:
         return self._kitty("get-text")
 
+    def whole_screen(self) -> str:
+        """The screen once it holds still. In the middle of a frame the
+        lower part is still the one before."""
+        before, now = None, self.screen()
+        while now != before:
+            before, now = now, self.screen()
+        return now
+
     def press(self, *keys: str, pause: float = 0.1) -> None:
         for key in keys:
             self._kitty("send-key", key)
@@ -182,19 +190,30 @@ class Session:
         selected = re.search(r"\[● ([^\]]+)\]", row)
         return (selected.group(1) if selected else None), re.findall(r"\[[●○] ([^\]]+)\]", row)
 
-    def shown_search(self) -> str | None:
-        match = re.search(r"│\s*> (\S*)", self.screen())
+    def shown_search(self, screen: str | None = None) -> str | None:
+        match = re.search(r"│\s*> (\S*)", screen or self.screen())
         return match.group(1) if match else None
 
     def shown_apps(self) -> dict[tuple[int, int], str]:
         """The apps listed in the preview, by (column, row) on the
-        screen. Sorted by that, the best one comes first."""
-        return {(match.start(), row): match.group(1) for row, line in enumerate(self.screen().splitlines())
-                for match in re.finditer(r"\[\S\] (\S.*?)(?=  |│|$)", line)}
+        screen. Sorted by that, the best one comes first. Only names, as
+        long as there are several columns or only the test's own apps:
+        those have no descriptions."""
+        screen = self.whole_screen()
+        lines = screen.splitlines()
+        # Nothing between the marks in its upper corners: with a workspace in it, that's named there.
+        corners = ((row, re.search(r"┌─+ {3,}(?:↑ \d+ more)? {9,}─+┐", line)) for row, line in enumerate(lines))
+        top, between = next(((row, found) for row, found in corners if found), (0, None))
+        if between is None or self.shown_search(screen) is None:
+            return {}
+        left, right = between.start() + 1, between.end() - 1
+        bottom = next(row for row in range(top + 1, len(lines)) if lines[row][left - 1:left] == "└")
+        return {(left + name.start(), row): name.group() for row in range(top + 1, bottom)
+                for name in re.finditer(r"\S+(?: \S+)*", lines[row][left:right])}
 
     def selected_app(self) -> str | None:
         """The one Enter starts, as the launcher's own box says."""
-        match = re.search(r"\[←↑↓→\] (.+?)   \$ ", self.screen())
+        match = re.search(r"\[←↑↓→\] (.+?)   ", self.screen())
         return match.group(1) if match else None
 
     def workspace_in_preview(self) -> str | None:

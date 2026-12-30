@@ -474,7 +474,7 @@ def update_frame(stdscr, app, loop_state, resize, spawn_picker, help_state, laun
     launcher_placement_options = []
     launcher_target_name = None
     if launcher.typing_mode:
-        launcher.list_rows = launcher_mode.list_rows(boxes.get("preview"))
+        launcher.list_rows = launcher_mode.list_rows(launcher, boxes.get("preview"))
         target_region = launcher_mode.chosen_target(launcher, loop_state.focus_id)
         if target_region is None:
             target_region = state.focused_region_id

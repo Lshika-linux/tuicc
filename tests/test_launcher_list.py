@@ -4,7 +4,7 @@ a stand-in for the screen, in many sizes.
 """
 
 import curses
-from itertools import product
+from itertools import groupby, product
 
 import pytest
 
@@ -18,36 +18,63 @@ from _curses_stub import FakeStdscr
 from _fresh_install_helpers import load_packaged_default_config
 from test_draw_smoke import _ctx
 
-THEME = {"text": 1, "accent": 2, "selected": 4}
+TEXT, ACCENT, SELECTED = 256, 512, 1024  # curses keeps its own flags further up
+THEME = {"text": TEXT, "accent": ACCENT, "selected": SELECTED}
+BAR = SELECTED | curses.A_REVERSE | curses.A_BOLD
 ARROWS = {"left": curses.KEY_LEFT, "right": curses.KEY_RIGHT, "up": curses.KEY_UP, "down": curses.KEY_DOWN}
 NORMAL_PREVIEW = (141, 35)  # of the packaged preset on a 1920x1080 screen
-SIZES = [NORMAL_PREVIEW, (82, 17), (58, 6), (30, 10), (300, 80)]
+SMALL_PREVIEW = (82, 17)  # and on one with a third less of everything
+SIZES = [NORMAL_PREVIEW, SMALL_PREVIEW, (58, 6), (30, 10), (300, 80)]
 
 
 @pytest.fixture
 def installed(monkeypatch):
     """installed(34) -> that many apps, the only ones there are"""
-    def install(count):
-        apps = [(f"{i:03} app", f"app{i} --new", f"app{i}") for i in range(count)]
+    def install(count, name="{:03} app", description="what app{} is"):
+        apps = [(name.format(i), f"app{i} --new", f"app{i}") for i in range(count)]
+        only(apps, {app: description.format(i) for i, app in enumerate(apps)})
+        return apps
+
+    def only(apps, descriptions, terms={}):
         monkeypatch.setattr(launcher, "_apps_cache", apps)
         monkeypatch.setattr(launcher, "_apps_stamp", None)
-        monkeypatch.setattr(launcher, "_apps_terms", {})
-        monkeypatch.setattr(launcher, "_apps_details", {app: AppDetails(app[2], description=f"what {app[2]} is") for app in apps})
-        return apps
+        monkeypatch.setattr(launcher, "_apps_terms", terms)
+        monkeypatch.setattr(launcher, "_apps_details", {app: AppDetails(app[2], description=descriptions[app]) for app in apps})
+
+    install.only = only
     return install
 
 
-def _drawn(apps, selected, size, x=3, y=2):
+def _drawn(apps, selected, size, query="", x=3, y=2):
     """[(row, column, text, color)], counted from the box's own corner."""
     screen = FakeStdscr()
-    assert launcher.draw_preview(screen, (x, y, *size), FoundApps(apps, selected), THEME) == size[1]
+    assert launcher.draw_preview(screen, (x, y, *size), FoundApps(apps, selected, query), THEME) == size[1]
     return [(row - y, col - x, text, color) for row, col, text, color in screen.calls if text]
 
 
-def _position(apps, selected, size):
-    """Where the one selected app is, as (row, column)."""
-    (row, col, *_), = [call for call in _drawn(apps, selected, size) if call[3] == THEME["selected"] | curses.A_BOLD and call[2].startswith("[")]
-    return row, col
+def _rows(drawn):
+    """{row: what can be read in it}, from the left edge of the box on"""
+    rows = {}
+    for row, col, text, _color in drawn:
+        line = rows.setdefault(row, [" "] * 400)
+        line[col:col + len(text)] = text
+    return {row: "".join(line).rstrip() for row, line in rows.items()}
+
+
+def _marked(drawn, row):
+    """What can be read in row, with *asterisks* around the letters that are lit"""
+    cells = {}
+    for text_row, col, text, color in drawn:
+        if text_row == row:
+            cells |= {col + i: (char, bool(color & ACCENT)) for i, char in enumerate(text)}
+    line = [cells.get(col, (" ", False)) for col in range(max(cells) + 1)]
+    pieces = [("".join(char for char, _is_lit in piece), is_lit) for is_lit, piece in groupby(line, key=lambda cell: cell[1])]
+    return "".join(f"*{piece}*" if is_lit else piece for piece, is_lit in pieces).strip()
+
+
+def _names(drawn):
+    """{the number of an app: where its name starts, as (row, column)}"""
+    return {int(text[:3]): (row, col) for row, col, text, _color in drawn if text[:3].isdigit()}
 
 
 # ---------- the list ----------
@@ -58,61 +85,63 @@ def test_no_size_makes_it_draw_over_itself_or_out_of_the_box(installed, count):
     for w, h in [*SIZES, *product((0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 69), range(0, 9))]:
         for selected in {0, count // 2, max(count - 1, 0)}:
             taken = set()
-            for row, col, text, _color in _drawn(apps, selected, (w, h)):
+            for row, col, text, color in _drawn(apps, selected, (w, h), query="0"):
                 cells = {(row, col + i) for i in range(display_width(text))}
-                assert not cells & taken, (w, h, selected, text)
-                taken |= cells
                 assert 0 < col and col + display_width(text) <= w - 1, (w, h, selected, text)
                 assert row in (0, h - 1) if text[0] in "↑↓" else 0 < row < h - 1, (w, h, selected, text)
+                if not text.isspace():  # the bar, there's a name on it
+                    assert not cells & taken, (w, h, selected, text)
+                    taken |= cells
 
 
 @pytest.mark.parametrize("size", SIZES)
 def test_every_app_can_be_seen_once_it_is_selected(installed, size):
     apps = installed(500)
     for i in [*range(0, 500, 23), 499]:
-        assert (apps[i][0], THEME["selected"] | curses.A_BOLD) in [call[2:] for call in _drawn(apps, i, size)]
+        assert (apps[i][0], BAR) in [call[2:] for call in _drawn(apps, i, size)]
 
 
-@pytest.mark.parametrize("count", [33, 34, 35, 66])
-def test_all_apps_are_there_at_once_if_they_fit(installed, count):
-    apps = installed(count)
-    texts = [text for _row, _col, text, _color in _drawn(apps, 0, NORMAL_PREVIEW)]
+@pytest.mark.parametrize("size, count, shape", [
+    (NORMAL_PREVIEW, 1, (1, 1)), (NORMAL_PREVIEW, 16, (1, 16)), (NORMAL_PREVIEW, 17, (2, 9)), (NORMAL_PREVIEW, 34, (3, 12)),
+    (NORMAL_PREVIEW, 96, (6, 16)), (NORMAL_PREVIEW, 97, (4, 25)),
+    (SMALL_PREVIEW, 12, (1, 12)), (SMALL_PREVIEW, 13, (2, 7)), (SMALL_PREVIEW, 34, (3, 12)), (SMALL_PREVIEW, 39, (3, 13)),
+])
+def test_there_are_as_many_columns_as_it_takes_to_leave_space_between_the_apps(installed, size, count, shape):
+    apps = installed(count, name="{:03} the name of app")
+    names = _names(_drawn(apps, 0, size))
 
-    assert [text for text in texts if text.endswith(" app")] == [app[0] for app in apps]
-    assert f"what app{count - 1} is" in texts
-    assert not [text for text in texts if text.endswith("more")]
-
-
-def test_a_wide_preview_gets_columns_before_it_is_full(installed):
-    drawn = _drawn(installed(12), 0, NORMAL_PREVIEW)
-
-    assert [row for row, _col, text, _color in drawn if text.endswith(" app")] == [2, 5, 8, 11, 14, 17] * 2
+    assert sorted(names) == list(range(count))
+    assert (len({col for _row, col in names.values()}), len({row for row, _col in names.values()})) == shape
 
 
-@pytest.mark.parametrize("found, first, last", [(64, 1, 32), (62, 2, 32), (34, 1, 33), (17, 1, 33), (16, 2, 32), (12, 2, 24), (11, 2, 32), (2, 2, 5)])
-def test_there_is_an_empty_row_above_and_below_the_list_if_it_fits(installed, found, first, last):
-    rows = [row for row, *_ in _drawn(installed(max(found, 34))[:found], 0, NORMAL_PREVIEW)]
+@pytest.mark.parametrize("size, count, rows", [
+    (NORMAL_PREVIEW, 1, [2]), (NORMAL_PREVIEW, 11, range(2, 33, 3)), (NORMAL_PREVIEW, 12, range(2, 25, 2)),
+    (NORMAL_PREVIEW, 16, range(2, 33, 2)), (NORMAL_PREVIEW, 34, range(2, 25, 2)), (NORMAL_PREVIEW, 186, range(2, 33)),
+    (SMALL_PREVIEW, 7, range(2, 15, 2)), (SMALL_PREVIEW, 8, range(2, 10)), (SMALL_PREVIEW, 13, range(2, 15, 2)), (SMALL_PREVIEW, 39, range(2, 15)),
+])
+def test_the_fewer_apps_the_more_space_between_them(installed, size, count, rows):
+    # Always with an empty row above and below, the borders are in row 0 and the last one.
+    drawn = _drawn(installed(count, name="{:03} the name of app"), 0, size)
 
-    assert (min(rows), max(rows)) == (first, last)  # of the 33 there are inside
+    assert sorted({row for row, _col in _names(drawn).values()}) == list(rows)
 
 
-def test_there_are_margins_at_the_sides(installed, monkeypatch):
-    apps = installed(34)
-    monkeypatch.setattr(launcher, "_apps_details", {app: AppDetails(app[2], description="long" * 30) for app in apps})
-    drawn = _drawn(apps, 0, NORMAL_PREVIEW)
+def test_there_are_margins_at_the_sides(installed):
+    drawn = _drawn(installed(9, description="long" * 40), 0, NORMAL_PREVIEW)
 
     w = NORMAL_PREVIEW[0]
-    assert min(col for _row, col, *_ in drawn) == 4  # the border, three empty columns
-    assert w - 6 <= max(col + display_width(text) for _row, col, text, _color in drawn) <= w - 4
+    assert min(col for _row, col, *_ in drawn) == 3  # of the bar: the border, two empty columns
+    assert {col for _row, col in _names(drawn).values()} == {4}
+    assert max(col + display_width(text) for _row, col, text, _color in drawn) == w - 4
 
 
 @pytest.mark.parametrize("count", [1, 9, 34, 45, 66, 200])
 def test_no_app_is_left_out_or_cut_to_make_room_for_the_margins(installed, monkeypatch, count):
-    apps = installed(count)
+    apps = installed(count, name="{:03} the name of app")
 
     def names(margin, size):
         monkeypatch.setattr(launcher, "SIDE_MARGIN", margin)
-        return [text for *_, text, _color in _drawn(apps, 0, size) if text[0] in "0123456789"]
+        return sorted(text for *_, text, _color in _drawn(apps, 0, size) if text[:3].isdigit())
 
     normal = launcher.SIDE_MARGIN
     for size in product(range(3, 160, 5), (3, 4, 9, 17, 35)):
@@ -129,55 +158,114 @@ def test_it_says_how_many_are_on_the_other_pages(installed, selected, before, af
     assert [text for row, _col, text, _color in drawn if row == 9] == ([after] if after else [])
 
 
-@pytest.mark.parametrize("found, step", [(34, 2), (17, 2), (12, 2), (11, 3), (2, 3)])
-def test_the_fewer_apps_the_more_space_between_them(installed, found, step):
-    rows = sorted({row for row, *_ in _drawn(installed(34)[:found], 0, NORMAL_PREVIEW)})
+@pytest.mark.parametrize("size, most", [(NORMAL_PREVIEW, 16), (SMALL_PREVIEW, 12)])
+def test_it_says_what_each_app_is_if_they_fit_into_one_column(installed, size, most):
+    apps = installed(most + 1)
 
-    assert rows[1] - rows[0] == step
-    assert rows[-1] <= NORMAL_PREVIEW[1] - 2
+    rows = _rows(_drawn(apps[:most], 0, size))
+    assert [row.split() for row in rows.values()] == [[*app[0].split(), "what", app[2], "is"] for app in apps[:most]]
+    assert not any("what" in row for row in _rows(_drawn(apps, 0, size)).values())
 
 
-@pytest.mark.parametrize("count, columns, step", [(34, 2, 2), (35, 3, 2), (51, 3, 2), (52, 2, 1), (66, 2, 1), (67, 3, 1)])
-def test_a_column_more_comes_before_no_space_between_the_apps(installed, monkeypatch, count, columns, step):
-    apps = [(f"{i:03} app with the longest name"[:launcher.MAX_NAME_WIDTH], "app", f"app{i}") for i in range(count)]
-    installed(0)
-    monkeypatch.setattr(launcher, "_apps_cache", apps)
-    monkeypatch.setattr(launcher, "_apps_details", {app: AppDetails("app", description="what it is") for app in apps})
+def test_what_is_beside_the_names_stays_where_it_is_during_a_search(installed):
+    apps = [("Files", "a", "a"), ("Firefox", "b", "b"), ("A name longer than that", "c", "c")]
+    installed.only(apps, dict.fromkeys(apps, "what it is"))
+
+    for found in (apps, apps[:2], apps[:1]):
+        assert {row.index("what it is") for row in _rows(_drawn(found, 0, NORMAL_PREVIEW)).values()} == {4 + len(apps[2][0]) + 3}
+
+
+@pytest.mark.parametrize("w, name_w, description_w", [
+    (141, 45, 85),  # a third of the room for the name, there's enough
+    (82, 25, 46),
+    (45, 24, 10),
+    (44, 24, 0),  # no scraps of descriptions
+    (20, 15, 0),
+])
+def test_a_long_name_or_description_is_cut(installed, w, name_w, description_w):
+    app = ("An-app-with-a-name-that-goes-on-and-on-with-no-end-in-sight", "long", "long")
+    installed.only([app], {app: "and-with-a-description-" * 9})
+
+    row, = _rows(_drawn([app], 0, (w, 17))).values()
+
+    assert row.split() == [app[0][:name_w - 1] + "…"] + ([("and-with-a-description-" * 9)[:description_w - 1] + "…"] if description_w else [])
+
+
+def test_in_several_columns_a_name_is_cut_where_the_next_column_starts(installed):
+    apps = installed(34, name="{:03}-an-app-with-a-name-that-goes-on-and-on-with-no-end-in-sight")
     drawn = _drawn(apps, 0, NORMAL_PREVIEW)
 
-    tags = [(row, col) for row, col, text, _color in drawn if text == "[0]"]
-    assert len(tags) == count
-    assert len({col for _row, col in tags}) == columns
-    assert tags[1][0] - tags[0][0] == step
-    assert len([text for *_, text, _color in drawn if text == "what it is"]) == count
+    assert [(col, len(text)) for row, col, text, _color in drawn if row == 2 and not text.isspace()] == [(4, 42), (49, 42), (94, 42)]
 
 
-def test_the_columns_stay_where_they_are_during_a_search(installed):
-    apps = installed(34)
-    columns = {col for _row, col, *_ in _drawn(apps, 0, NORMAL_PREVIEW)}
+# ---------- what the search is ----------
 
-    for found in (30, 18, 3):
-        there = {col for _row, col, *_ in _drawn(apps[:found], 0, NORMAL_PREVIEW)}
-        assert there == (columns if found > 17 else {col for col in columns if col < 70})
+@pytest.mark.parametrize("query, app, description, terms, shown", [
+    ("", "Files", "File Manager", [], "Files   File Manager"),
+    ("fi", "Files", "File Manager", [], "*Fi*les   File Manager"),  # once is enough
+    ("vi", "Document Viewer", "PDF", [], "Document *Vi*ewer   PDF"),
+    ("ox", "Firefox", "", [], "Firef*ox*"),
+    ("vsc", "Visual Studio Code", "Text Editor", [], "*V*i*s*ual Studio *C*ode   Text Editor"),
+    ("te", "kitty", "Terminal emulator", ["TerminalEmulator"], "kitty   *Te*rminal emulator"),
+    ("te", "Gammastep", "Color temperature", ["temperature"], "Gammastep   Color *te*mperature"),  # its name isn't why it's here
+    ("wri", "Office", "Documents", ["office", "Writer"], "Office   Documents   *Wri*ter"),
+    ("wri", "Office", "", ["Writer"], "Office   *Wri*ter"),
+    ("dme", "Office", "A few loose words, documents", ["roadmender"], "Office   A few loose words, documents   roa*dme*nder"),
+])
+def test_the_letters_are_lit_that_an_app_is_found_by(installed, query, app, description, terms, shown):
+    app = (app, "app", "app")
+    installed.only([app], {app: description}, {app: terms})
+    assert launcher.filter_apps(query, [app], {app: terms}) == [app]
+
+    assert _marked(_drawn([app, app], 1, NORMAL_PREVIEW, query), 2) == shown
 
 
-def test_a_long_name_or_description_is_cut_where_the_next_column_starts(installed, monkeypatch):
-    app = ("A name that goes on in length", "long", "long")
-    apps = [app] * 34
-    installed(0)
-    monkeypatch.setattr(launcher, "_apps_cache", apps)
-    monkeypatch.setattr(launcher, "_apps_details", {app: AppDetails("long", description="word " * 30)})
+@pytest.mark.parametrize("w, shown", [
+    (41, "App   Documents and more   *Wri*ter"), (40, "App   Documents and mo…   *Wri*ter"), (33, "App   Documents…   *Wri*ter"), (32, "App   Documents and more"),
+])
+def test_the_term_is_only_there_if_it_leaves_room_for_the_description(installed, w, shown):
+    app = ("App", "app", "app")
+    installed.only([app], {app: "Documents and more"}, {app: ["Writer"]})
 
-    first_row = [text for row, _col, text, _color in _drawn(apps, 0, NORMAL_PREVIEW) if row == 1]
-
-    assert first_row == ["[A]", "A name that goes on in…", "word word word word word word wor…"] * 2
+    assert _marked(_drawn([app], 0, (w, 17), "wri"), 2) == shown
 
 
-@pytest.mark.parametrize("w, described", [(83, False), (84, True)])
-def test_there_are_no_scraps_of_descriptions(installed, w, described):
-    texts = [text for *_, text, _color in _drawn(installed(34), 0, (w, 17))]
+def test_nothing_is_brighter_than_the_names_and_the_letters_found(installed):
+    apps = [("Files", "a", "a"), ("Manager", "b", "b")]
+    installed.only(apps, {apps[0]: "File Manager", apps[1]: "what it is"}, {apps[0]: ["File Manager"]})
 
-    assert any(text.startswith("what") or text == "…" for text in texts) is described
+    drawn = _drawn(apps * 2, 3, NORMAL_PREVIEW, "man")
+
+    assert [(text, color) for row, _col, text, color in drawn if row == 2] == [
+        ("Files", TEXT), ("File ", TEXT | curses.A_DIM), ("Man", ACCENT), ("ager", TEXT | curses.A_DIM),
+    ]
+    assert [(text, color) for row, _col, text, color in drawn if row == 5] == [
+        ("Man", ACCENT | curses.A_BOLD), ("ager", TEXT), ("what it is", TEXT | curses.A_DIM),
+    ]
+    selected = _drawn(apps, 0, NORMAL_PREVIEW, "man")
+    assert [(text, color) for row, _col, text, color in selected if row == 2 and not text.isspace()] == [
+        ("Files", BAR), ("File ", TEXT), ("Man", ACCENT), ("ager", TEXT),
+    ]
+
+
+def test_the_selected_app_has_a_bar_as_wide_as_the_names(installed):
+    apps = [("Files", "a", "a"), ("Fire", "b", "b"), ("A name longer than that", "c", "c")]
+    installed.only(apps, dict.fromkeys(apps, "what it is"))
+
+    drawn = [call for call in _drawn(apps[:2], 1, NORMAL_PREVIEW, "fi") if call[0] == 5]
+
+    width = len(apps[2][0])
+    assert drawn == [
+        (5, 3, " " * (width + 2), BAR), (5, 4, "Fi", BAR | curses.A_UNDERLINE), (5, 6, "re", BAR),
+        (5, 4 + width + 3, "what it is", TEXT),
+    ]
+
+
+def test_an_app_uninstalled_a_moment_ago_is_no_reason_to_crash(installed):
+    app = ("Files", "files", "files")
+    installed.only([], {})
+
+    assert _rows(_drawn([app], 0, NORMAL_PREVIEW, "manager"))
 
 
 # ---------- the arrows ----------
@@ -208,13 +296,13 @@ def _press(state, key):
 @pytest.mark.parametrize("size", SIZES)
 def test_left_and_right_lead_to_what_is_beside_it_on_the_screen(installed, size):
     apps = installed(100)
-    rows = launcher.list_rows((0, 0, *size))
-    first_column = _position(apps, 0, size)[1]
+    rows = launcher.list_rows(LauncherState(), (0, 0, *size))
+    first_column = _names(_drawn(apps, 0, size))[0][1]
     for index in [*range(0, 100, 3), 98]:
-        here = _position(apps, index, size)
+        here = _names(_drawn(apps, index, size))[index]
         state = LauncherState(typing_mode=True, search_selected_index=index, list_rows=rows)
         _press(state, "right")
-        there = _position(apps, state.search_selected_index, size)
+        there = _names(_drawn(apps, state.search_selected_index, size))[state.search_selected_index]
         assert there[0] == here[0]
         assert there[1] > here[1] or there[1] == first_column  # in the first column again, further on or from the start
         _press(state, "left")
@@ -224,7 +312,7 @@ def test_left_and_right_lead_to_what_is_beside_it_on_the_screen(installed, size)
 @pytest.mark.parametrize("key, name", [("right", "001 app"), ("down", "001 app"), ("left", "003 app"), ("up", "003 app")])
 def test_without_a_preview_every_arrow_goes_along_the_one_row_there_is(installed, key, name):
     installed(4)
-    state = LauncherState(typing_mode=True, list_rows=launcher.list_rows(None))
+    state = LauncherState(typing_mode=True, list_rows=launcher.list_rows(LauncherState(), None))
 
     _press(state, key)
 
@@ -232,12 +320,18 @@ def test_without_a_preview_every_arrow_goes_along_the_one_row_there_is(installed
 
 
 @pytest.mark.parametrize("box, rows", [
-    (None, 0), ((0, 0, 0, 20), 0), ((0, 0, 80, 0), 0), ((0, 0, 80, 2), 0), ((0, 0, 141, 35), 17), ((0, 0, 10, 3), 1),
+    (None, 0), ((0, 0, 0, 20), 0), ((0, 0, 80, 0), 0), ((0, 0, 80, 2), 0), ((0, 0, 141, 35), 12), ((0, 0, 10, 3), 1),
 ])
 def test_list_rows_is_none_at_all_when_the_preview_can_t_be_seen(installed, box, rows):
     installed(34)
 
-    assert launcher.list_rows(box) == rows
+    assert launcher.list_rows(LauncherState(), box) == rows
+
+
+def test_list_rows_goes_by_what_the_search_finds(installed):
+    installed(34)
+
+    assert launcher.list_rows(LauncherState(search_query="00"), (0, 0, *NORMAL_PREVIEW)) == 10
 
 
 @pytest.mark.parametrize("key", ARROWS)
@@ -255,11 +349,11 @@ def test_an_arrow_with_nothing_found_does_nothing(installed, key):
 def test_preview_item_holds_the_apps_found_and_which_one_is_selected(installed):
     apps = installed(34)
     state = LauncherState(typing_mode=True, search_selected_index=2)
-    assert launcher.preview_item(state).preview_data == FoundApps(apps, 2)
+    assert launcher.preview_item(state).preview_data == FoundApps(apps, 2, "")
 
     for char in "033":
         _press(state, ord(char))
-    assert launcher.preview_item(state).preview_data == FoundApps([apps[33]], 0)
+    assert launcher.preview_item(state).preview_data == FoundApps([apps[33]], 0, "033")
 
 
 def test_when_the_selected_app_is_gone_it_goes_on_from_the_last_one(installed):
@@ -291,7 +385,7 @@ def box(installed, tmp_path, monkeypatch):
         ctx = _ctx(cfg, focus_id="3:III", active_module="launcher")
         cfg.vim_mode = vim_mode
         cfg.keybinds.update(keybinds or {})
-        for name, value in {"typing_mode": True, "launcher_target_name": "III", "launcher_list_rows": 17, **context}.items():
+        for name, value in {"typing_mode": True, "launcher_target_name": "III", "launcher_list_rows": 34, **context}.items():
             setattr(ctx, name, value)
         screen = FakeStdscr()
         launcher.draw(screen, (0, 0, w, h), ctx, "launcher")
@@ -310,6 +404,12 @@ def test_the_box_says_what_enter_starts_and_where(box):
     assert search.startswith("> app ") and search.endswith(" [PgUp/PgDn] III")
     assert modes.startswith("[Tab] [● Tiled]")
     assert app == "[←↑↓→] 033 app   $ app33 --new"
+
+
+def test_the_box_says_what_the_app_is_if_the_list_has_no_room_for_that(box):
+    *_, app = box(search_query="app", search_selected_index=33, launcher_list_rows=12)
+
+    assert app == "[←↑↓→] 033 app   what app33 is   $ app33 --new"
 
 
 def test_the_box_lists_the_apps_itself_without_a_preview(box):

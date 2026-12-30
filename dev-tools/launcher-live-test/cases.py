@@ -557,9 +557,11 @@ def pick_from_all(session: Session) -> list[str]:
             return [f"{key or 'space'} led to {session.selected_app()}, not {expected}"]
     # From the first one up is the last one, and these are the last ones.
     for _ in apps.APPS:
-        if session.selected_app() == "ZZSIMPLE":
+        selected = session.selected_app()
+        if selected == "ZZSIMPLE":
             break
-        session.press("up")
+        session.press("up", pause=0)
+        session.wait_for(lambda: session.selected_app() != selected, 3, f"the app after {selected}")
     session.launch("", 3, "stacked")
     new, _ = session.watch(known, bool, 6)
     if [name_of(w) for w in new] != ["zzsimple"]:

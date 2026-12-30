@@ -779,11 +779,16 @@ The launcher's box has one row for what a search finds, which is four or five ap
 
 **The arrows pick the app, PgUp/PgDn the workspace.** Before, Left/Right went through the results and Up/Down through the workspaces. Next to a list Up/Down look like they move in it, and with columns so do Left/Right, so an arrow that switches the workspace is a trap. The keys are in the config, because PgUp/PgDn are a chord on some keyboards.
 
-**The columns stay put while typing.** How many there are and how long goes by all the apps, not by those the search finds (`_list_shape()`). What changes is the space between the rows: the fewer apps, the more of it, up to two empty rows. With more it no longer reads as a list.
+**Only what helps to pick one.** The first version showed everything it knew: a tag, a name and a description for each app, in three colors and in columns next to each other. With all the apps on the screen nobody knew where to look (Rafi: "holy shit whats going on"). Now:
 
-**Margins, unless the apps need the room.** Text right next to the preview's corner marks looks glued to them, so the list keeps two columns away from the sides and one row from the top and the bottom, which is about the same on the screen. The one at the top and the bottom gives way to an empty row between the apps, the one at the sides to an app that would end up on another page. 34 apps in the packaged preset on a 1920x1080 screen are such a case: in two columns they take the whole height. With three there'd be a margin all around, but a third of the descriptions would be cut, and the preview's lower part would be empty.
+- Next to each other there are only names. What the selected app is, the launcher's own box says then.
+- Apps that fit into one column have a description beside them (`_beside_the_name()`). That's nearly every search, since [only what fits best is found](#launcher-result-order).
+- The letters an app is found by are lit. If they are neither in its name nor in its description, the keyword they are in comes after it. So it's always there to be seen why an app is in the list.
+- The selected app is a bar, as wide as the longest name.
 
-**A column more before no space between the apps.** By the number of columns alone, a 35th app would have taken all the empty rows away and left half of the preview empty. So the apps get another column first, as long as it's wide enough to say what an app is (`NARROW_COLUMN_WIDTH`). Only when that isn't enough either do the rows follow each other directly.
+**As many columns as it takes to keep an empty row between the apps** (`_list_shape()`). Up to a dozen stay in one column without it: in a small preview, what they are and why they are found is worth more than the space. How wide the names are goes by all the apps, not by those a search finds, so the descriptions don't jump while the user types. The fewer apps, the more space between them, up to two empty rows. With more it no longer reads as a list.
+
+**Margins, unless an app would end up on another page for them.** Text right next to the preview's corner marks looks glued to them, so the list keeps two columns away from the sides and one row from the top and the bottom, which is about the same on the screen.
 
 **Pages, not scrolling**, when they don't all fit. Which page it is follows from the selected app, so there is nothing to remember between frames, and Left/Right stay in their row across pages.
 

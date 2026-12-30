@@ -22,6 +22,7 @@ import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass, field
+from itertools import groupby
 from typing import NamedTuple
 
 from tuicc.navigation import NavItem
@@ -243,11 +244,10 @@ def get_apps():
     return _get_apps()
 
 
-def _fuzzy_score(query, target):
+def _loose_letters(query, target) -> list[int] | None:
     """Subsequence fuzzy match: every character in query must appear in
-    target, in order, not necessarily contiguous. Returns None if no
-    match; otherwise a score where lower is better (tighter span,
-    earlier start).
+    target, in order, not necessarily contiguous. Returns where they are,
+    None if no match.
     """
     query = query.lower()
     target_l = target.lower()
@@ -259,10 +259,7 @@ def _fuzzy_score(query, target):
             return None
         positions.append(found)
         ti = found + 1
-    if not positions:
-        return 0
-    span = positions[-1] - positions[0]
-    return span + positions[0]
+    return positions
 
 
 # Where a word starts. LibreWolf is two of them.
@@ -308,8 +305,9 @@ def _reason(query, app, terms) -> Reason | None:
             reasons.append(Reason(ways[what, match[0]], match[1] if what == NAME else 0, text))
     if reasons:
         return min(reasons, key=lambda reason: reason.way)
-    score = _fuzzy_score(query, app[0])
-    return None if score is None else Reason(_LOOSELY, score, app[0])
+    letters = _loose_letters(query, app[0])
+    # How far back in the name plus how far apart, that's where the last one is.
+    return None if letters is None else Reason(_LOOSELY, letters[-1], app[0])
 
 
 def filter_apps(query, apps, terms=None, launches=None):
@@ -709,6 +707,7 @@ class FoundApps(NamedTuple):
     """What draw_preview() draws."""
     apps: list
     selected: int
+    query: str = ""
 
 
 def preview_item(state: LauncherState) -> NavItem | None:
@@ -719,88 +718,135 @@ def preview_item(state: LauncherState) -> NavItem | None:
         return None
     found = _results(state)
     selected = min(state.search_selected_index, max(len(found) - 1, 0))
-    return NavItem(id="launcher:apps", rect=(0, 0, 0, 0), preview_data=FoundApps(found, selected))
+    return NavItem(id="launcher:apps", rect=(0, 0, 0, 0), preview_data=FoundApps(found, selected, state.search_query))
 
 
-MAX_NAME_WIDTH = 24
-ROOMY_COLUMN_WIDTH = 60  # enough for a name and what the app is
-NARROW_COLUMN_WIDTH = 43  # enough for a name and the start of that
+MAX_NAME_WIDTH = 24  # a longer name doesn't get wider columns for all the others
+MIN_DESCRIPTION_WIDTH = 10
 SIDE_MARGIN = 2  # columns, on the screen that's about as much as one row
+DENSE_ROWS = 12  # as many can be taken in without an empty row between them
 
 
-def _list_shape(w, h):
-    """(columns, apps per column, width of the names, margin at the
-    sides) of the list in a preview of this size. It goes by all the
-    apps there are and not by how many a search finds, so the columns
-    stay where they are while the user types."""
-    apps = _get_apps()
+def _names_width() -> int:
+    """The longest name of all the apps there are, not only of those a
+    search finds. So what is next to the names stays where it is while
+    the user types."""
+    return max((display_width(app[0]) for app in _get_apps()), default=1)
+
+
+def _list_shape(w, h, count):
+    """(columns, apps per column, margin at the sides) of a list of that
+    many apps in a preview of this size."""
     room = max(h - 2, 1)
-    name_w = min(max((display_width(app[0]) for app in apps), default=1), MAX_NAME_WIDTH)
-    for margin, narrowest, per_column in (  # the first of these all the apps fit into
-        (SIDE_MARGIN, NARROW_COLUMN_WIDTH, (room + 1) // 2),  # with an empty row between them
-        (SIDE_MARGIN, name_w + 6, room),
-        (0, name_w + 6, room),
+    # Around a name there is a column on both sides for the bar that marks
+    # the selected one, and one more between two of those.
+    narrowest = min(_names_width(), MAX_NAME_WIDTH) + 3
+    for margin, per_column in (  # the first of these they all fit into
+        (SIDE_MARGIN, max((room - 1) // 2, min(room - 2, DENSE_ROWS))),  # an empty row around each, or a few without
+        (SIDE_MARGIN, room - 2),  # an empty row only around them all
+        (0, room),
     ):
-        inside = w - 2 - 2 * margin
-        needed, fitting = -(-len(apps) // per_column), inside // narrowest
-        if needed <= fitting:
+        fitting = (w - 2 - 2 * margin) // narrowest
+        if min(fitting, per_column) > 0 and count <= fitting * per_column:
             break
-    columns = max(min(needed, fitting), inside // ROOMY_COLUMN_WIDTH, 1)
-    return columns, max(min(-(-len(apps) // columns), room), 1), name_w, margin
+    columns = max(min(-(-count // per_column), fitting), 1)
+    return columns, max(min(-(-count // columns), per_column), 1), margin
 
 
-def list_rows(preview_box) -> int:
+def list_rows(state: LauncherState, preview_box) -> int:
     """LauncherState.list_rows for the box the preview has, None if it
     isn't in the layout."""
     if preview_box is None or min(preview_box[2:]) < 3:  # only a border, if that
         return 0
-    return _list_shape(*preview_box[2:])[1]
+    return _list_shape(*preview_box[2:], len(_results(state)))[1]
 
 
 def _shorten(text, width):
     return text if display_width(text) <= width else wc_truncate(text, width - 1).rstrip() + "…"
 
 
+def _found_by(query, app) -> str:
+    """The name or the term that makes the search find app."""
+    reason = _reason(query, app, _get_terms().get(app, ()))
+    return reason.text if reason is not None else app[0]  # None: uninstalled a moment ago
+
+
+def _found_letters(query, text):
+    """Which letters of text are the search."""
+    match = _match(query, text)
+    return range(match[1], match[1] + len(query)) if match is not None else ()
+
+
+def _beside_the_name(query, app, width) -> list:
+    """What app is, as [(text, which letters of it are the search)]. If
+    neither that nor its name tells why it's found, the term that does
+    comes after it, as long as there is room for both."""
+    description, found_by = app_details(app).description, _found_by(query, app)
+    shown, room = _shorten(description, width), width - display_width(found_by) - 3
+    if found_by == app[0]:
+        texts = [(shown, ())]
+    elif _found_letters(query, shown) or room < min(display_width(description), MIN_DESCRIPTION_WIDTH):
+        texts = [(shown, _found_letters(query, shown))]
+    else:
+        texts = [(_shorten(description, room), ()), (found_by, _found_letters(query, found_by))]
+    return [(text, letters) for text, letters in texts if text]
+
+
 def draw_preview(stdscr, box, found: FoundApps, theme) -> int:
-    """Every app the search finds, each with what it is if there's room.
-    The fewer there are, the more space around them. If they don't all
-    fit, this is the page with the selected one."""
+    """Every app the search finds, with the letters lit that it's found
+    by. If they fit into one column, it says next to them what each of
+    them is. The fewer there are, the more space between them. If they
+    don't all fit, this is the page with the selected one."""
     x, y, w, h = box
-    if not list_rows(box):
+    if min(w, h) < 3:
         return h
-    columns, rows, name_w, margin = _list_shape(w, h)
+    columns, rows, margin = _list_shape(w, h, len(found.apps))
     column_w = (w - 2 - 2 * margin) // columns
-    name_w = max(min(name_w, column_w - 5), 1)
-    described_w = column_w - name_w - 9  # three empty columns after it
+    name_w = max(min(_names_width(), column_w - 3), 1)
+    description_w = 0
+    if len(found.apps) <= rows:
+        name_w = min(name_w, max(MAX_NAME_WIDTH, column_w // 3))
+        description_w = column_w - name_w - 5
     tallest = max(min(len(found.apps), rows), 1)
     # Empty rows between two apps, and above and below them all: the first that fit.
     between, above = next(
-        (between, above) for between, above in ((2, 1), (1, 1), (1, 0), (0, 1), (0, 0))
+        (between, above) for between, above in ((2, 1), (1, 1), (0, 1), (0, 0))
         if tallest + (tallest - 1) * between + 2 * above <= h - 2
     )
-    text_color = theme.get("text", 0)
+    text_color, accent = theme.get("text", 0), theme.get("accent", 0)
+    dim, bar = text_color | curses.A_DIM, theme.get("selected", 0) | curses.A_REVERSE | curses.A_BOLD
 
-    def put(row, col, text, color):
-        draw_width_safe(stdscr, row, col, wc_truncate(text, x + w - 1 - col), color)
+    def put(row, col, text, color, lit=(), lit_color=0):
+        """lit: which letters get lit_color. Returns the column after text."""
+        for is_lit, piece in groupby(enumerate(text), lambda letter: letter[0] in lit):
+            piece = "".join(letter for _i, letter in piece)
+            draw_width_safe(stdscr, row, col, wc_truncate(piece, x + w - 1 - col), lit_color if is_lit else color)
+            col += display_width(piece)
+        return col
 
     page = rows * columns
     first = found.selected // page * page
     for i, app in enumerate(found.apps[first:first + page]):
         column, row = divmod(i, rows)
         row, col = y + 1 + above + row * (1 + between), x + 2 + margin + column * column_w
-        is_selected = first + i == found.selected
-        color = theme.get("selected", 0) if is_selected else text_color
-        name = _shorten(app[0], name_w)
-        put(row, col, f"[{(name.strip()[:1] or '?').upper()}]", (color if is_selected else theme.get("accent", 0)) | curses.A_BOLD)
-        put(row, col + 4, name, color | curses.A_BOLD if is_selected else color)
-        if described_w >= 10:
-            put(row, col + 6 + name_w, _shorten(app_details(app).description, described_w), color if is_selected else color | curses.A_DIM)
+        name_color, lit_color, description_color = text_color, accent | curses.A_BOLD, dim
+        if first + i == found.selected:
+            name_color, lit_color, description_color = bar, bar | curses.A_UNDERLINE, text_color
+            put(row, col - 1, " " * (name_w + 2), bar)
+        name, letters = app[0], ()
+        if _found_by(found.query, app) == name:
+            letters = _found_letters(found.query, name) or _loose_letters(found.query, name) or ()
+        put(row, col, _shorten(name, name_w), name_color, letters, lit_color)
+        if description_w >= MIN_DESCRIPTION_WIDTH:
+            col += name_w + 3
+            for text, letters in _beside_the_name(found.query, app, description_w):
+                col = put(row, col, text, description_color, letters, accent) + 3
 
     before, after = first, len(found.apps) - first - page
     if before > 0:
-        put(y, x + 6, f"↑ {before} more", text_color | curses.A_DIM)
+        put(y, x + 6, f"↑ {before} more", dim)
     if after > 0:
-        put(y + h - 1, x + 6, f"↓ {after} more", text_color | curses.A_DIM)
+        put(y + h - 1, x + 6, f"↓ {after} more", dim)
     return h
 
 
@@ -914,13 +960,16 @@ def draw(stdscr, box, ctx, module_name):
         return
 
     if ctx.launcher_list_rows:
-        # The preview lists them all. Here is what Enter starts.
+        # The preview lists them all. Here is what Enter starts, and what
+        # that is if the list has no room to say it, see draw_preview().
         if items_row == query_row:
             return
         name, cmd, _app_id = results[sel]
+        description = app_details(results[sel]).description if len(results) > ctx.launcher_list_rows else ""
         cx = x + 2
         for text, color in (
-            (f"[{_app_keys(ctx.config.keybinds)}] ", dim), (name, theme.get("selected", 0) | curses.A_BOLD), (f"   $ {cmd}", dim),
+            (f"[{_app_keys(ctx.config.keybinds)}] ", dim), (name, theme.get("selected", 0) | curses.A_BOLD),
+            (f"   {description}" if description else "", theme.get("text", 0)), (f"   $ {cmd}", dim),
         ):
             text = wc_truncate(text, x + w - 2 - cx)
             draw_width_safe(stdscr, items_row, cx, text, color)

@@ -420,7 +420,7 @@ def test_preview_lists_the_apps_instead_of_the_workspace(tmp_path, monkeypatch):
 
     lines = _preview_lines(ctx)
 
-    assert [texts for texts in lines.values() if "Files" in texts or "Firefox" in texts] == [["[F]", "Files"], ["[F]", "Firefox"]]
+    assert [texts for texts in lines.values() if "Files" in texts or "Firefox" in texts] == [["Files"], ["Firefox"]]
     assert not any("PgUp" in text for texts in lines.values() for text in texts)
     assert len(sum(lines.values(), [])) < len(sum(without.values(), []))  # no window is left
 
