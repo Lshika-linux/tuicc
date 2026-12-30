@@ -55,7 +55,7 @@ There is no "any new window will do" rule on purpose. A window the user opened f
 
 **Windows in the scratchpad count as open too** (`WMState.parked`). A terminal kept there and brought up during a launch would otherwise look like a new window, and pass for the launched one if it's the same app. A launched app that the WM's own rules send to the scratchpad stays there, which also ends the wait.
 
-**The ids of closed windows are forgotten every frame** (`_forget_closed()`). i3's ids are memory addresses, so the next window mostly gets the id of the one that has just closed. An app's own window after its splash screen then passed for one already dealt with and stayed where it had opened. sway counts up and never repeats one.
+**The ids of closed windows are forgotten every frame** (`_forget_closed()`). i3's ids are memory addresses, so the next window mostly gets the id of the one that has just closed. An app's own window after its splash screen then passed for one already dealt with and stayed where it had opened. sway counts up and never repeats one. The old window can close and the new one open between two frames (about 60 ms apart in a layout restore with a start screen). Then the id never disappears, so `Window.id_owner` (X11 id and class) tells the two apart. sway never uses an id again and leaves it at `None`. What stays: a window with the same id, X11 id and class as the one before, all within one frame.
 
 **An entry outlives its first window** by `SETTLE_SECONDS`, and for as long as something of the launch is running with no window left open (a splash screen that has closed). It costs nothing while nothing happens: the main loop only polls fast for `FAST_POLL_SECONDS` after a launch or a window.
 

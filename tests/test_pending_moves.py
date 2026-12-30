@@ -303,6 +303,32 @@ def test_window_is_never_given_out_twice(procs):
     assert provider.asked("tile") == [("1", "3", None), ("2", "4", None)]
 
 
+def _owned(window, owner):
+    window.id_owner = owner
+    return window
+
+
+def test_new_window_with_the_id_of_one_that_has_just_closed_is_placed(procs):
+    """i3 does this. No frame falls between the close and the open."""
+    provider, queue = _FakeProvider(), _launch(pid=100, target="3")
+    _launch(pid=101, target="4", queue=queue)
+
+    _frame(queue, provider, _owned(_window("1", pid=100), "7 splash"))
+    _frame(queue, provider, _owned(_window("1", pid=101), "7 editor"), now=1.1)
+
+    assert provider.asked("tile") == [("1", "3", None), ("1", "4", None)]
+
+
+def test_id_of_a_window_open_before_the_launch_can_come_back_too(procs):
+    provider, queue = _FakeProvider(), PendingMovesQueue()
+    _frame(queue, provider, _owned(_window("1", pid=50), "7 old"))
+    _launch(pid=100, known={"1"}, queue=queue)
+
+    _frame(queue, provider, _owned(_window("1", pid=100), "8 new"), now=1.1)
+
+    assert provider.asked("tile") == [("1", "3", None)]
+
+
 def test_a_launch_that_got_its_window_leaves_others_of_that_name_alone(procs):
     # It's still in the queue (SETTLE_SECONDS), but a kitty opened by
     # hand right after isn't its second window.

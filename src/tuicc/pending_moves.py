@@ -69,6 +69,7 @@ class PendingMovesQueue:
     - focus_taken_by: the window that took the focus from tuicc, while it
       has it.
     - seen_ids: the windows of the last frame, see _note_focus_loss().
+    - id_owners: Window.id_owner of each window of the last frame.
     """
     entries: list = field(default_factory=list)
     claimed_ids: set = field(default_factory=set)
@@ -76,6 +77,7 @@ class PendingMovesQueue:
     floating_index: int = 0
     focus_taken_by: str | None = None
     seen_ids: set = field(default_factory=set)
+    id_owners: dict = field(default_factory=dict)
 
 
 def _new_entry(
@@ -160,10 +162,16 @@ def _has_had_window(entry: dict) -> bool:
 
 
 def _forget_closed(queue: PendingMovesQueue, windows: list[Window]) -> None:
-    """Drops the ids of windows that are gone. i3 gives them to new
-    windows again, mostly to the very next one, which would then pass for
-    an old one."""
-    still_open = {w.id for w in windows}
+    """Remove the ids of closed windows.
+
+    i3 gives such an id to a new window, frequently to the next one. The new
+    window must not count as the old one. If the change occurs between two
+    frames, only id_owner shows it.
+    """
+    owners = {w.id: w.id_owner for w in windows}
+    still_open = {window_id for window_id, owner in owners.items() if queue.id_owners.get(window_id, owner) == owner}
+    queue.id_owners = owners
+    queue.seen_ids &= still_open
     queue.claimed_ids &= still_open
     queue.resolved_pids = {window_id: pid for window_id, pid in queue.resolved_pids.items() if window_id in still_open}
     for entry in queue.entries:

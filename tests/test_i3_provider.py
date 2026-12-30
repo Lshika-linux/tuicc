@@ -316,3 +316,12 @@ def test_self_focused_none_when_the_mark_is_not_in_the_tree_at_all():
 def test_self_focused_ignores_a_different_tuicc_instances_own_mark():
     tree = _tree_with_windows(tiled=[_tiled_leaf(65, marks=[f"{MARK_PREFIX}999999999"], focused=True)])
     assert _self_focused(tree) is None
+
+
+def test_parse_tree_tells_two_windows_with_the_same_id_apart():
+    def owner(window):
+        tree = _tree_with_windows(tiled=[_leaf_with_window(50, window=window)])
+        return parse_tree(tree).all_windows()[0].id_owner
+
+    assert owner(555) == owner(555)
+    assert owner(555) != owner(556)

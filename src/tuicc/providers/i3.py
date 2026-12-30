@@ -79,6 +79,9 @@ def _leaf_to_window(leaf, rect, ws_rect, floating, tab_info=None):
         tab_group_layout=group_layout,
         tab_active=active,
         tab_slot_id=slot_id,
+        # i3 gives the id of a closed window to a new one. The X11 id can
+        # be the same too, so the class is also part of this.
+        id_owner=f"{leaf.window} {leaf.window_class}",
     )
 
 

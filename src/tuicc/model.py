@@ -36,6 +36,9 @@ class Window:
     # The windows of one slot are visible together. See
     # tab_groups.tab_info_by_leaf_id().
     tab_slot_id: str | None = None
+    # Different for two windows that get the same id one after the other.
+    # None if the WM never uses an id again (sway).
+    id_owner: str | None = None
 
 @dataclass
 class Region:
