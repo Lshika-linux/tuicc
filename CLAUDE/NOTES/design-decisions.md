@@ -885,6 +885,20 @@ Every box is calculated from its own ratios. `layout_engine.py` makes three exce
 
 **`fh_auto` is "automatic until you touch it".** `render.apply_auto_fh()` recalculates the height at the start and after a change of the preset. A resize of the height in F2 turns it off, a resize of the width or a move doesn't.
 
+## Boxes that touch stay together in another terminal size {#boxes-that-touch}
+
+The packaged layout has fixed boxes at the top and the bottom and flexible ones between them. At 192x51, the size it was made for, everything touches. At 240x67 there were 1208 empty cells: 11 rows are a smaller part of 67 than of 51, so the bottom row ended three rows above the edge. Fixed and flexible boxes can't both fit at every size if each is calculated alone.
+
+**The preset says which size it was made for** (`[preset] cols`/`rows`). `_keep_touching()` calculates the boxes for that size with the rules above, looks which edges touch there, and gives those one common position at the new size. Edges at the border of the terminal stay there, a fixed box passes the position on to its other edge, everything else is scaled between the edges that are already known.
+
+**Why not "close every gap of a few cells".** It needs no size in the preset, but it can't tell a gap that was left on purpose from one that appeared, and how large the second kind gets depends on the terminal: 3 rows at 240x67, 12 at 384x108. It would also fight the user in F2: a box made one row smaller would jump back.
+
+**Per column of boxes, not one grid for all.** Control's height depends on the number of toggles. In the preset its top edge is in the same row as that of Connectivity. With eight toggles it must move, and Connectivity must not. Only edges that share cells on the other axis are joined. An edge with no fixed box near it takes the position of another one in the same row or column if there is one, which is what keeps Launcher in line with Bars.
+
+**When it can't work** (a fixed box can't keep its length, a box would get no size or a new overlap), the three rules apply as before. So does a preset without a size: nobody's saved layout moves with an update. F3 and F5 write the size.
+
+**An edit starts from what is on the screen.** At another size than the preset's, the first edit writes the drawn position of every box into the layout (`use_size_on_screen()`), and the size becomes the current one. Otherwise the edited box would be stored for one size and the rest for another. This is the only case in which an edit changes the numbers of other boxes. On the screen they don't move.
+
 ## Workspace names come from the text of the WM's config {#workspace-config-parsing}
 
 GitHub issue #9: tuicc showed the slots "1" to `total_workspaces`, so a workspace called "20" or "chat" never appeared until it existed.

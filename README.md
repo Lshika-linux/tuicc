@@ -187,10 +187,9 @@ each an x/y ratio (0.0-1.0) of the terminal's width/height plus,
 per axis, either a w/h ratio or a fixed fw/fh cell count (for content
 that needs an exact row/column count, not a proportion — e.g.
 control's toggle list). A box's own configured numbers never depend on
-another box's, so what you configure is what you get, aside from a few
-narrow render-time adjustments (a fixed box holds its own edge instead
-of getting clipped; a ratio box yields just enough to avoid overlapping
-one). If a box looks wrong on a different terminal size, fix it with
+another box's. A preset also remembers the terminal size it was made
+for: in a larger or smaller terminal, boxes that touch keep touching,
+and gaps you left stay gaps. If a box looks wrong on a different terminal size, fix it with
 tuicc's own interactive resize mode (`F2` on the module) rather than
 hand-computing ratios.
 
