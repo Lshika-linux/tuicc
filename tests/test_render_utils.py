@@ -3,6 +3,8 @@ draw_box_outline/draw_filled_box need a real curses screen to test
 meaningfully, so they're left untested here.
 """
 
+import curses
+
 from tuicc.render_utils import (
     format_shortcut,
     centered_x,
@@ -13,6 +15,7 @@ from tuicc.render_utils import (
     wc_ljust,
     wc_truncate,
     marquee_text,
+    turned_down,
     wrap_text,
 )
 
@@ -43,6 +46,17 @@ def test_centered_x_odd_padding_rounds_down():
 # Same behavior media.py's own (now-deleted) _cava_row_level had — see
 # test_media_module.py's own copies of these cases, still passing
 # unchanged against the thin wrapper that delegates here now.
+
+def test_turned_down_is_dim_and_has_no_colors_but_the_background():
+    theme = {"border": 1, "border_selected": 2, "text": 4, "accent": 8, "selected": 16, "urgent": 32, "warning": 64, "background": 128}
+    border, text = 1 | curses.A_DIM, 4 | curses.A_DIM
+
+    assert turned_down(theme) == {
+        "border": border, "border_selected": border, "text": text, "accent": text, "selected": text, "urgent": text, "warning": text,
+        "background": 128,
+    }
+    assert turned_down({}) == {}
+
 
 def test_eighth_block_level_bottommost_row_gets_low_bits():
     # a full-height value (100/100) fills the bottommost row (row_idx=1

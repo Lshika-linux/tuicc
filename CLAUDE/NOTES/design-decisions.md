@@ -786,6 +786,8 @@ The launcher's box has one row for what a search finds, which is four or five ap
 - The letters an app is found by are lit. If they are neither in its name nor in its description, the keyword they are in comes after it. So it's always there to be seen why an app is in the list.
 - The selected app is a bar, as wide as the longest name.
 
+**The rest of the screen steps back.** All the keys go to the search, so there is nothing to be done with the other modules until it's over. `draw_all()` gives them a theme without colors, all of it dim (`render.SEARCH_MODULES`, `render_utils.turned_down()`). In the sidebar the workspace the app opens on keeps its colors and is shown as the selected one, also after PgUp/PgDn. When a question comes up meanwhile (a shortcut with `confirm = true` works during a search, too), everything gets its colors back: the question is in one of those modules and has the keys then.
+
 **As many columns as it takes to keep an empty row between the apps** (`_list_shape()`). Up to a dozen stay in one column without it: in a small preview, what they are and why they are found is worth more than the space. How wide the names are goes by all the apps, not by those a search finds, so the descriptions don't jump while the user types. The fewer apps, the more space between them, up to two empty rows. With more it no longer reads as a list.
 
 **Margins, unless an app would end up on another page for them.** Text right next to the preview's corner marks looks glued to them, so the list keeps two columns away from the sides and one row from the top and the bottom, which is about the same on the screen.

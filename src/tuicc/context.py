@@ -112,3 +112,10 @@ class RenderContext:
     # — see Provider.wm_config()'s own docstring). modules/sidebar.py's
     # _build_slots() is the main reader — see GitHub issue #9.
     wm_config: object = None
+
+    @property
+    def search_has_keys(self) -> bool:
+        """A launcher search is what the user is busy with. Not while a
+        question came up meanwhile (Ctrl+P, and it asks before it shuts
+        down): that one has to stand out, see render.draw_all()."""
+        return self.typing_mode and self.pending_confirm is None

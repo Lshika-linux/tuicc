@@ -7,10 +7,18 @@ one dict but forgotten in the other).
 
 from unittest.mock import Mock
 
+import pytest
+
 import tuicc.render as render
-from tuicc.render import MODULES, NAV_PROVIDERS, ACTION_HANDLERS, AUTO_FH_PROVIDERS, apply_auto_fh, draw_all, collect_nav_items
+from tuicc.context import RenderContext
+from tuicc.render import MODULES, NAV_PROVIDERS, ACTION_HANDLERS, AUTO_FH_PROVIDERS, SEARCH_MODULES, apply_auto_fh, draw_all, collect_nav_items
+from tuicc.render_utils import turned_down
 from tuicc.layout import Layout, ModuleBox
 from tuicc.modules import power_menu, quick_actions, winrestore, control, media
+
+
+def _ctx(**kwargs):
+    return RenderContext(state=None, selected_id=None, focus_id=None, config=None, **{"theme": {}, **kwargs})
 
 
 def test_every_module_has_both_draw_and_nav_items():
@@ -127,7 +135,7 @@ def test_draw_all_skips_a_module_whose_box_has_zero_height(monkeypatch):
     layout = Layout(boxes=[ModuleBox(name="fake", x=0.0, y=0.0, w=1.0, h=1.0)])
     boxes = {"fake": (0, 0, 10, 0)}  # h=0 — squeezed out entirely
 
-    draw_all(stdscr=None, layout=layout, boxes=boxes, ctx=None)
+    draw_all(stdscr=None, layout=layout, boxes=boxes, ctx=_ctx())
 
     draw_fn.assert_not_called()
 
@@ -138,7 +146,7 @@ def test_draw_all_skips_a_module_whose_box_has_zero_width(monkeypatch):
     layout = Layout(boxes=[ModuleBox(name="fake", x=0.0, y=0.0, w=1.0, h=1.0)])
     boxes = {"fake": (0, 0, 0, 10)}
 
-    draw_all(stdscr=None, layout=layout, boxes=boxes, ctx=None)
+    draw_all(stdscr=None, layout=layout, boxes=boxes, ctx=_ctx())
 
     draw_fn.assert_not_called()
 
@@ -149,9 +157,42 @@ def test_draw_all_still_draws_a_module_with_a_normal_sized_box(monkeypatch):
     layout = Layout(boxes=[ModuleBox(name="fake", x=0.0, y=0.0, w=1.0, h=1.0)])
     boxes = {"fake": (0, 0, 10, 5)}
 
-    draw_all(stdscr="stdscr-sentinel", layout=layout, boxes=boxes, ctx="ctx-sentinel")
+    ctx = _ctx()
+    draw_all(stdscr="stdscr-sentinel", layout=layout, boxes=boxes, ctx=ctx)
 
-    draw_fn.assert_called_once_with("stdscr-sentinel", (0, 0, 10, 5), "ctx-sentinel", "fake")
+    draw_fn.assert_called_once_with("stdscr-sentinel", (0, 0, 10, 5), ctx, "fake")
+
+
+# ---------- a search: the other modules step back ----------
+
+def _seen_by_each_module(monkeypatch, ctx):
+    """{module: the ctx it was drawn with}"""
+    seen = {}
+    monkeypatch.setattr(render, "MODULES", {name: lambda _stdscr, _box, ctx, module: seen.update({module: ctx}) for name in MODULES})
+    draw_all(None, Layout(boxes=[ModuleBox(name=name, x=0.0, y=0.0, w=1.0, h=1.0) for name in MODULES]), dict.fromkeys(MODULES, (0, 0, 10, 5)), ctx)
+    return seen
+
+
+def test_during_a_search_only_what_it_is_about_keeps_its_colors(monkeypatch):
+    theme = {"text": 1, "accent": 2, "urgent": 4, "border": 8}
+    ctx = _ctx(theme=theme, control_colors={(0, 0): 16}, typing_mode=True, search_query="fire")
+
+    seen = _seen_by_each_module(monkeypatch, ctx)
+
+    assert SEARCH_MODULES < set(seen) == set(MODULES)
+    for name, module_ctx in seen.items():
+        if name in SEARCH_MODULES:
+            assert module_ctx is ctx
+        else:
+            assert (module_ctx.theme, module_ctx.control_colors, module_ctx.search_query) == (turned_down(theme), {}, "fire")
+    assert (ctx.theme, ctx.control_colors) == (theme, {(0, 0): 16})
+
+
+@pytest.mark.parametrize("context", [{}, {"typing_mode": True, "pending_confirm": {"action": "shutdown"}}])
+def test_nothing_steps_back_without_a_search_or_when_a_question_has_come_up(monkeypatch, context):
+    ctx = _ctx(theme={"text": 1}, **context)
+
+    assert all(module_ctx is ctx for module_ctx in _seen_by_each_module(monkeypatch, ctx).values())
 
 
 def test_collect_nav_items_skips_a_module_whose_box_has_zero_height(monkeypatch):

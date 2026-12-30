@@ -206,6 +206,16 @@ def _write_to_terminal(data: bytes) -> None:
     os.write(sys.__stdout__.fileno(), data)
 
 
+def turned_down(theme: dict) -> dict:
+    """theme for what the user isn't busy with right now: it can still be
+    read, but nothing in it stands out."""
+    text, border = theme.get("text", 0) | curses.A_DIM, theme.get("border", 0) | curses.A_DIM
+    return {
+        role: color if role == "background" else border if role.startswith("border") else text
+        for role, color in theme.items()
+    }
+
+
 def draw_box_outline(stdscr, y, x, h, w, color_pair=0, title=None):
     if h < 1 or w < 1:
         return

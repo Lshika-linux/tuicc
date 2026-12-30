@@ -28,8 +28,8 @@ focusable items are — the core never guesses a module's internal layout.
 import curses
 
 from tuicc.navigation import NavItem
-from tuicc.render_utils import draw_box_outline, centered_x
-from tuicc.modules.sidebar import slot_ids
+from tuicc.render_utils import draw_box_outline, centered_x, turned_down
+from tuicc.modules.sidebar import shown_as_selected, slot_ids
 from tuicc.wm_config_parser import resolve_workspace_target, workspace_display_label
 
 ROW_STEP = 2  # 1 content row + 1 blank spacer row
@@ -71,7 +71,10 @@ def _slot_positions(box, ctx):
 
 def draw(stdscr, box, ctx, module_name):
     x, y, w, h = box
-    theme = ctx.theme or {}
+    lit_theme = ctx.theme or {}
+    # During a search only the workspace the launch goes to stands out,
+    # see render.draw_all().
+    theme = turned_down(lit_theme) if ctx.search_has_keys else lit_theme
 
     is_active = module_name == ctx.active_module
     outer_color = theme.get("border_selected", 0) if is_active else theme.get("border", 0)
@@ -79,11 +82,11 @@ def draw(stdscr, box, ctx, module_name):
 
     inner_w = max(w - 2, 0)
     for ws_id, region, row in _slot_positions(box, ctx):
-        is_selected = f"sidebar_compact:{ws_id}" == ctx.selected_id
+        is_selected = f"sidebar_compact:{ws_id}" == shown_as_selected(ctx, module_name)
         occupied = region is not None and len(region.windows) > 0
         dot = "●" if occupied else "○"
         dot_color = theme.get("accent", 0) if occupied else (theme.get("text", 0) | curses.A_DIM)
-        num_color = theme.get("selected", 0) if is_selected else theme.get("text", 0)
+        num_color = lit_theme.get("selected", 0) if is_selected else theme.get("text", 0)
         display_id = ws_id if ctx.config.show_workspace_number else workspace_display_label(ws_id)
 
         content = f"{dot} {display_id}"

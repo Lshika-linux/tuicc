@@ -23,7 +23,7 @@ import curses
 import time
 
 from tuicc.navigation import NavItem, LAST_ITEM_QUERY
-from tuicc.render_utils import draw_box_outline, display_width, wc_truncate, marquee_text
+from tuicc.render_utils import draw_box_outline, display_width, wc_truncate, marquee_text, turned_down
 from tuicc.title_condense import condense_title
 from tuicc.wm_config_parser import resolve_workspace_target, workspace_display_label
 from tuicc.modules.launcher import placement_mode_display
@@ -198,8 +198,16 @@ def _build_slots(ctx):
     return [(ws_id, by_id.get(ws_id)) for ws_id in ids]
 
 
+def shown_as_selected(ctx, module_name) -> str | None:
+    """The item to mark as the selected one. During a search that is the
+    workspace the launch goes to, not what was selected before."""
+    if ctx.typing_mode and ctx.focus_id is not None:
+        return f"{module_name}:{ctx.focus_id}"
+    return ctx.selected_id
+
+
 def _selected_slot_index(slots, selected_id) -> int | None:
-    """Which 0-indexed slot ctx.selected_id currently points at, or
+    """Which 0-indexed slot shown_as_selected() currently points at, or
     None if selection isn't on this module at all (tabbed elsewhere —
     same "window resets to the top" behavior sysmon.py's own
     _selected_window_index gives _visible_slot_range below, deliberate
@@ -334,9 +342,17 @@ def _hidden_summary(slots, indices) -> str:
     return f"+{ws_count} ws, +{win_count} win" if win_count else f"+{ws_count} ws"
 
 
+def _themes(ctx):
+    """(theme, lit_theme). During a search the second one is only for the
+    workspace the launch goes to, the rest steps back like the modules
+    around it, see render.draw_all()."""
+    lit_theme = ctx.theme or {}
+    return turned_down(lit_theme) if ctx.search_has_keys else lit_theme, lit_theme
+
+
 def draw(stdscr, box, ctx, module_name):
     x, y, w, h = box
-    theme = ctx.theme or {}
+    theme, lit_theme = _themes(ctx)
     now = time.time()  # marquee_text()'s own clock — see the detail-line loop below
 
     is_active = module_name == ctx.active_module
@@ -344,7 +360,8 @@ def draw(stdscr, box, ctx, module_name):
 
     slots = _slot_data(ctx)
     heights = [s[3] for s in slots]
-    selected_index = _selected_slot_index([(s[0], s[1]) for s in slots], ctx.selected_id)
+    selected_id = shown_as_selected(ctx, module_name)
+    selected_index = _selected_slot_index([(s[0], s[1]) for s in slots], selected_id)
     start, end = _visible_slot_range(heights, selected_index, max(h - 2, 0))
 
     # Plain title here — no hidden-content indicator embedded in this
@@ -357,8 +374,8 @@ def draw(stdscr, box, ctx, module_name):
 
     item_y = y + 1
     for ws_id, region, preview_apps, item_h in slots[start:end]:
-        is_selected = f"sidebar:{ws_id}" == ctx.selected_id
-        border_color = theme.get("selected", 0) if is_selected else theme.get("border", 0)
+        is_selected = f"sidebar:{ws_id}" == selected_id
+        border_color = lit_theme.get("selected", 0) if is_selected else theme.get("border", 0)
         text_color = theme.get("text", 0)
         urgent_color = theme.get("urgent", 0)
 
@@ -381,7 +398,7 @@ def draw(stdscr, box, ctx, module_name):
             # itself. Which keys move the target is in the launcher's box.
             mode_text = placement_mode_display(ctx.launcher_placement_mode)
             label = f" {display_id} - launching here [{mode_text}] "
-            label_color = theme.get("accent", 0) | curses.A_BOLD
+            label_color = lit_theme.get("accent", 0) | curses.A_BOLD
         else:
             label = f" {display_id} "
             label_color = text_color
@@ -532,11 +549,11 @@ def draw_hidden_indicators(stdscr, box, ctx, module_name):
     guesses a module's internal layout" in the other direction.
     """
     x, y, w, h = box
-    theme = ctx.theme or {}
+    theme, _lit_theme = _themes(ctx)
 
     slots = _slot_data(ctx)
     heights = [s[3] for s in slots]
-    selected_index = _selected_slot_index([(s[0], s[1]) for s in slots], ctx.selected_id)
+    selected_index = _selected_slot_index([(s[0], s[1]) for s in slots], shown_as_selected(ctx, module_name))
     start, end = _visible_slot_range(heights, selected_index, max(h - 2, 0))
 
     above_summary = _hidden_summary(slots, range(0, start))
@@ -574,7 +591,7 @@ def nav_items(box, ctx, module_name) -> list[NavItem]:
 
     slots = _slot_data(ctx)
     heights = [s[3] for s in slots]
-    selected_index = _selected_slot_index([(s[0], s[1]) for s in slots], ctx.selected_id)
+    selected_index = _selected_slot_index([(s[0], s[1]) for s in slots], shown_as_selected(ctx, module_name))
     start, end = _visible_slot_range(heights, selected_index, max(h - 2, 0))
 
     items = []

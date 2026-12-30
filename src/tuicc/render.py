@@ -21,7 +21,13 @@ AUTO_FH_PROVIDERS is a fourth, OPTIONAL registry (module_name -> a
 needs an entry; see layout.py's own ModuleBox.fh_auto docstring for
 the full model this implements, and each listed module's own
 required_fh() for what it actually counts.
+
+SEARCH_MODULES are the ones that have a part in a launcher search. While
+one is on, draw_all() turns down the colors of all the others, so that
+what the user is typing about stands out.
 """
+
+import dataclasses
 
 from tuicc.modules import (
     sidebar,
@@ -39,6 +45,7 @@ from tuicc.modules import (
     sysmon,
 )
 from tuicc.actions import BASE_HANDLERS
+from tuicc.render_utils import turned_down
 
 
 MODULES = {
@@ -86,6 +93,8 @@ AUTO_FH_PROVIDERS = {
     "rwb": rwb.required_fh,
 }
 
+SEARCH_MODULES = {"launcher", "preview", "sidebar", "sidebar_compact"}
+
 ACTION_HANDLERS = dict(BASE_HANDLERS)
 ACTION_HANDLERS[quick_actions.TARGET_KIND] = quick_actions.handle
 ACTION_HANDLERS[power_menu.TARGET_KIND] = power_menu.handle
@@ -95,7 +104,11 @@ ACTION_HANDLERS.update(winrestore.HANDLERS)
 ACTION_HANDLERS.update(media.HANDLERS)
 ACTION_HANDLERS.update(sysmon.HANDLERS)
 
+
 def draw_all(stdscr, layout, boxes, ctx):
+    others_ctx = ctx
+    if ctx.search_has_keys:
+        others_ctx = dataclasses.replace(ctx, theme=turned_down(ctx.theme or {}), control_colors={})
     for module_box in layout.boxes:
         draw_fn = MODULES.get(module_box.name)
         if draw_fn is None:
@@ -108,7 +121,8 @@ def draw_all(stdscr, layout, boxes, ctx):
             # handing it a degenerate box every draw()/draw_preview()
             # would otherwise need to defend against individually.
             continue
-        draw_fn(stdscr, boxes[module_box.name], ctx, module_box.name)
+        module_ctx = ctx if module_box.name in SEARCH_MODULES else others_ctx
+        draw_fn(stdscr, boxes[module_box.name], module_ctx, module_box.name)
 
 
 def apply_auto_fh(layout, cfg):

@@ -367,7 +367,83 @@ def test_no_module_draws_outside_its_box_during_a_search(tmp_path, monkeypatch, 
         ) == [], size
 
 
-# ---------- sidebar: during a search ----------
+# ---------- during a search ----------
+
+TEXT, ACCENT, SELECTED, BORDER, URGENT = (1 << bit for bit in range(8, 13))
+THEME = {"text": TEXT, "accent": ACCENT, "selected": SELECTED, "border": BORDER, "border_selected": BORDER, "urgent": URGENT, "warning": URGENT}
+
+
+def _seen_during_a_search(cfg, state, size=(200, 55), **context):
+    """[(module, text, color)] for all that's on the screen"""
+    boxes = compute_boxes(cfg.layout, *size)
+    seen = []
+    for module_box in cfg.layout.boxes:
+        ctx = _ctx(cfg, state=state, active_module="launcher")
+        ctx.theme, ctx.typing_mode, ctx.focus_id = THEME, True, "3"
+        for name, value in context.items():
+            setattr(ctx, name, value)
+        stdscr = _FakeStdscr()
+        render.draw_all(stdscr, SimpleNamespace(boxes=[module_box]), boxes, ctx)
+        seen += [(module_box.name, text, color) for _row, _col, text, color in stdscr.calls if text.strip()]
+    return seen
+
+
+def test_during_a_search_nothing_else_stands_out(tmp_path, monkeypatch):
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    seen = _seen_during_a_search(cfg, _sway_fixture_state(), selected_id="sidebar:1")
+
+    others = {module: color for module, _text, color in seen if module not in render.SEARCH_MODULES and not color & curses.A_DIM}
+    assert others == {}
+    assert len({module for module, *_ in seen} - render.SEARCH_MODULES) >= 7
+    # In the sidebar that's the workspace the app opens on, whatever was selected before.
+    lit = [(text, color) for module, text, color in seen if module == "sidebar" and not color & curses.A_DIM]
+    assert {color for _text, color in lit} == {ACCENT | curses.A_BOLD, SELECTED}
+    assert [text for text, color in lit if color & ACCENT] == [" 3 - launching here [tiled] "]
+    assert len([text for text, _color in lit if text.startswith("┌")]) == 1
+
+
+def test_a_question_that_comes_up_during_a_search_stands_out(tmp_path, monkeypatch):
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    pending = {"action": cfg.power_menu_actions[-1], "source": "power_menu"}
+
+    seen = _seen_during_a_search(cfg, _sway_fixture_state(), pending_confirm=pending)
+
+    assert [text for module, text, color in seen if module == "power_menu" and color & URGENT and not color & curses.A_DIM]
+
+
+@pytest.mark.parametrize("module, box, label", [("sidebar", (0, 0, 36, 7), " 10 - launching here [tiled] "), ("sidebar_compact", (0, 0, 8, 30), "10")])
+def test_the_workspace_the_app_opens_on_can_be_seen(tmp_path, monkeypatch, module, box, label):
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    ctx = _ctx(cfg, focus_id="10", selected_id=f"{module}:1", active_module="launcher")
+    ctx.theme, ctx.typing_mode = THEME, True
+    stdscr = _FakeStdscr()
+
+    render.draw_all(stdscr, SimpleNamespace(boxes=[SimpleNamespace(name=module)]), {module: box}, ctx)
+
+    assert [text for *_, text, color in stdscr.calls if not color & curses.A_DIM and not text.startswith(("┌", "│", "└"))] == [label]
+    assert any(item.focus_target == "10" and item.rect[1] < box[3] for item in render.NAV_PROVIDERS[module](box, ctx, module))
+    if module == "sidebar":  # it goes over the box once more
+        stdscr = _FakeStdscr()
+        render.sidebar.draw_hidden_indicators(stdscr, box, ctx, module)
+        assert "ws" in "".join(text for *_, text, _color in stdscr.calls)
+        assert all(color == BORDER | curses.A_DIM for *_, color in stdscr.calls)
+
+
+@pytest.mark.parametrize("module", ["preview", "launcher"])
+def test_the_app_enter_launches_can_be_seen(tmp_path, monkeypatch, module):
+    apps = [("Ankama", "ankama", "ankama"), ("Anki", "anki", "anki")]
+    monkeypatch.setattr(launcher_mode, "_get_apps", lambda: apps)
+    monkeypatch.setattr(launcher_mode, "_apps_details", {})
+    state = launcher_mode.LauncherState(typing_mode=True, search_query="ank", search_selected_index=1)
+    ctx = _ctx(load_packaged_default_config(tmp_path, monkeypatch), active_module="launcher")
+    ctx.theme, ctx.typing_mode, ctx.search_query, ctx.search_selected_index = THEME, True, "ank", 1
+    ctx.selected_item, ctx.launcher_list_rows = launcher_mode.preview_item(state), 5
+    stdscr = _FakeStdscr()
+
+    render.draw_all(stdscr, SimpleNamespace(boxes=[SimpleNamespace(name=module)]), {module: (0, 0, 60, 7)}, ctx)
+
+    assert "Anki" in "".join(text for *_, text, color in stdscr.calls if color & SELECTED and not color & curses.A_DIM)
+
 
 @pytest.mark.parametrize("mode, name", [
     ("tiled", "tiled"), ("stack_new", "stacked"), ("tab_new", "tabbed"), ("floating", "floating"), ("S1", "into S1"),
