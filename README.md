@@ -578,4 +578,6 @@ it looks sick af. Try it, really — just launch it with
 missing 256-color support, since cool-retro-term doesn't report
 itself as 256-color-capable by default.
 
+![tuicc in cool-retro-term, amber on a curved old screen](./screenshots/cool-retro-term.jpg)
+
 THANK YOU FOR READING! 
