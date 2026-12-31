@@ -186,7 +186,7 @@ packages:
 inputs.tuicc.url = "github:Lshika-linux/tuicc";
 
 # in home-manager (or environment.systemPackages)
-home.packages = [ inputs.tuicc.packages.${pkgs.system}.default ];
+home.packages = [ inputs.tuicc.packages.${pkgs.stdenv.hostPlatform.system}.default ];
 ```
 
 Then run `tuicc setup`. It asks for your terminal and key and shows the
