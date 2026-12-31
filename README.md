@@ -1,5 +1,5 @@
 # TUI Command Center
-## Status: early / experimental
+## Status: v0.1.0, the first release
 
 I use tuicc on sway every day. On i3 it passes the same automatic tests, but hardly anyone has used it for real yet. If you do, tell me how it went.
 
@@ -118,7 +118,7 @@ Don´t like that it´s fullscreen?
 - That's ok too! You absolutely can run it not-fullscreen.. I recommend leaving it floating tho, otherwise preview.py has a bad bad time. (We need to hide tuicc from the preview, and if tuicc is tiled, there's an obvious blank spot in the workspace)
 
 
-This is an early project of mine — what I'm excited about is that it's theoretically possible to run on any tiling WM, as long as you're able to write your own WM provider: **the only part of the code that talks directly to your WM** and translates it into tuicc's data.
+What I'm excited about is that it's theoretically possible to run on any tiling WM, as long as you're able to write your own WM provider: **the only part of the code that talks directly to your WM** and translates it into tuicc's data.
 
 ## Try it 
 
@@ -574,7 +574,7 @@ see this work on more than just sway and i3.
 ## Testing
 
 Tests are written by Claude, and I can't understand them just yet. That's ass.
-I will revisit tests around V0.1.0 to make sure they actually are useful :<
+I still want to go through them and make sure they actually are useful :<
 
 !!! Claude talking:
 

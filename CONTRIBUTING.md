@@ -1,6 +1,6 @@
 # Contributing to tuicc
 
-Thank you for considering it!! This is an early, personal project, and I want to be upfront about how I review things, so contributing goes smoothly for both of us.
+Thank you for considering it!! This is a personal project, and I want to be upfront about how I review things, so contributing goes smoothly for both of us.
 
 **First time touching tuicc's code?** This page assumes you already know your way around — read [Your First Contribution](https://github.com/Lshika-linux/tuicc/wiki/Your-First-Contribution) on the wiki first. It walks through one small real change end to end before any of the rules below need to make sense.
 
