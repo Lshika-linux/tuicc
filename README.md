@@ -1,6 +1,8 @@
 # TUI Command Center
 ## Status: early / experimental
 
+I use tuicc on sway every day. On i3 it passes the same automatic tests, but hardly anyone has used it for real yet. If you do, tell me how it went.
+
 one keybind - one place - one central point to control the system.
 
 Controlled with Tab/Shift+Tab, arrows and Enter
@@ -100,11 +102,11 @@ I like this because I appreciate when my PC tells me what broke :D
 
 Not yet built:
 
-- scrollable-WM support (`scroll`/niri, see "Writing your own WM provider" below, most likely not in V0.1.0 tho :c unless someone would want to help);
+- scrollable-WM support (`scroll`/niri, see "Writing your own WM provider" below; help is very welcome);
 - a `quick_actions` module exists in the code but isn't wired into the default layout yet (reserved for something more open-ended later).
 - ←→-adjust interaction for the bars module's gauges (display-only for now, see above)
 - Calendar, perhaps? considering if this is in scope/useful
-- These will be added eventually, but right now, the priority is a stable V0.1.0
+- These will be added eventually
 
 Missing something? 
 - See wiki, write a module!
@@ -129,7 +131,7 @@ pip install -r requirements.txt
 python main.py
 ```
 - this way it's a clean install and you will need to visit the config in ~/.config to set it up.
-Wiki is helpful here, see [Config Reference](https://github.com/Lshika-linux/tuicc/wiki/Config-Reference)).
+Wiki is helpful here, see [Config Reference](https://github.com/Lshika-linux/tuicc/wiki/Config-Reference).
 - if thats too much trouble for a random repo, I understand xd, quick install is for you
 
 
@@ -159,9 +161,10 @@ then seeds `~/.config/tuicc/config.toml` with `provider`/`self_app_id`/
 installs a filled-in toggle script to `~/.local/bin/tuicc_toggle.py`.
 It offers (asks first — never does this silently) to append the WM
 config block and reload sway/i3 for you; say no and it just prints the
-block to paste in and reload yourself. Re-run it any time to update
+block to paste in and reload yourself. If that config is read-only or
+doesn't exist, it only prints the block. Re-run it any time to update
 (`git pull`s the existing checkout instead of re-cloning, and never
-overwrites an existing `config.toml`).
+overwrites a `config.toml` you have changed).
 
 After that you also have a `tuicc` command:
 
@@ -221,7 +224,7 @@ actually end it (no quit menu, no quit keybind). Requires a running
 sway or i3 session; set `provider = "sway"` or `provider = "i3"` under
 `[wm]` in your config. On i3, also check the power menu's Lock/Logout
 commands — the packaged defaults are `swaylock`/`swaymsg exit`, which
-`install.sh` swaps for `i3lock`/`i3-msg exit` automatically; a plain
+`tuicc setup` swaps for `i3lock`/`i3-msg exit` automatically; a plain
 git-clone setup needs that edited by hand.
 
 (if you're unsure, click the "issues" here on github and ask me anything. See the wiki! If you're not about to read a full wiki, again, ask me anything in the issues.) 
@@ -412,7 +415,7 @@ src/tuicc/
 │                                        #   instead of being polled: battery (udev events), weather
 ├── combined_status.py                    # CombinedStatus — both workers behind one interface for the modules
 ├── control.py                            # backend for [[control.toggle]] — status_command + per-state command
-├── brightness.py                          # brightnessctl wrapper (backend only, not wired into a module yet)
+├── brightness.py                          # brightnessctl wrapper — backs bars.py's BRI gauge
 ├── battery.py                              # /sys/class/power_supply reader — backs bars.py's BAT gauge
 ├── netinfo.py                               # IPv4 lookup for a network interface — neither wifi backend owns this
 ├── weather.py                                # Open-Meteo current conditions + short outlook — backs rwb.py
@@ -433,6 +436,8 @@ src/tuicc/
 │                                          #   shared by providers/sway.py and providers/i3.py
 ├── terminal.py                              # which terminal runs an app that has no window of its own (htop, vim)
 ├── launch_counts.py                         # how often each app was started, the launcher sorts its results by it
+├── tree_refresh.py                          # when to read the window tree again: after an event of the WM
+├── command_output.py                        # runs a program, keeps its own message if it fails
 ├── old_logs.py                              # deletes logs older than [logs] delete_after_days when tuicc starts
 ├── tab_groups.py                             # stacked/tabbed container detection, shared by providers/sway.py
 │                                          #   and providers/i3.py (con.layout/con.focus are WM-agnostic)
@@ -460,6 +465,7 @@ src/tuicc/
 └── providers/
     ├── base.py                # Provider contract every WM provider implements
     ├── registry.py             # provider name -> Provider class
+    ├── ipc_events.py           # tells when the window tree changes, shared by sway and i3
     ├── sway.py                  # sway implementation
     └── i3.py                     # i3 implementation
 
@@ -472,6 +478,7 @@ src/tuicc/connectivity/
 ├── networkmanager_agent.py         # NetworkManager's own D-Bus secret agent, same role as iwd_agent.py
 ├── bluez.py                          # bluetooth via D-Bus (org.bluez), not bluetoothctl text parsing
 ├── bluez_agent.py                      # bluez's own D-Bus pairing agent — confirms a new device's pairing
+├── dbus_agent.py                       # what the three agents share: connect, register, receive calls
 ├── agent_mailbox.py                      # cross-thread handoff between an agent's own dispatch loop and
 │                                        #   the render loop (shared by all three *_agent.py files above)
 ├── model.py                                # WifiNetwork/BluetoothDevice — the generic connectivity model
@@ -492,6 +499,17 @@ src/tuicc/media/
                                 #   output for modules/media.py's audio visualizer —
                                 #   different shape from every other backend here (continuous
                                 #   stream, not a periodic poll), see its own module docstring
+```
+
+Outside `src/`:
+
+```
+main.py            # the entry point and the main loop
+install.sh         # gets tuicc, then runs `tuicc setup`
+flake.nix          # the Nix package
+contrib/tuicc      # the `tuicc` command
+contrib/setup.sh   # `tuicc setup`: the questions, config.toml, the lines for your WM
+contrib/sway, i3/  # the script behind the key that shows and hides tuicc
 ```
 
 ## Writing your own WM provider
@@ -554,9 +572,10 @@ nix-shell -p 'python3.withPackages (ps: [ps.pytest ps.i3ipc ps.jeepney ps.wcwidt
 No live WM connection needed — providers are tested against recorded
 JSON fixtures (`tests/fixtures/`), and everything else pure-function
 logic (layout math, config validation, keybind resolution, and so on)
-is tested directly. Modules' actual `draw()` functions and `main.py`'s
-event loop aren't covered (yet?) — both need a real curses screen to
-test meaningfully.
+is tested directly. Modules' `draw()` functions and the key handling in
+`main.py` run against a fake screen. Launching apps and loading sessions
+is checked in a real, isolated sway or i3, see
+[`dev-tools/launcher-live-test`](dev-tools/launcher-live-test/README.md).
 
 !!! End Claude talking.
 
@@ -574,14 +593,13 @@ Hello, my name is Rafi, I am the single maintainer of tuicc.. also a paramedic -
 I am actively refining the tuicc concept since 01 2026, decided to learn modular infrastructure, so tuicc could serve others
 
 IMPORTANT AI USE DISCLAMER:
-I am learning Python and WM architecture along the way. Since I don't have human code reviewers, AI writes code, but I review everything, try to understand every line, and catch BS to the best of my ability before committing. At least 3 different AI chatbots cross-check the codebase regularly. I am building this, I own the architecture, and I'm learning every single day.
+I am learning Python and WM architecture along the way. Claude writes most of the code. I decide what gets built and how it should work, and I use it every day. I try to understand the code, but I haven't read every line. At least 3 different AI chatbots cross-check the codebase regularly. I am building this, I own the architecture, and I'm learning every single day.
 
 To any human with experience in development who reads this - If you see something wrong in the code, let me know. Please, I want to create tuicc with solid code. Any feedback is extremely valuable to me. Reddit wont talk to me. 
 
 THIS README IS WRITTEN BY ME! (Claude helps me by adding new features, and with keeping this README up to date, but i revisit and rewrite in my own words.)
 
 Some things on the way:
-- v0.1.0 once I confirm sway+i3 variants are behaving predictably enough for daily use
 - Wiki actually written by me - WIKI IS USEFUL AND UP TO DATE! but right now its written by AI with me just reading through it and editing the worst slop. This is the tradeoff I chose to still bring you up to date documentation for now :c
 
 - TUICC should work in most any terminal, but is developed using Kitty
