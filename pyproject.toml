@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tuicc"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "A fullscreen TUI control center for tiling window managers (sway, i3)"
 readme = "README.md"
 license = "GPL-3.0-or-later"
