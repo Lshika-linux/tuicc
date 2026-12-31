@@ -409,13 +409,15 @@ shell_true = false
 # To use one of the examples with a "# " before each line, remove the "#
 # ". The programs in it must be installed.
 
+# On means that every radio is off. If only Bluetooth is off, it is not
+# airplane mode.
 [[control.toggle]]
 label = "Airplane Mode"
 shell_true = true
 
   [[control.toggle.state]]
   name = "on"
-  status_command = "rfkill list | grep -q 'Soft blocked: yes'"
+  status_command = "rfkill list | grep -q 'Soft blocked: yes' && ! rfkill list | grep -q 'Soft blocked: no'"
   command = "rfkill block all"
 
   [[control.toggle.state]]
