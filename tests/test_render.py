@@ -25,12 +25,15 @@ def test_every_module_has_both_draw_and_nav_items():
     assert set(MODULES.keys()) == set(NAV_PROVIDERS.keys())
 
 
-def test_expected_modules_are_registered():
+def test_no_module_disappears():
+    """The layouts of the users contain these names. New modules are free to
+    come, so this is not a check for equality.
+    """
     expected = {
         "sidebar", "sidebar_compact", "preview", "quick_actions", "rwb", "launcher",
         "connectivity", "power_menu", "winrestore", "control", "media", "bars", "sysmon",
     }
-    assert set(MODULES.keys()) == expected
+    assert expected - set(MODULES.keys()) == set()
 
 
 def test_power_menu_action_handler_registered():

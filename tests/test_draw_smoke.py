@@ -111,7 +111,7 @@ def test_draw_all_populated_state_small_terminal(tmp_path, monkeypatch):
     _draw_all_does_not_crash(cfg, state, term_width=80, term_height=24, focus_id=state.focused_region_id)
 
 
-@pytest.mark.parametrize("module", render.MODULES)
+@pytest.mark.parametrize("module", [*render.MODULES, "no_such_module"])
 def test_a_module_stays_inside_even_a_tiny_box(tmp_path, monkeypatch, module):
     cfg = load_packaged_default_config(tmp_path, monkeypatch)
     state = _sway_fixture_state()
@@ -128,6 +128,26 @@ def test_a_module_stays_inside_even_a_tiny_box(tmp_path, monkeypatch, module):
                 if text and not (50 <= row < 50 + h and 50 <= col and col + render_utils.display_width(text) <= 50 + w)
             }
     assert outside == set()
+
+
+@pytest.mark.parametrize("size, expected", [
+    ((40, 5), ["⚠ unknown module: medai"]),
+    ((20, 5), ["⚠ unknown module:", "medai"]),
+])
+def test_an_unknown_module_says_so_and_the_other_boxes_are_drawn(size, expected):
+    layout = SimpleNamespace(boxes=[SimpleNamespace(name="medai"), SimpleNamespace(name="rwb")])
+    ctx = RenderContext(
+        state=WMState(), selected_id=None, focus_id=None, status=FreshInstallStatus(), theme={"urgent": 7},
+        config=SimpleNamespace(rwb_time_format="TIME", rwb_date_format="DATE", weather_geoclue=False,
+                               weather_ip_approx=False, weather_lat=None),
+    )
+    boxes = {"medai": (0, 0, *size), "rwb": (50, 0, 20, 5)}
+    stdscr = _FakeStdscr()
+    render.draw_all(stdscr, layout, boxes, ctx)
+    shown = [(text, color) for _y, _x, text, color in stdscr.calls]
+    assert [text for text, color in shown if color == 7 and text[0] not in "┌│└"] == expected
+    assert any("TIME" in text for text, _color in shown)
+    assert render.collect_nav_items(SimpleNamespace(boxes=layout.boxes[:1]), boxes, ctx) == []
 
 
 # ---------- targeted pass: one test per non-default UI state ----------

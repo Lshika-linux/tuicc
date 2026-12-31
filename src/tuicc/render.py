@@ -35,7 +35,9 @@ from tuicc.modules import (
     sysmon,
 )
 from tuicc.actions import BASE_HANDLERS
-from tuicc.render_utils import draw_box_outline, turned_down
+from tuicc.render_utils import (
+    centered_x, display_width, draw_box_outline, draw_width_safe, turned_down, wc_truncate,
+)
 
 
 MODULES = {
@@ -103,15 +105,30 @@ ACTION_HANDLERS.update(sysmon.HANDLERS)
 MIN_WIDTH, MIN_HEIGHT = 5, 3
 
 
+def draw_unknown(stdscr, box, ctx, module_name):
+    """Draw a box whose name is not in MODULES.
+
+    A layout can have a name with a typing error, or the name of a module
+    that is no longer there. The user must see that. The other boxes work.
+    """
+    x, y, w, h = box
+    color = (ctx.theme or {}).get("urgent", 0)
+    draw_box_outline(stdscr, y, x, h, w, color)
+    lines = [f"⚠ unknown module: {module_name}"]
+    if display_width(lines[0]) > w - 2 and h >= 4:
+        lines = ["⚠ unknown module:", module_name]
+    top = y + (h - len(lines)) // 2
+    for row, line in enumerate(lines, start=top):
+        text = wc_truncate(line, w - 2)
+        draw_width_safe(stdscr, row, centered_x(x + 1, w - 2, text), text, color)
+
+
 def draw_all(stdscr, layout, boxes, ctx):
     others_ctx, lit = ctx, ()
     if ctx.question_has_keys or ctx.search_has_keys:
         lit = {ctx.question_box} if ctx.question_has_keys else SEARCH_MODULES
         others_ctx = dataclasses.replace(ctx, theme=turned_down(ctx.theme or {}), control_colors={})
     for module_box in layout.boxes:
-        draw_fn = MODULES.get(module_box.name)
-        if draw_fn is None:
-            continue
         x, y, w, h = boxes[module_box.name]
         if w <= 0 or h <= 0:
             # The box has no space left, see layout_engine.compute_boxes().
@@ -120,6 +137,7 @@ def draw_all(stdscr, layout, boxes, ctx):
         if w < MIN_WIDTH or h < MIN_HEIGHT:
             draw_box_outline(stdscr, y, x, h, w, (module_ctx.theme or {}).get("border", 0))
             continue
+        draw_fn = MODULES.get(module_box.name, draw_unknown)
         draw_fn(stdscr, boxes[module_box.name], module_ctx, module_box.name)
 
 
