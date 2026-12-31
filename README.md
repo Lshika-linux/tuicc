@@ -174,6 +174,19 @@ tuicc update     # get the newest version
 tuicc uninstall  # remove it, asks before it deletes anything
 ```
 
+### Arch
+
+tuicc isn't in the AUR yet, but you can build the package yourself:
+
+```bash
+git clone https://github.com/Lshika-linux/tuicc
+cd tuicc/contrib/arch
+makepkg -si
+tuicc setup
+```
+
+To update, run `git pull` and `makepkg -si` in the same folder.
+
 ### NixOS / Nix
 
 Try it on sway, in the terminal you're in:

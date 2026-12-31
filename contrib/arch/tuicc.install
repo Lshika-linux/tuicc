@@ -1,0 +1,3 @@
+post_install() {
+    echo "Run this as your user to choose the key and the terminal: tuicc setup"
+}

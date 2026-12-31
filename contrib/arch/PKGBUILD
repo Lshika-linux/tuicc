@@ -1,0 +1,39 @@
+# Maintainer: Lshika <https://github.com/Lshika-linux>
+pkgname=tuicc
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="A fullscreen TUI control center for tiling window managers (sway, i3)"
+arch=(any)
+url="https://github.com/Lshika-linux/tuicc"
+license=(GPL-3.0-or-later)
+depends=(bash python python-i3ipc python-jeepney python-pyudev python-tomli-w python-wcwidth python-xlib)
+optdepends=(
+    'sway: one of the supported window managers'
+    'i3-wm: one of the supported window managers'
+    'iwd: WiFi'
+    'networkmanager: WiFi'
+    'bluez: Bluetooth'
+    'wireplumber: volume and audio outputs'
+    'brightnessctl: screen brightness'
+    'lm_sensors: temperatures'
+    'cava: audio visualizer'
+    'wl-clipboard: copy to the clipboard on sway'
+    'xclip: copy to the clipboard on i3'
+)
+install=tuicc.install
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('bb71085b44b0e9530bdda5c7334f347831827424f121ab331a24bc082be13f01')
+
+package() {
+    cd "$pkgname-$pkgver"
+    local share="$pkgdir/usr/share/tuicc"
+    install -d "$share/contrib" "$pkgdir/usr/bin"
+    cp -r main.py src "$share/"
+    cp -r contrib/tuicc contrib/setup.sh contrib/sway contrib/i3 "$share/contrib/"
+    # The Python of the system, also if a virtualenv is active.
+    sed -i 's|^PYTHON=python3$|PYTHON=/usr/bin/python3|' "$share/contrib/tuicc"
+    grep -qx 'PYTHON=/usr/bin/python3' "$share/contrib/tuicc"
+    python -m compileall -q -s "$pkgdir" "$share/src"
+    ln -s /usr/share/tuicc/contrib/tuicc "$pkgdir/usr/bin/tuicc"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
