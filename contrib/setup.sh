@@ -236,7 +236,10 @@ bold "Fullscreen: $FULLSCREEN_ONLY"
 
 mkdir -p "$CONFIG_DIR"
 CONFIG="$CONFIG_DIR/config.toml"
-if [ -f "$CONFIG" ]; then
+DEFAULTS="$INSTALL_DIR/src/tuicc/defaults/config.toml"
+# tuicc makes this file itself if it starts before the setup. As long as the
+# user has not changed it, there is nothing to keep.
+if [ -f "$CONFIG" ] && ! cmp -s "$CONFIG" "$DEFAULTS"; then
     bold "$CONFIG already exists — leaving it untouched."
     note "Make sure [wm] provider = \"$WM\", self_app_id = \"$APP_ID\","
     note "fullscreen_only = $FULLSCREEN_ONLY, and [network] wifi_backend ="
@@ -257,7 +260,7 @@ else
         )
     fi
     # Not cp: the file of a package can be read-only, and cp keeps that.
-    sed "${EDITS[@]}" "$INSTALL_DIR/src/tuicc/defaults/config.toml" > "$CONFIG"
+    sed "${EDITS[@]}" "$DEFAULTS" > "$CONFIG"
     if [ "$WM" = "i3" ]; then
         note "Swapped power-menu Lock/Logout for i3lock/i3-msg exit (the"
         note "packaged defaults assume sway) — edit config.toml if you use"

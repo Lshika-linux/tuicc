@@ -152,6 +152,14 @@ def test_an_existing_config_toml_stays(package):
     assert package.config.read_text() == "mine"
 
 
+def test_a_config_toml_that_is_still_the_default_gets_the_answers(package):
+    """`tuicc run` before `tuicc setup` makes such a file."""
+    package.config.parent.mkdir(parents=True)
+    shutil.copyfile(package.folder / "src/tuicc/defaults/config.toml", package.config)
+    package.run("setup", TUICC_WM="i3")
+    assert tomllib.loads(package.config.read_text())["wm"]["provider"] == "i3"
+
+
 def test_the_wm_config_stays_without_a_yes(package):
     wm_config = package.wm_config()
     out = package.run("setup")[1]
