@@ -255,6 +255,26 @@ def test_media_draw_with_a_player_expanded(tmp_path, monkeypatch):
         media_mode.collapse()
 
 
+@pytest.mark.parametrize("expanded", [False, True])
+@pytest.mark.parametrize("previous, following", [(False, False), (True, False), (False, True), (True, True)])
+def test_media_buttons_that_a_player_does_not_support_are_faded(tmp_path, monkeypatch, expanded, previous, following):
+    cfg = load_packaged_default_config(tmp_path, monkeypatch)
+    cfg.theme = {"text": 1 << 8, "border": 2 << 8}
+    player = Player("org.mpris.MediaPlayer2.x", "x", "", "Playing", "t", "a", "", "", following, previous, True, True)
+    ctx = _ctx(cfg, active_module="media")
+    monkeypatch.setattr(ctx.status, "get", lambda name: [player] if name == "media" else None)
+    monkeypatch.setattr(media_mode, "_expanded_bus_name", player.bus_name if expanded else None)
+    stdscr = _FakeStdscr()
+
+    media_mode.draw(stdscr, (0, 0, 60, 20), ctx, "media")
+
+    colors = {text: attr for _, _, text, attr in stdscr.calls}
+    faded, normal = cfg.theme["border"] | curses.A_DIM, cfg.theme["text"]
+    assert colors["◀◀"] == (normal if previous else faded)
+    assert colors["▶▶"] == (normal if following else faded)
+    assert colors["■"] == normal
+
+
 def test_control_draw_with_an_action_error(tmp_path, monkeypatch):
     # Packaged default ships every [[control.toggle]] commented out —
     # a minimal hand-built ctx (same idiom test_control_module.py's

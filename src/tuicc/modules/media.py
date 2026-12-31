@@ -350,12 +350,15 @@ def draw(stdscr, box, ctx, module_name):
             prev_selected = f"media:{player.bus_name}:prev" == ctx.selected_id
             play_selected = f"media:{player.bus_name}:playpause" == ctx.selected_id
             next_selected = f"media:{player.bus_name}:next" == ctx.selected_id
-            for glyph, gx, is_selected in (
-                ("◀◀", glyph_x, prev_selected),
-                (play_glyph, glyph_x + 3, play_selected),
-                ("▶▶", glyph_x + 5, next_selected),
+            for glyph, gx, is_selected, works in (
+                ("◀◀", glyph_x, prev_selected, player.can_go_previous),
+                (play_glyph, glyph_x + 3, play_selected, True),
+                ("▶▶", glyph_x + 5, next_selected, player.can_go_next),
             ):
-                if is_this_expanded and is_selected:
+                if not works:
+                    # The player has no such track, thus Tab skips it too.
+                    color, attr = theme.get("border", 0), curses.A_DIM
+                elif is_this_expanded and is_selected:
                     # The selected control. Only this one is highlighted.
                     color, attr = theme.get("selected", 0), curses.A_BOLD
                 else:
