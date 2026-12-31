@@ -910,3 +910,11 @@ GitHub issue #9: tuicc showed the slots "1" to `total_workspaces`, so a workspac
 **Bindings made by a script at runtime can't be found.** They are in no text and no reply.
 
 So the result is only ever a default. `sidebar.slot_ids()` adds every workspace that exists, so one the parser missed shows up as soon as it is used.
+
+## A package copies files, `tuicc setup` does the rest {#packages}
+
+A package can't ask questions or write to the home folder, so everything that does is in `contrib/setup.sh`. `install.sh` runs the same script after it has made the checkout and the venv.
+
+A package has the same folder as a checkout (`main.py`, `src/`, `contrib/`) without `.git` and `.venv`; the missing `.git` is how `contrib/tuicc` tells the two apart. Its only change is the `PYTHON=python3` line in `contrib/tuicc`, which gets the full path of the Python with the packages.
+
+What setup writes to the home folder must not contain the path of that folder. On Nix it changes with each update, and garbage collection deletes the old one. So a package's toggle script starts `<tuicc on PATH> run`, and the key runs `<tuicc on PATH>` instead of the toggle script, whose `#!/usr/bin/env python3` needs a Python that NixOS may not have. `nix run … -- setup` is refused for the same reason: only a store path exists then.

@@ -171,6 +171,30 @@ tuicc update     # get the newest version
 tuicc uninstall  # remove it, asks before it deletes anything
 ```
 
+### NixOS / Nix
+
+Try it on sway, in the terminal you're in:
+
+```bash
+nix run github:Lshika-linux/tuicc -- run
+```
+
+To keep it, add the flake to your inputs and the package to your
+packages:
+
+```nix
+inputs.tuicc.url = "github:Lshika-linux/tuicc";
+
+# in home-manager (or environment.systemPackages)
+home.packages = [ inputs.tuicc.packages.${pkgs.system}.default ];
+```
+
+Then run `tuicc setup`. It asks for your terminal and key and shows the
+lines for your sway/i3 config. If home-manager makes that config, paste
+them there.
+
+### Without piping into bash
+
 Prefer to see exactly what it does first, or don't want to pipe a
 script straight into bash? Your safety concerns are valid! 
 
