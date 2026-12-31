@@ -163,6 +163,14 @@ block to paste in and reload yourself. Re-run it any time to update
 (`git pull`s the existing checkout instead of re-cloning, and never
 overwrites an existing `config.toml`).
 
+After that you also have a `tuicc` command:
+
+```bash
+tuicc            # start, show or hide it, same as your key
+tuicc update     # get the newest version
+tuicc uninstall  # remove it, asks before it deletes anything
+```
+
 Prefer to see exactly what it does first, or don't want to pipe a
 script straight into bash? Your safety concerns are valid! 
 

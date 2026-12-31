@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# The tuicc command: start or show tuicc, update it, remove it.
+#
+# install.sh makes ~/.local/bin/tuicc a link to this file. Thus the command
+# finds the folder of tuicc from its own path, and an update of the folder
+# also updates the command.
+#
+# All code is in functions, and main() is the last line. Bash then has the
+# full script in memory before `update` or `uninstall` changes this file.
+set -euo pipefail
+
+INSTALL_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+BIN_DIR="$HOME/.local/bin"
+CONFIG_DIR="$HOME/.config/tuicc"
+TOGGLE="$BIN_DIR/tuicc_toggle.py"
+
+fail() { echo "tuicc: $1" >&2; exit 1; }
+
+usage() {
+    cat <<'EOF'
+tuicc            start tuicc, show it or hide it (same as your key for it)
+tuicc update     get the newest version
+tuicc uninstall  remove tuicc, asks before it deletes anything
+EOF
+}
+
+# The toggle script has the path that tuicc was started with. It differs from
+# INSTALL_DIR if a folder on the way is a link.
+is_running() {
+    local started=""
+    [ -f "$TOGGLE" ] && started="$(sed -n 's/^TUICC_MAIN = "\(.*\)"$/\1/p' "$TOGGLE")"
+    pgrep -f "$INSTALL_DIR/main.py" >/dev/null 2>&1 ||
+        { [ -n "$started" ] && pgrep -f "$started" >/dev/null 2>&1; }
+}
+
+# True if ~/.local/bin/tuicc is the link to this file, not something else.
+is_our_link() { [ -L "$BIN_DIR/tuicc" ] && [ "$BIN_DIR/tuicc" -ef "$INSTALL_DIR/contrib/tuicc" ]; }
+
+# Asks a yes or no question. Only "y" or "yes" is a yes.
+confirm() {
+    local answer=""
+    [ -t 0 ] || fail "this question needs a terminal: $1"
+    read -r -p "$1 [y/N]: " answer || true
+    case "$answer" in y|Y|yes|Yes) return 0 ;; *) return 1 ;; esac
+}
+
+toggle() {
+    [ -n "${SWAYSOCK:-}${I3SOCK:-}" ] || fail "no running sway or i3 found."
+    [ -f "$TOGGLE" ] || fail "$TOGGLE is missing. Run install.sh again."
+    exec "$TOGGLE" >/dev/null  # the replies of the WM; errors stay visible
+}
+
+update() {
+    local before after
+    before="$(git -C "$INSTALL_DIR" rev-parse HEAD)"
+    git -C "$INSTALL_DIR" pull --quiet --ff-only || fail "git could not update $INSTALL_DIR, see above."
+    after="$(git -C "$INSTALL_DIR" rev-parse HEAD)"
+    # Also without new commits: the last update can have stopped halfway.
+    "$INSTALL_DIR/.venv/bin/python" -m pip install --quiet -r "$INSTALL_DIR/requirements.txt" \
+        || fail "pip could not install the packages tuicc needs, see above."
+    if [ "$before" = "$after" ]; then
+        echo "tuicc is up to date."
+        return
+    fi
+    echo "tuicc is updated. What is new:"
+    git -C "$INSTALL_DIR" log --no-merges --format='  %s' -n 15 "$before..$after"
+    if is_running; then
+        echo "The old version still runs. Go to tuicc, press Ctrl+C and start it again."
+    fi
+}
+
+# True if the folder has work that is nowhere else.
+has_own_changes() {
+    [ -n "$(git -C "$INSTALL_DIR" status --porcelain)" ] ||
+        [ -n "$(git -C "$INSTALL_DIR" stash list)" ] ||
+        [ -n "$(git -C "$INSTALL_DIR" log --oneline -n 1 --branches --not --remotes)" ]
+}
+
+uninstall() {
+    local keep_folder=false file lines
+    [ -d "$INSTALL_DIR/.git" ] && [ -f "$INSTALL_DIR/main.py" ] || fail "$INSTALL_DIR is not a folder made by install.sh."
+    is_running && fail "tuicc is running. Go to it, press Ctrl+C and try again."
+    has_own_changes && keep_folder=true
+
+    echo "This will be deleted:"
+    [ "$keep_folder" = true ] || echo "  $INSTALL_DIR"
+    [ -f "$TOGGLE" ] && echo "  $TOGGLE"
+    is_our_link && echo "  $BIN_DIR/tuicc"
+    [ "$keep_folder" = false ] || echo "$INSTALL_DIR stays, because it has changes of your own."
+    confirm "Remove tuicc?" || { echo "Nothing was deleted."; return; }
+
+    # The settings first: a "no" to them must not leave tuicc half removed.
+    if [ -d "$CONFIG_DIR" ]; then
+        if confirm "Also delete your settings, layouts and sessions in $CONFIG_DIR?"; then
+            rm -rf "$CONFIG_DIR"
+        else
+            echo "Your settings stay in $CONFIG_DIR."
+        fi
+    fi
+    rm -f "$TOGGLE"
+    is_our_link && rm -f "$BIN_DIR/tuicc"
+    [ "$keep_folder" = true ] || rm -rf "$INSTALL_DIR"
+    echo "tuicc is removed."
+
+    for file in "$HOME/.config/sway/config" "$HOME/.config/i3/config"; do
+        [ -f "$file" ] || continue
+        lines="$(grep -n tuicc "$file" || true)"
+        [ -n "$lines" ] || continue
+        echo
+        echo "These lines in $file are not needed now. Delete them yourself:"
+        echo "$lines"
+    done
+}
+
+main() {
+    [ "$#" -le 1 ] || { usage >&2; exit 2; }
+    case "${1:-}" in
+        "") toggle ;;
+        update) update ;;
+        uninstall) uninstall ;;
+        -h|--help|help) usage ;;
+        *) echo "tuicc: unknown command '$1'" >&2; usage >&2; exit 2 ;;
+    esac
+}
+
+main "$@"; exit

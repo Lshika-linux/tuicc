@@ -358,6 +358,23 @@ else
 fi
 chmod +x "$TOGGLE_DST"
 
+# --- 7b. The tuicc command ----------------------------------------------
+
+# A link, so an update of the checkout also updates the command.
+COMMAND_DST="$BIN_DIR/tuicc"
+COMMAND_LINK="$(readlink "$COMMAND_DST" || true)"
+if { [ -e "$COMMAND_DST" ] || [ -L "$COMMAND_DST" ]; } && [[ "$COMMAND_LINK" != */contrib/tuicc ]]; then
+    note "$COMMAND_DST exists and is not from tuicc, so it stays as it is."
+    note "The tuicc command is $INSTALL_DIR/contrib/tuicc instead."
+else
+    ln -sfn "$INSTALL_DIR/contrib/tuicc" "$COMMAND_DST"
+    bold "Installed the tuicc command to $COMMAND_DST."
+    case ":$PATH:" in
+        *":$BIN_DIR:"*) ;;
+        *) note "$BIN_DIR is not on your PATH. Add it to use the command by its name." ;;
+    esac
+fi
+
 # --- 8. Build the WM config block (used for both printing and writing) -----
 
 # One `for_window [criteria] action` line PER action, not one line with
@@ -474,3 +491,4 @@ fi
 
 echo
 bold "Done. Press $KEYBIND (after reloading, if you pasted it by hand) to summon tuicc."
+note "tuicc update gets the newest version, tuicc uninstall removes it."
