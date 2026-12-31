@@ -49,7 +49,11 @@ class Installed:
         self.commit("first")
         self.git(tmp_path, "clone", "-q", str(self.origin), str(self.folder))
 
-        _script(self.folder / ".venv/bin/python", f'echo "$@" >> {tmp_path}/pip')
+        _script(self.folder / ".venv/bin/python", f'''case "$1" in
+            *toggle.py) exec sh "$@" ;;
+            *main.py) echo runs "$@" ;;
+            *) echo "$@" >> {tmp_path}/pip ;;
+        esac''')
         self.pip = tmp_path / "pip"
         _script(self.toggle, f"touch {tmp_path}/toggled; echo success; echo problem >&2")
         self.toggled = tmp_path / "toggled"
@@ -103,7 +107,11 @@ def test_without_a_wm_it_says_so(tuicc):
 def test_a_missing_toggle_script_is_an_error_with_a_way_out(tuicc):
     tuicc.toggle.unlink()
     code, out = tuicc.run(I3SOCK="/x")
-    assert code == 1 and "Run install.sh again" in out
+    assert code == 1 and "Run this first: tuicc setup" in out
+
+
+def test_run_starts_tuicc_in_this_terminal(tuicc):
+    assert tuicc.run("run") == (0, f"runs {tuicc.folder}/main.py\n")
 
 
 @pytest.mark.parametrize("args", [("updat",), ("update", "now")])

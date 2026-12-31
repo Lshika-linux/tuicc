@@ -98,7 +98,8 @@ class Config:
 def ensure_user_config_exists() -> None:
     if not USER_CONFIG_PATH.exists():
         USER_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(DEFAULT_CONFIG_PATH, USER_CONFIG_PATH)
+        # Not copy(): it keeps the permissions, and a package can be read-only.
+        shutil.copyfile(DEFAULT_CONFIG_PATH, USER_CONFIG_PATH)
 
 
 def ensure_preset_exists(preset_number: int) -> Path:
@@ -119,7 +120,7 @@ def ensure_preset_exists(preset_number: int) -> Path:
         )
 
     USER_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
-    shutil.copy(packaged_path, user_path)
+    shutil.copyfile(packaged_path, user_path)
     return user_path
 
 

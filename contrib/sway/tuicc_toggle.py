@@ -15,8 +15,8 @@ have a class (xterm) or an instance (urxvt). The script finds all of them.
 For the rules below, replace app_id with class or instance.
 
 Setup:
-  1. Set APP_ID, TUICC_MAIN and LAUNCH_CMD below. install.sh does this
-     for you.
+  1. Set APP_ID, TUICC_MAIN and LAUNCH_CMD below. `tuicc setup` does
+     this for you.
   2. Make this file executable: chmod +x tuicc_toggle.py
   3. Add this to the sway config, in place of the line that starts tuicc:
        for_window [app_id="tuicc_scratch"] floating enable

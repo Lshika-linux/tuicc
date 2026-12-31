@@ -127,7 +127,7 @@ workspace_mode = "autodetect"
 
 # The app_id (sway) or class (i3) of the window of tuicc. It must be the
 # same as in the command that starts tuicc, for example `kitty --app-id
-# tuicc_scratch`. install.sh sets it for you.
+# tuicc_scratch`. tuicc setup sets it for you.
 #
 # Do not leave this empty if you can set it. tuicc then has to guess
 # which window is its own. If the guess is incorrect, a different window
@@ -353,7 +353,7 @@ shell_true = false
 # - confirm_text: the question.
 #
 # "Lock" and "Logout" are for sway. For i3, use "i3lock" and "i3-msg
-# exit". install.sh does this for you.
+# exit". tuicc setup does this for you.
 label = "Lock"
 shortcut = "Ctrl+L"
 icon = "\uf023"
