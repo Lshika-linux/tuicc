@@ -8,9 +8,11 @@ screen, left untested here, same as every other module.
 
 from types import SimpleNamespace
 
+import pytest
+
 import tuicc.modules.sysmon as sysmon_module
 from tuicc.modules.sysmon import (
-    GRID_COL_WIDTH, _build_rows, _diagnostics_has_issues,
+    _build_rows, _diagnostics_has_issues,
     _diagnostics_summary_text, _format_stats_grid, _format_window_label,
     _friendly_app_name, _selected_window_index, _severity_role,
     apply_nice_edit, collapse, handle_action,
@@ -333,11 +335,11 @@ def test_format_stats_grid_shows_real_values():
     assert len(rows) == 3
     assert "CPU" in texts[0] and "23%" in texts[0]
     # RAM: used/available in GiB (binary), not a bare percent.
-    assert "RAM" in texts[0] and "3.8/11.4 GiB" in texts[0]
+    assert "RAM[U/A]  3.8/11 GiB" in texts[0]
     assert "LOAD" in texts[0] and "0.5/0.6/0.6" in texts[0]
     assert "CPUTEMP" in texts[1] and "58°C" in texts[1]
     # DISK: used/free in GB (decimal), not a bare percent.
-    assert "DISK" in texts[1] and "100/400 GB" in texts[1]
+    assert "DISK[U/F] 100/400 GB" in texts[1]
     assert "SWAP" in texts[1]
     # HOT gets the whole 3rd row to itself (nothing else has a 3rd
     # column entry) — this is the actual fix for it getting truncated
@@ -385,15 +387,42 @@ def test_format_stats_grid_hot_row_is_not_truncated_by_column_width():
         "hottest": (58.0, "coretemp-isa-0000", "Package id 0"),
     }
     rows = _format_stats_grid(sysinfo_data=None, sensors_data=sensors_data, blocks=_DEFAULT_BLOCKS)
-    assert _row_text(rows[2]) == "HOT  58°C (CPU (Package id 0))"
+    assert _row_text(rows[2]) == "HOT     58°C (CPU (Package id 0))"
 
 
-def test_format_stats_grid_columns_are_fixed_width():
-    # The second column must always start at the same position
-    # regardless of how long any individual value in the first column
-    # is — that's the whole point of a real aligned grid.
-    rows = _format_stats_grid(sysinfo_data=None, sensors_data=None, blocks=_DEFAULT_BLOCKS)
-    assert _row_text(rows[0])[GRID_COL_WIDTH:GRID_COL_WIDTH + 4] == "RAM "
+def _sysinfo(used_gib, available_gib):
+    return {
+        "cpu_percent": 100.0,
+        "ram": {"used_kb": used_gib * 1024 * 1024, "available_kb": available_gib * 1024 * 1024, "percent": 50.0},
+        "disk": {"used": 90e9, "free": 147e9, "percent": 38.0},
+        "load_average": (1.1, 1.4, 2.4), "throttled_recently": False, "swap_in_kb_s": 1.0, "swap_out_kb_s": 0.0,
+    }
+
+
+@pytest.mark.parametrize("sysinfo_data", [None, _sysinfo(5.9, 5.6), _sysinfo(100, 900)])
+def test_format_stats_grid_columns_and_values_line_up(sysinfo_data):
+    first, second, _hot = [_row_text(r) for r in _format_stats_grid(sysinfo_data, None, _DEFAULT_BLOCKS)]
+    assert first.index("RAM[U/A]") == second.index("DISK[U/F]")
+    assert first.index("LOAD") == second.index("SWAP")
+    assert first[first.index("RAM[U/A]") + len("DISK[U/F]"):][0] == " "
+    assert "  LOAD" in first and "  SWAP" in second
+
+
+@pytest.mark.parametrize("used, available, expected", [
+    (5.9, 5.6, "5.9/5.6 GiB"), (9.94, 9.96, "9.9/10 GiB"), (10.2, 21.0, "10/21 GiB"),
+])
+def test_ram_has_no_decimals_from_ten_up(used, available, expected):
+    rows = _format_stats_grid(_sysinfo(used, available), None, _DEFAULT_BLOCKS)
+    text = _row_text(rows[0])
+    assert f" {expected} " in text
+    # The width in the default layout at 1920 pixels.
+    assert len(text) <= 53
+
+
+def test_a_label_from_the_config_replaces_the_default_one():
+    rows = _format_stats_grid(None, None, [_block("ram", label="MEM"), _block("disk", row=2)])
+    assert _row_text(rows[0]).split() == ["MEM", "?/?", "GiB"]
+    assert _row_text(rows[1]).startswith("DISK[U/F] ")
 
 
 def test_format_stats_grid_labels_use_label_role():
@@ -403,7 +432,7 @@ def test_format_stats_grid_labels_use_label_role():
     rows = _format_stats_grid(sysinfo_data=None, sensors_data=None, blocks=_DEFAULT_BLOCKS)
     label_texts = [text.strip() for text, role in rows[0] if role == "label"]
     assert "CPU" in label_texts
-    assert "RAM" in label_texts
+    assert "RAM[U/A]" in label_texts
 
 
 def test_format_stats_grid_values_use_value_role_not_label():

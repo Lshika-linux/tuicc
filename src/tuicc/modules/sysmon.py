@@ -15,7 +15,7 @@ from tuicc.keybinds import key_label
 from tuicc.modules import launcher as launcher_mode
 from tuicc.navigation import NavItem
 from tuicc.procmon import renice
-from tuicc.render_utils import action_positions, draw_box_outline, draw_centered_lines, display_width, wc_truncate
+from tuicc.render_utils import action_positions, draw_box_outline, draw_centered_lines, display_width, wc_ljust, wc_truncate
 from tuicc.sensors import describe_sensor
 from tuicc.windowed_list import VISIBLE_SLOTS, header_with_count, section_nav_indices, section_rows, window_start
 
@@ -215,44 +215,27 @@ def _format_window_label(win_stat, available_w: int) -> str:
 
 # ---------- middle "compact stats" section ----------
 
-# The width of one cell of the grid, see
-# CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid.
-GRID_COL_WIDTH = 18
+# The labels that are not only the name of the metric. RAM shows used and
+# available, DISK shows used and free.
+DEFAULT_LABELS = {"ram": "RAM[U/A]", "disk": "DISK[U/F]"}
+
+# The space between two columns of the grid.
+GRID_GAP = 2
 
 
-def _grid_row(cells: list[tuple[str, list[tuple[str, str]]]]) -> list[tuple[str, str]]:
-    """Make one row of the grid from (label, value_segments): a list of (text,
-    role).
+def _segments_len(segments: list[tuple[str, str]]) -> int:
+    return sum(display_width(text) for text, _role in segments)
 
-    The role is "label", "value", "warning" or "urgent", and draw() selects
-    the color. A value can have more than one segment. All cells except the
-    last have the width GRID_COL_WIDTH.
+
+def _grid_column(cells: list[tuple[str, list[tuple[str, str]]]]) -> list[list[tuple[str, str]]]:
+    """Make the cells of one column from (label, value_segments).
+
+    A cell is a list of (text, role). The role is "label", "value",
+    "warning" or "urgent", and draw() selects the color. The values start
+    below each other.
     """
-    segments: list[tuple[str, str]] = []
-    for i, (label, value_segments) in enumerate(cells):
-        cell = ([(f"{label:<4} ", "label")] if label else []) + list(value_segments)
-        cell_len = sum(len(text) for text, _role in cell)
-        is_last = i == len(cells) - 1
-        if not is_last:
-            if cell_len > GRID_COL_WIDTH:
-                trimmed: list[tuple[str, str]] = []
-                remaining = GRID_COL_WIDTH
-                for text, role in cell:
-                    if remaining <= 0:
-                        break
-                    piece = text[:remaining]
-                    trimmed.append((piece, role))
-                    remaining -= len(piece)
-                cell = trimmed
-            elif cell_len < GRID_COL_WIDTH:
-                # Spaces have no visible color, but each segment needs a
-                # role.
-                cell = cell + [(" " * (GRID_COL_WIDTH - cell_len), "value")]
-        segments.extend(cell)
-    # Remove empty segments at the end of the row.
-    while segments and not segments[-1][0].strip():
-        segments.pop()
-    return segments
+    label_w = max(display_width(label) for label, _segments in cells)
+    return [[(f"{wc_ljust(label, label_w)} ", "label"), *segments] for label, segments in cells]
 
 
 def _severity_role(value: float | None, warning: float, urgent: float) -> str:
@@ -278,6 +261,13 @@ def _temp_text(value: float | None) -> str:
     return f"{value:.0f}°C" if value is not None else "?°C"
 
 
+def _gib_text(value: float) -> str:
+    """From 10 up there are no decimals, so that a computer with much memory
+    does not need a wider column.
+    """
+    return f"{value:.1f}" if round(value, 1) < 10 else f"{value:.0f}"
+
+
 def _compute_metric_cell(metric: str, sysinfo_data: dict | None, sensors_data: dict | None,
                           block: dict) -> tuple[str, list[tuple[str, str]]]:
     """Make (label, value_segments) for one [[sysmon.block]] entry.
@@ -285,7 +275,7 @@ def _compute_metric_cell(metric: str, sysinfo_data: dict | None, sensors_data: d
     `block` contains the limits. If a limit is None, it does not apply. An
     unknown value is "?", not 0.
     """
-    label = block.get("label") or metric.upper()
+    label = block.get("label") or DEFAULT_LABELS.get(metric, metric.upper())
     warning, urgent = block.get("warning"), block.get("urgent")
     thresholded = warning is not None and urgent is not None
 
@@ -304,7 +294,7 @@ def _compute_metric_cell(metric: str, sysinfo_data: dict | None, sensors_data: d
         # RAM and DISK show amounts, but the color comes from the
         # percentage. See
         # CLAUDE/NOTES/design-decisions.md#sysmon-stats-grid.
-        text = f"{ram['used_kb'] / gib:.1f}/{ram['available_kb'] / gib:.1f} GiB"
+        text = f"{_gib_text(ram['used_kb'] / gib)}/{_gib_text(ram['available_kb'] / gib)} GiB"
         return label, [(text, _role(ram["percent"]))]
 
     if metric == "disk":
@@ -367,11 +357,27 @@ def _format_stats_grid(sysinfo_data: dict | None, sensors_data: dict | None,
         cell = _compute_metric_cell(block["metric"], sysinfo_data, sensors_data, block)
         columns.setdefault(block["column"], []).append(cell)
 
-    ordered_columns = [columns[c] for c in sorted(columns)]
-    if not ordered_columns:
-        return []
-    max_rows = max(len(col) for col in ordered_columns)
-    return [_grid_row([col[i] for col in ordered_columns if i < len(col)]) for i in range(max_rows)]
+    cells = [_grid_column(columns[c]) for c in sorted(columns)]
+    # Each row is a list of (column index, cell). A short column has no cell
+    # in the last rows.
+    rows = [
+        [(c, column[i]) for c, column in enumerate(cells) if i < len(column)]
+        for i in range(max(map(len, cells), default=0))
+    ]
+    # A column is as wide as its longest cell. The last cell of a row has
+    # nothing after it, so it can be longer than its column.
+    widths = [0] * len(cells)
+    for row in rows:
+        for c, cell in row[:-1]:
+            widths[c] = max(widths[c], _segments_len(cell) + GRID_GAP)
+
+    lines = []
+    for row in rows:
+        line = []
+        for c, cell in row[:-1]:
+            line += [*cell, (" " * (widths[c] - _segments_len(cell)), "value")]
+        lines.append(line + row[-1][1])
+    return lines
 
 
 # ---------- bottom diagnostics line ----------
