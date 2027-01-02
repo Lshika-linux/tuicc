@@ -104,6 +104,14 @@ def test_reset_ui_state_clears_mode_stack():
     assert loop_state.mode_stack == ["normal"]
 
 
+def test_reset_ui_state_drops_an_open_question():
+    loop_state = LoopState(pending_confirm={"command": "reboot", "confirm_text": "Reboot?"})
+
+    _reset(loop_state)
+
+    assert loop_state.pending_confirm is None
+
+
 def test_reset_ui_state_clears_selection_and_forces_sidebar_active():
     # active_module="sidebar", not None or left as-is: frame_update.py's
     # own stale-selection recovery treats selected_id=None as deliberate
@@ -467,6 +475,23 @@ def test_self_focused_transition_triggers_reset_ui_state(tmp_path, monkeypatch):
 
     assert loop_state.mode_stack == ["normal"]
     assert loop_state.self_was_focused is True
+
+
+def test_a_question_does_not_survive_hiding_with_a_wm_key(tmp_path, monkeypatch):
+    provider = _FakeProvider(self_focused_value=True)
+    app = _app(tmp_path, monkeypatch, provider=provider)
+    question = {"command": "reboot", "shell_true": False, "label": "Reboot", "confirm_text": "Reboot?", "dismiss_after_confirm": True}
+    loop_state = LoopState(pending_confirm=question, self_was_focused=True)
+
+    _frame(app, loop_state)
+    assert loop_state.pending_confirm is question  # still on the screen
+
+    provider.self_focused_value = False
+    _frame(app, loop_state)
+    provider.self_focused_value = True
+    _frame(app, loop_state)
+
+    assert loop_state.pending_confirm is None
 
 
 def test_self_focused_staying_true_does_not_retrigger_reset(tmp_path, monkeypatch):

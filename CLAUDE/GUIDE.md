@@ -160,10 +160,11 @@ Electron app and an office suite on several workspaces and load it.
   (config-bound keys, default `y`/`n`) do anything, **plus `confirm`
   (Enter) as an alternate to `confirm_yes` specifically** — "yes" is
   itself a kind of confirm, and Enter already means confirm everywhere
-  else in tuicc, so it's accepted here too; `confirm_no` has no such
-  alternate, only its own bound key answers "no". Every other key,
-  including global shortcuts, must leave the dialog open unchanged
-  (see `handle_pending_confirm()`'s "any other key" branch). The same
+  else in tuicc, so it's accepted here too. Escape is the alternate to
+  `confirm_no`. Every other key, including global shortcuts, must leave
+  the dialog open unchanged (see `handle_pending_confirm()`'s "other
+  keys" case). Hiding tuicc, also with a WM key, drops the question: it
+  must not be there when tuicc shows again. The same
   confirm-or-confirm_yes pattern applies at the other two Y/N sites in
   the codebase too — bluetooth pairing confirm and resize mode's
   delete-box confirm (both in `main.py`) — not just the general

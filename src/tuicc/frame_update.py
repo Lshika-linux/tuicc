@@ -96,6 +96,9 @@ def reset_ui_state(loop_state, resize, spawn_picker, help_state, launcher, wifi_
     winrestore_mode.collapse()
     media_mode.collapse()
     sysmon_mode.collapse()
+    # Enter means yes. If the question stayed, the first Enter after tuicc
+    # shows again could shut the computer down.
+    loop_state.pending_confirm = None
     loop_state.mode_stack = ["normal"]
     loop_state.selected_id = None
     loop_state.active_module = "sidebar"

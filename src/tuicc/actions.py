@@ -196,7 +196,7 @@ def handle_pending_confirm(ctx, pending, key, cfg):
 
     - confirm_yes or Enter: run the action. Return (dismiss_after_confirm,
       None), or (False, None) if the command failed.
-    - confirm_no: return (False, None).
+    - confirm_no or Esc: return (False, None).
     - other keys: the question stays open.
 
     If `pending` has "restore_entries", the action is to load a saved
@@ -217,6 +217,6 @@ def handle_pending_confirm(ctx, pending, key, cfg):
         elif not run_menu_command(ctx, pending):
             return False, None
         return pending["dismiss_after_confirm"], None
-    if key == cfg.keybinds["confirm_no"]:
+    if key == cfg.keybinds["confirm_no"] or key == 27:  # Escape
         return False, None
     return False, pending

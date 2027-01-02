@@ -435,8 +435,7 @@ def test_handle_pending_confirm_yes_command_shaped_spawns_it(monkeypatch):
 def test_handle_pending_confirm_confirm_key_also_answers_yes(monkeypatch):
     # Enter (cfg.keybinds["confirm"]) is accepted as an alternate to the
     # dedicated confirm_yes key — "yes" is itself a kind of confirm, and
-    # Enter already means confirm everywhere else in tuicc. confirm_no
-    # gets no such alternate (see the docstring).
+    # Enter already means confirm everywhere else in tuicc.
     calls = []
     monkeypatch.setattr(subprocess, "Popen", _fake_popen(calls))
     ctx = ActionContext(provider=_FakeProvider(), status=None)
@@ -497,6 +496,16 @@ def test_handle_pending_confirm_no_discards_without_running_anything(monkeypatch
 
     assert calls == []
     assert (should_dismiss, new_pending) == (False, None)
+
+
+def test_handle_pending_confirm_escape_also_answers_no(monkeypatch):
+    calls = []
+    monkeypatch.setattr(subprocess, "Popen", _fake_popen(calls))
+    ctx = ActionContext(provider=_FakeProvider(), status=None)
+    pending = {"command": "swaylock", "shell_true": False, "dismiss_after_confirm": True}
+
+    assert handle_pending_confirm(ctx, pending, 27, _cfg) == (False, None)
+    assert calls == []
 
 
 def test_handle_pending_confirm_other_key_leaves_dialog_open_unchanged():
